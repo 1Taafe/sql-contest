@@ -1,0 +1,265 @@
+import { useEffect, useState } from 'react'
+import { useSearchParams } from 'react-router-dom'
+import {
+  Alert, Box, Button, Chip, Dialog, DialogContent, DialogTitle, IconButton, MenuItem, Paper, Stack, Table, TableBody, TableCell,
+  TableContainer, TableHead, TablePagination, TableRow, TextField, Typography,
+} from '@mui/material'
+import CloseIcon from '@mui/icons-material/Close'
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useTranslation } from 'react-i18next'
+import { api, get, type SubmissionDetail, type SubmissionRow, type SubmissionStatus, type Task } from '../../api'
+import { errorText, useFormat, useNotify } from '../../util'
+import { Loading } from '../../App'
+import SqlEditor from '../../components/SqlEditor'
+import ResultTable from '../../components/ResultTable'
+
+const statusColors = { accepted: 'success', wrong: 'warning', error: 'error', pending: 'info' } as const
+
+export function StatusChip({ status }: { status: SubmissionStatus }) {
+  const { t } = useTranslation()
+  return <Chip size="small" color={statusColors[status]} label={t(`status.${status}`)} />
+}
+
+/** Sets the participant's score for the task by hand, or returns to the automatic one. */
+function GradeForm({ contestId, detail, onDone }: { contestId: number; detail: SubmissionDetail; onDone: () => void }) {
+  const { t } = useTranslation()
+  const { notify, fail } = useNotify()
+  const { submission: sub, grade, task } = detail
+  const [score, setScore] = useState(String(grade.manualScore ?? grade.autoScore))
+  const [comment, setComment] = useState(grade.comment)
+  const save = useMutation({
+    mutationFn: (value: number | null) => api('PUT', `/contests/${contestId}/results/${sub.userId}/${sub.taskId}`, { score: value, comment }),
+    onSuccess: () => {
+      notify(t('sub.gradeSaved'))
+      onDone()
+    },
+    onError: fail,
+  })
+  const value = Number(score)
+  const valid = score.trim() !== '' && Number.isInteger(value) && value >= 0
+  return (
+    <Paper variant="outlined" sx={{ p: 2 }}>
+      <Typography variant="subtitle1" sx={{ mb: 0.5 }}>
+        {t('sub.grade')}
+      </Typography>
+      <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
+        {grade.manualScore === null
+          ? t('sub.gradeAuto', { score: grade.autoScore, max: task.points })
+          : t('sub.gradeManual', { score: grade.manualScore, auto: grade.autoScore, max: task.points })}
+      </Typography>
+      <Stack direction={{ xs: 'column', sm: 'row' }} spacing={2} sx={{ alignItems: { sm: 'flex-start' } }}>
+        <TextField
+          size="small"
+          type="number"
+          label={t('sub.score')}
+          value={score}
+          onChange={(e) => setScore(e.target.value)}
+          error={!valid}
+          sx={{ width: 140 }}
+          slotProps={{ htmlInput: { min: 0, max: task.points } }}
+        />
+        <TextField size="small" label={t('sub.comment')} value={comment} onChange={(e) => setComment(e.target.value)} sx={{ flexGrow: 1 }} multiline maxRows={4} />
+        <Button variant="contained" disabled={!valid || save.isPending} onClick={() => save.mutate(value)}>
+          {t('common.save')}
+        </Button>
+        {grade.manualScore !== null && (
+          <Button disabled={save.isPending} onClick={() => save.mutate(null)} sx={{ whiteSpace: 'nowrap' }}>
+            {t('sub.resetGrade')}
+          </Button>
+        )}
+      </Stack>
+    </Paper>
+  )
+}
+
+export function SubmissionDialog({ contestId, id, onClose }: { contestId: number; id: number; onClose: () => void }) {
+  const { t } = useTranslation()
+  const fmt = useFormat()
+  const qc = useQueryClient()
+  const q = useQuery({ queryKey: ['submission', id], queryFn: () => get<SubmissionDetail>(`/submissions/${id}`), staleTime: 0 })
+  const d = q.data
+  const refresh = () => {
+    void q.refetch()
+    void qc.invalidateQueries({ queryKey: ['submissions', contestId] })
+    void qc.invalidateQueries({ queryKey: ['leaderboard', contestId] })
+  }
+  return (
+    <Dialog open onClose={onClose} maxWidth="xl" fullWidth>
+      <DialogTitle sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
+        <Box sx={{ flexGrow: 1 }}>{d ? `${d.submission.userName} — ${d.submission.taskPosition}. ${d.submission.taskTitle}` : t('common.loading')}</Box>
+        {d && <StatusChip status={d.submission.status} />}
+        <IconButton onClick={onClose} aria-label={t('common.close')}>
+          <CloseIcon />
+        </IconButton>
+      </DialogTitle>
+      <DialogContent dividers>
+        {q.isLoading && <Loading />}
+        {q.error && <Alert severity="error">{errorText(t, q.error)}</Alert>}
+        {d && (
+          <Stack spacing={2}>
+            <Typography variant="body2" color="text.secondary">
+              {[d.submission.group, fmt.dateTimeSec(d.submission.createdAt), d.submission.dbms && t(`dbms.${d.submission.dbms}`), d.task.kind === 'sql' && t('task.duration', { ms: d.submission.durationMs })]
+                .filter(Boolean)
+                .join(' · ')}
+            </Typography>
+            <Typography sx={{ whiteSpace: 'pre-wrap' }}>{d.task.statement}</Typography>
+            {d.task.kind === 'text' ? (
+              <Paper variant="outlined" sx={{ p: 2 }}>
+                <Typography variant="subtitle2" color="text.secondary">
+                  {t('sub.answer')}
+                </Typography>
+                <Typography sx={{ whiteSpace: 'pre-wrap' }}>{d.answer}</Typography>
+              </Paper>
+            ) : (
+              <Box sx={{ display: 'grid', gap: 2, gridTemplateColumns: { xs: 'minmax(0, 1fr)', lg: 'minmax(0, 1fr) minmax(0, 1fr)' } }}>
+                <Stack spacing={1}>
+                  <Typography variant="subtitle1">{t('sub.participantQuery')}</Typography>
+                  <SqlEditor value={d.answer} readOnly dialect={d.submission.dbms || undefined} minHeight={80} maxHeight={280} />
+                  {d.submission.status === 'error' && (
+                    <Alert severity="error" sx={{ whiteSpace: 'pre-wrap', fontFamily: 'monospace', fontSize: 13 }}>
+                      {t(`errors.${d.error}`, { defaultValue: d.error })}
+                    </Alert>
+                  )}
+                  {d.submission.status === 'wrong' && <Alert severity="warning">{t(`sub.reason.${d.error}`, { defaultValue: d.error })}</Alert>}
+                  {d.result && <ResultTable result={d.result} />}
+                </Stack>
+                <Stack spacing={1}>
+                  <Typography variant="subtitle1">
+                    {t('sub.referenceQuery')}
+                    {d.reference && ` (${t(`dbms.${d.reference.dbms}`)})`}
+                  </Typography>
+                  <SqlEditor value={d.reference?.sql ?? ''} readOnly dialect={d.reference?.dbms} minHeight={80} maxHeight={280} />
+                  <Typography variant="body2" color="text.secondary">
+                    {t(d.task.orderMatters ? 'task.orderMatters' : 'task.orderIgnored')}
+                  </Typography>
+                  {d.reference?.result && <ResultTable result={d.reference.result} />}
+                </Stack>
+              </Box>
+            )}
+            {/* The key resets the form after the saved values are reloaded. */}
+            <GradeForm key={`${d.grade.manualScore}:${d.grade.comment}`} contestId={contestId} detail={d} onDone={refresh} />
+          </Stack>
+        )}
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+const pageSize = 50
+
+export default function Submissions({ contestId, tasks, live }: { contestId: number; tasks: Task[]; live: boolean }) {
+  const { t } = useTranslation()
+  const fmt = useFormat()
+  const [params, setParams] = useSearchParams()
+  const [page, setPage] = useState(0)
+  const [search, setSearch] = useState('')
+  const [debounced, setDebounced] = useState('')
+  const [open, setOpen] = useState<number | null>(null)
+  const taskId = params.get('taskId') ?? ''
+  const userId = params.get('userId') ?? ''
+  const status = params.get('status') ?? ''
+
+  useEffect(() => {
+    const id = setTimeout(() => setDebounced(search), 400)
+    return () => clearTimeout(id)
+  }, [search])
+  useEffect(() => setPage(0), [taskId, userId, status, debounced])
+
+  const setFilter = (name: string, value: string) => {
+    const next = new URLSearchParams(params)
+    if (value) next.set(name, value)
+    else next.delete(name)
+    setParams(next, { replace: true })
+  }
+
+  const query = new URLSearchParams({ limit: String(pageSize), offset: String(page * pageSize), q: debounced })
+  if (taskId) query.set('taskId', taskId)
+  if (userId) query.set('userId', userId)
+  if (status) query.set('status', status)
+  const q = useQuery({
+    queryKey: ['submissions', contestId, query.toString()],
+    queryFn: () => get<{ total: number; items: SubmissionRow[] }>(`/contests/${contestId}/submissions?${query}`),
+    refetchInterval: live ? 10_000 : false,
+    placeholderData: keepPreviousData,
+  })
+
+  return (
+    <Stack spacing={2}>
+      <Stack direction={{ xs: 'column', md: 'row' }} spacing={2}>
+        <TextField select size="small" label={t('sub.task')} value={taskId} onChange={(e) => setFilter('taskId', e.target.value)} sx={{ minWidth: 220 }}>
+          <MenuItem value="">{t('common.all')}</MenuItem>
+          {tasks.map((task) => (
+            <MenuItem key={task.id} value={String(task.id)}>
+              {task.position}. {task.title}
+            </MenuItem>
+          ))}
+        </TextField>
+        <TextField select size="small" label={t('sub.status')} value={status} onChange={(e) => setFilter('status', e.target.value)} sx={{ minWidth: 180 }}>
+          <MenuItem value="">{t('common.all')}</MenuItem>
+          {(['accepted', 'wrong', 'error', 'pending'] as const).map((s) => (
+            <MenuItem key={s} value={s}>
+              {t(`status.${s}`)}
+            </MenuItem>
+          ))}
+        </TextField>
+        <TextField size="small" label={t('sub.search')} value={search} onChange={(e) => setSearch(e.target.value)} sx={{ flexGrow: 1 }} />
+        {userId && <Chip label={t('sub.oneParticipant')} onDelete={() => setFilter('userId', '')} sx={{ alignSelf: 'center' }} />}
+      </Stack>
+      {q.error && <Alert severity="error">{errorText(t, q.error)}</Alert>}
+      {q.isLoading ? (
+        <Loading />
+      ) : (
+        <Paper variant="outlined">
+          <TableContainer>
+            <Table size="small">
+              <TableHead>
+                <TableRow>
+                  <TableCell>{t('sub.time')}</TableCell>
+                  <TableCell>{t('lb.participant')}</TableCell>
+                  <TableCell>{t('lb.group')}</TableCell>
+                  <TableCell>{t('sub.task')}</TableCell>
+                  <TableCell>{t('task.dbms')}</TableCell>
+                  <TableCell>{t('sub.status')}</TableCell>
+                  <TableCell align="right">{t('sub.score')}</TableCell>
+                </TableRow>
+              </TableHead>
+              <TableBody>
+                {q.data?.items.map((s) => (
+                  <TableRow key={s.id} hover sx={{ cursor: 'pointer' }} onClick={() => setOpen(s.id)}>
+                    <TableCell sx={{ whiteSpace: 'nowrap' }}>{fmt.dateTimeSec(s.createdAt)}</TableCell>
+                    <TableCell>{s.userName}</TableCell>
+                    <TableCell>{s.group}</TableCell>
+                    <TableCell>
+                      {s.taskPosition}. {s.taskTitle}
+                    </TableCell>
+                    <TableCell>{s.dbms ? t(`dbms.${s.dbms}`) : '—'}</TableCell>
+                    <TableCell>
+                      <StatusChip status={s.status} />
+                    </TableCell>
+                    <TableCell align="right">{s.score}</TableCell>
+                  </TableRow>
+                ))}
+                {q.data?.items.length === 0 && (
+                  <TableRow>
+                    <TableCell colSpan={7} align="center" sx={{ color: 'text.secondary', py: 4 }}>
+                      {t('sub.empty')}
+                    </TableCell>
+                  </TableRow>
+                )}
+              </TableBody>
+            </Table>
+          </TableContainer>
+          <TablePagination
+            component="div"
+            count={q.data?.total ?? 0}
+            page={page}
+            onPageChange={(_, p) => setPage(p)}
+            rowsPerPage={pageSize}
+            rowsPerPageOptions={[pageSize]}
+          />
+        </Paper>
+      )}
+      {open !== null && <SubmissionDialog contestId={contestId} id={open} onClose={() => setOpen(null)} />}
+    </Stack>
+  )
+}

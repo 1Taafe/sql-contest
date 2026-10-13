@@ -1,0 +1,59 @@
+services:
+  app:
+    build: .
+    restart: unless-stopped
+    ports:
+      - "${APP_PORT:-8080}:8080"
+    environment:
+      PUBLIC_URL: ${PUBLIC_URL:-http://localhost:8080}
+      APP_DATABASE_URL: postgres://contest:${POSTGRES_PASSWORD:-contest}@postgres:5432/contest_app
+      # Песочница PostgreSQL: отдельная база в том же сервере. Пустое значение отключает СУБД.
+      PG_SANDBOX_ADMIN_URL: ${PG_SANDBOX_ADMIN_URL-postgres://contest:${POSTGRES_PASSWORD:-contest}@postgres:5432/contest_sandbox}
+      PG_SANDBOX_READER_PASSWORD: ${PG_SANDBOX_READER_PASSWORD:-contest_reader}
+      # Песочница Oracle. Пустое значение отключает СУБД.
+      ORACLE_ADMIN_URL: ${ORACLE_ADMIN_URL-oracle://system:${ORACLE_PASSWORD:-ContestOracle1}@oracle:1521/FREEPDB1}
+      ORACLE_READER_PASSWORD: ${ORACLE_READER_PASSWORD:-ContestReader1}
+      SANDBOX_MAX_CONNS: ${SANDBOX_MAX_CONNS:-8}
+      QUERY_TIMEOUT: ${QUERY_TIMEOUT:-5s}
+      MAX_ROWS: ${MAX_ROWS:-1000}
+      RUN_INTERVAL: ${RUN_INTERVAL:-2s}
+      SUBMIT_INTERVAL: ${SUBMIT_INTERVAL:-5s}
+      COOKIE_SECURE: ${COOKIE_SECURE:-false}
+      TRUST_PROXY: ${TRUST_PROXY:-false}
+      EMAIL_VERIFICATION: ${EMAIL_VERIFICATION:-false}
+      TZ: ${TZ:-Europe/Moscow}
+      GOMEMLIMIT: 200MiB
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: contest
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-contest}
+      POSTGRES_DB: contest_app
+    command: postgres -c max_connections=50 -c shared_buffers=128MB
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U contest -d contest_app"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  # Oracle Database Free занимает около 2 ГБ оперативной памяти. Чтобы не запускать его,
+  # уберите "oracle" из COMPOSE_PROFILES и задайте пустой ORACLE_ADMIN_URL в файле .env.
+  oracle:
+    image: gvenzl/oracle-free:23-slim-faststart
+    profiles: ["oracle"]
+    restart: unless-stopped
+    environment:
+      ORACLE_PASSWORD: ${ORACLE_PASSWORD:-ContestOracle1}
+    volumes:
+      - oradata:/opt/oracle/oradata
+
+volumes:
+  pgdata:
+  oradata:

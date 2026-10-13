@@ -1,0 +1,247 @@
+import { useEffect, useState } from 'react'
+import { useSearchParams } from 'react-router-dom'
+import {
+  Accordion, AccordionDetails, AccordionSummary, Alert, Box, Button, Chip, Dialog, DialogContent, DialogTitle, IconButton, List,
+  ListItemButton, ListItemText, MenuItem, Paper, Stack, TextField, Tooltip, Typography,
+} from '@mui/material'
+import PlayArrowIcon from '@mui/icons-material/PlayArrow'
+import SendIcon from '@mui/icons-material/Send'
+import SchemaIcon from '@mui/icons-material/Schema'
+import ExpandMoreIcon from '@mui/icons-material/ExpandMore'
+import CloseIcon from '@mui/icons-material/Close'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useTranslation } from 'react-i18next'
+import {
+  api, get, type Contest, type Dbms, type MySubmission, type RunOutcome, type SchemaInfo, type SubmitOutcome, type Task,
+} from '../../api'
+import { readStored, useFormat, useMe, useNotify, writeStored, type ContestState } from '../../util'
+import SqlEditor from '../../components/SqlEditor'
+import ResultTable from '../../components/ResultTable'
+import SchemaDiagram from '../../components/SchemaDiagram'
+import { StatusChip } from './Submissions'
+
+function ScoreChip({ task }: { task: Task }) {
+  const { t } = useTranslation()
+  if (!task.my) return <Chip size="small" variant="outlined" label={t('task.points', { count: task.points })} />
+  if (task.my.pending) return <Chip size="small" color="info" label={t('task.pending')} />
+  const full = task.my.score >= task.points && task.points > 0
+  return <Chip size="small" color={full ? 'success' : task.my.score > 0 ? 'warning' : 'default'} label={`${task.my.score} / ${task.points}`} />
+}
+
+function Outcome({ out }: { out: RunOutcome | SubmitOutcome }) {
+  const { t } = useTranslation()
+  const status = 'status' in out ? out.status : null
+  return (
+    <Stack spacing={1}>
+      {status === 'accepted' && <Alert severity="success">{t('task.accepted', { count: (out as SubmitOutcome).score })}</Alert>}
+      {status === 'wrong' && <Alert severity="warning">{t('task.wrong')}</Alert>}
+      {status === 'pending' && <Alert severity="info">{t('task.textSent')}</Alert>}
+      {out.errorCode && <Alert severity="error">{t(`errors.${out.errorCode}`, { defaultValue: out.errorCode })}</Alert>}
+      {out.dbError && (
+        <Alert severity="error" sx={{ whiteSpace: 'pre-wrap', fontFamily: 'monospace', fontSize: 13 }}>
+          {out.dbError}
+        </Alert>
+      )}
+      {out.result && <ResultTable result={out.result} />}
+      {(out.result || out.dbError) && (
+        <Typography variant="caption" color="text.secondary">
+          {t('task.duration', { ms: out.durationMs })}
+        </Typography>
+      )}
+    </Stack>
+  )
+}
+
+function Solve({ contest, task, schema, canSubmit, state }: { contest: Contest; task: Task; schema?: SchemaInfo; canSubmit: boolean; state: ContestState }) {
+  const { t } = useTranslation()
+  const fmt = useFormat()
+  const qc = useQueryClient()
+  const { user, isStaff } = useMe()
+  const { fail } = useNotify()
+  const available = schema?.dbms ?? []
+  const draftKey = `draft:${user?.id}:${task.id}`
+  const [text, setText] = useState(() => readStored(draftKey))
+  const [dbms, setDbms] = useState<Dbms | ''>(() => {
+    const saved = readStored('dbms') as Dbms
+    return available.includes(saved) ? saved : (available[0] ?? '')
+  })
+  const [out, setOut] = useState<RunOutcome | SubmitOutcome | null>(null)
+  const isSql = task.kind === 'sql'
+  const canRun = isSql && (isStaff || state === 'running')
+
+  // Drafts survive a page reload and an accidental tab close.
+  useEffect(() => writeStored(draftKey, text), [draftKey, text])
+
+  const subs = useQuery({
+    queryKey: ['mySubmissions', task.id],
+    queryFn: () => get<MySubmission[]>(`/tasks/${task.id}/submissions`),
+    enabled: user?.role === 'participant',
+  })
+
+  const run = useMutation({
+    mutationFn: () => api<RunOutcome>('POST', `/tasks/${task.id}/run`, { dbms, answer: text }),
+    onSuccess: setOut,
+    onError: fail,
+  })
+  const submit = useMutation({
+    mutationFn: () => api<SubmitOutcome>('POST', `/tasks/${task.id}/submit`, { dbms, answer: text }),
+    onSuccess: (res) => {
+      setOut(res)
+      void qc.invalidateQueries({ queryKey: ['contest', String(contest.id)] })
+      void qc.invalidateQueries({ queryKey: ['mySubmissions', task.id] })
+      void qc.invalidateQueries({ queryKey: ['leaderboard', contest.id] })
+    },
+    onError: fail,
+  })
+  const busy = run.isPending || submit.isPending
+  const ready = text.trim() !== '' && (!isSql || dbms !== '')
+
+  return (
+    <Stack spacing={2}>
+      <Stack direction="row" spacing={1} sx={{ alignItems: 'center', flexWrap: 'wrap' }}>
+        <Typography variant="h5" sx={{ flexGrow: 1 }}>
+          {task.position}. {task.title}
+        </Typography>
+        <ScoreChip task={task} />
+      </Stack>
+      <Typography sx={{ whiteSpace: 'pre-wrap' }}>{task.statement}</Typography>
+      {isSql && (
+        <Typography variant="body2" color="text.secondary">
+          {t(task.orderMatters ? 'task.orderMatters' : 'task.orderIgnored')}
+        </Typography>
+      )}
+      {task.my?.comment && <Alert severity="info">{t('task.juryComment', { comment: task.my.comment })}</Alert>}
+
+      {isSql ? (
+        <>
+          {available.length === 0 && <Alert severity="warning">{t('task.noDbms')}</Alert>}
+          <SqlEditor value={text} onChange={setText} dialect={dbms || undefined} onRun={() => canRun && ready && !busy && run.mutate()} placeholder={t('task.sqlPlaceholder')} />
+          <Stack direction="row" spacing={1} sx={{ alignItems: 'center', flexWrap: 'wrap', rowGap: 1 }}>
+            <TextField
+              select
+              size="small"
+              label={t('task.dbms')}
+              value={dbms}
+              onChange={(e) => {
+                setDbms(e.target.value as Dbms)
+                writeStored('dbms', e.target.value)
+              }}
+              sx={{ minWidth: 160 }}
+            >
+              {available.map((d) => (
+                <MenuItem key={d} value={d}>
+                  {t(`dbms.${d}`)}
+                </MenuItem>
+              ))}
+            </TextField>
+            <Tooltip title={t('task.runHint')}>
+              <span>
+                <Button variant="outlined" startIcon={<PlayArrowIcon />} disabled={!canRun || !ready || busy} onClick={() => run.mutate()}>
+                  {t('task.run')}
+                </Button>
+              </span>
+            </Tooltip>
+            <Button variant="contained" startIcon={<SendIcon />} disabled={!canSubmit || !ready || busy} onClick={() => submit.mutate()}>
+              {t('task.submit')}
+            </Button>
+          </Stack>
+        </>
+      ) : (
+        <>
+          <TextField
+            multiline
+            minRows={5}
+            maxRows={20}
+            value={text}
+            onChange={(e) => setText(e.target.value)}
+            placeholder={t('task.textPlaceholder')}
+            helperText={t('task.textHint')}
+          />
+          <Box>
+            <Button variant="contained" startIcon={<SendIcon />} disabled={!canSubmit || !ready || busy} onClick={() => submit.mutate()}>
+              {t('task.submit')}
+            </Button>
+          </Box>
+        </>
+      )}
+      {!canSubmit && (
+        <Typography variant="body2" color="text.secondary">
+          {t(isStaff ? 'task.staffCannotSubmit' : state === 'finished' ? 'task.contestFinished' : 'task.cannotSubmit')}
+        </Typography>
+      )}
+
+      {out && <Outcome out={out} />}
+
+      {subs.data && subs.data.length > 0 && (
+        <Accordion variant="outlined" disableGutters>
+          <AccordionSummary expandIcon={<ExpandMoreIcon />}>{t('task.mySubmissions', { count: subs.data.length })}</AccordionSummary>
+          <AccordionDetails sx={{ p: 0 }}>
+            <List dense disablePadding>
+              {subs.data.map((s) => (
+                <ListItemButton key={s.id} divider onClick={() => setText(s.answer)} title={t('task.loadAnswer')}>
+                  <ListItemText
+                    primary={
+                      <Box component="span" sx={{ fontFamily: 'monospace', fontSize: 13, display: 'block', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                        {s.answer.replace(/\s+/g, ' ')}
+                      </Box>
+                    }
+                    secondary={`${fmt.dateTimeSec(s.createdAt)}${s.dbms ? ' · ' + t(`dbms.${s.dbms}`) : ''}`}
+                  />
+                  <StatusChip status={s.status} />
+                </ListItemButton>
+              ))}
+            </List>
+          </AccordionDetails>
+        </Accordion>
+      )}
+    </Stack>
+  )
+}
+
+export default function Tasks(props: { contest: Contest; tasks: Task[]; schema?: SchemaInfo; canSubmit: boolean; state: ContestState }) {
+  const { t } = useTranslation()
+  const { tasks, schema } = props
+  const [params, setParams] = useSearchParams()
+  const [showSchema, setShowSchema] = useState(false)
+  const selected = tasks.find((x) => String(x.id) === params.get('task')) ?? tasks[0]
+
+  if (!selected) return <Alert severity="info">{t('task.none')}</Alert>
+  return (
+    <Box sx={{ display: 'grid', gap: 2, gridTemplateColumns: { xs: 'minmax(0, 1fr)', md: '300px minmax(0, 1fr)' }, alignItems: 'start' }}>
+      <Paper variant="outlined" sx={{ position: { md: 'sticky' }, top: { md: 80 } }}>
+        <List disablePadding sx={{ maxHeight: { md: 'calc(100vh - 180px)' }, overflow: 'auto' }}>
+          {tasks.map((task) => (
+            <ListItemButton key={task.id} selected={task.id === selected.id} divider onClick={() => setParams({ task: String(task.id) }, { replace: true })}>
+              <ListItemText primary={`${task.position}. ${task.title}`} secondary={t(`task.kind.${task.kind}`)} />
+              <ScoreChip task={task} />
+            </ListItemButton>
+          ))}
+        </List>
+        {schema && schema.diagramType !== 'none' && (
+          <Box sx={{ p: 1 }}>
+            <Button fullWidth startIcon={<SchemaIcon />} onClick={() => setShowSchema(true)}>
+              {t('schema.show')}
+            </Button>
+          </Box>
+        )}
+      </Paper>
+      <Paper variant="outlined" sx={{ p: 2 }}>
+        {/* The key resets the editor state when another task is chosen. */}
+        <Solve key={selected.id} {...props} task={selected} />
+      </Paper>
+      {schema && (
+        <Dialog open={showSchema} onClose={() => setShowSchema(false)} maxWidth="xl" fullWidth>
+          <DialogTitle sx={{ display: 'flex', alignItems: 'center' }}>
+            <Box sx={{ flexGrow: 1 }}>{t('schema.title', { name: schema.name })}</Box>
+            <IconButton onClick={() => setShowSchema(false)} aria-label={t('common.close')}>
+              <CloseIcon />
+            </IconButton>
+          </DialogTitle>
+          <DialogContent>
+            <SchemaDiagram schema={schema} />
+          </DialogContent>
+        </Dialog>
+      )}
+    </Box>
+  )
+}

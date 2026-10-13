@@ -1,0 +1,181 @@
+import { lazy, Suspense, useState, type ReactNode } from 'react'
+import { Link as RouterLink, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
+import {
+  AppBar, Box, Button, CircularProgress, Container, Divider, IconButton, ListItemIcon, ListItemText, Menu, MenuItem, Toolbar, Tooltip,
+  Typography,
+} from '@mui/material'
+import { useColorScheme } from '@mui/material/styles'
+import StorageIcon from '@mui/icons-material/Storage'
+import DarkModeIcon from '@mui/icons-material/DarkMode'
+import LightModeIcon from '@mui/icons-material/LightMode'
+import BrightnessAutoIcon from '@mui/icons-material/BrightnessAuto'
+import AccountCircleIcon from '@mui/icons-material/AccountCircle'
+import SettingsIcon from '@mui/icons-material/Settings'
+import LogoutIcon from '@mui/icons-material/Logout'
+import { useTranslation } from 'react-i18next'
+import { api } from './api'
+import { useMe, useNotify, useRefreshMe, userName } from './util'
+import Home from './pages/Home'
+import { Invite, Login, Register, Verify } from './pages/Auth'
+
+const ContestPage = lazy(() => import('./pages/Contest'))
+const AdminSchemas = lazy(() => import('./admin/Schemas'))
+const AdminContests = lazy(() => import('./admin/Contests'))
+const AdminContestTasks = lazy(() => import('./admin/ContestTasks'))
+const AdminUsers = lazy(() => import('./admin/Users'))
+const AdminInvites = lazy(() => import('./admin/Invites'))
+const AdminStatus = lazy(() => import('./admin/Status'))
+
+export const Loading = () => (
+  <Box sx={{ display: 'flex', justifyContent: 'center', py: 8 }}>
+    <CircularProgress />
+  </Box>
+)
+
+function ThemeToggle() {
+  const { t } = useTranslation()
+  const { mode, setMode } = useColorScheme()
+  const next = mode === 'system' ? 'light' : mode === 'light' ? 'dark' : 'system'
+  const Icon = mode === 'light' ? LightModeIcon : mode === 'dark' ? DarkModeIcon : BrightnessAutoIcon
+  return (
+    <Tooltip title={t(`theme.${mode ?? 'system'}`)}>
+      <IconButton color="inherit" onClick={() => setMode(next)} aria-label={t('theme.toggle')}>
+        <Icon />
+      </IconButton>
+    </Tooltip>
+  )
+}
+
+const adminLinks = [
+  ['/admin/contests', 'nav.contests'],
+  ['/admin/schemas', 'nav.schemas'],
+  ['/admin/users', 'nav.users'],
+  ['/admin/invites', 'nav.invites'],
+  ['/admin/status', 'nav.status'],
+] as const
+
+function Header() {
+  const { t } = useTranslation()
+  const { user, isAdmin } = useMe()
+  const refresh = useRefreshMe()
+  const navigate = useNavigate()
+  const { fail } = useNotify()
+  const [userMenu, setUserMenu] = useState<HTMLElement | null>(null)
+  const [adminMenu, setAdminMenu] = useState<HTMLElement | null>(null)
+
+  const logout = async () => {
+    setUserMenu(null)
+    try {
+      await api('POST', '/auth/logout')
+      await refresh()
+      navigate('/')
+    } catch (e) {
+      fail(e)
+    }
+  }
+
+  return (
+    <AppBar position="sticky" elevation={0} sx={{ borderBottom: 1, borderColor: 'divider' }}>
+      <Toolbar sx={{ gap: 1 }}>
+        <StorageIcon />
+        <Typography
+          variant="h6"
+          component={RouterLink}
+          to="/"
+          sx={{ color: 'inherit', textDecoration: 'none', flexGrow: 1, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}
+        >
+          {t('app.title')}
+        </Typography>
+        {isAdmin && (
+          <>
+            <Button color="inherit" startIcon={<SettingsIcon />} onClick={(e) => setAdminMenu(e.currentTarget)}>
+              {t('nav.admin')}
+            </Button>
+            <Menu anchorEl={adminMenu} open={!!adminMenu} onClose={() => setAdminMenu(null)}>
+              {adminLinks.map(([to, key]) => (
+                <MenuItem key={to} component={RouterLink} to={to} onClick={() => setAdminMenu(null)}>
+                  {t(key)}
+                </MenuItem>
+              ))}
+            </Menu>
+          </>
+        )}
+        <ThemeToggle />
+        {user ? (
+          <>
+            <Button color="inherit" startIcon={<AccountCircleIcon />} onClick={(e) => setUserMenu(e.currentTarget)}>
+              <Box component="span" sx={{ display: { xs: 'none', sm: 'inline' } }}>
+                {user.lastName} {user.firstName}
+              </Box>
+            </Button>
+            <Menu anchorEl={userMenu} open={!!userMenu} onClose={() => setUserMenu(null)}>
+              <Box sx={{ px: 2, py: 1 }}>
+                <Typography variant="subtitle2">{userName(user)}</Typography>
+                <Typography variant="body2" color="text.secondary">
+                  {user.email}
+                </Typography>
+                <Typography variant="body2" color="text.secondary">
+                  {t(`roles.${user.role}`)}
+                  {user.role === 'participant' && ` · ${t('auth.courseGroup', { course: user.course, group: user.group })}`}
+                </Typography>
+              </Box>
+              <Divider />
+              <MenuItem onClick={logout}>
+                <ListItemIcon>
+                  <LogoutIcon fontSize="small" />
+                </ListItemIcon>
+                <ListItemText>{t('auth.logout')}</ListItemText>
+              </MenuItem>
+            </Menu>
+          </>
+        ) : (
+          <>
+            <Button color="inherit" component={RouterLink} to="/login">
+              {t('auth.login')}
+            </Button>
+            <Button color="inherit" variant="outlined" component={RouterLink} to="/register" sx={{ display: { xs: 'none', sm: 'inline-flex' } }}>
+              {t('auth.register')}
+            </Button>
+          </>
+        )}
+      </Toolbar>
+    </AppBar>
+  )
+}
+
+function AdminOnly({ children }: { children: ReactNode }) {
+  const { loading, isAdmin } = useMe()
+  const location = useLocation()
+  if (loading) return <Loading />
+  if (!isAdmin) return <Navigate to="/login" state={{ from: location.pathname }} replace />
+  return <>{children}</>
+}
+
+export default function App() {
+  const { t } = useTranslation()
+  return (
+    <Box sx={{ minHeight: '100vh', display: 'flex', flexDirection: 'column' }}>
+      <Header />
+      <Container maxWidth="xl" sx={{ py: 3, flexGrow: 1 }}>
+        <Suspense fallback={<Loading />}>
+          <Routes>
+            <Route path="/" element={<Home />} />
+            <Route path="/login" element={<Login />} />
+            <Route path="/register" element={<Register />} />
+            <Route path="/invite" element={<Invite />} />
+            <Route path="/verify" element={<Verify />} />
+            <Route path="/contests/:id" element={<ContestPage />} />
+            <Route path="/contests/:id/:tab" element={<ContestPage />} />
+            <Route path="/admin/schemas" element={<AdminOnly><AdminSchemas /></AdminOnly>} />
+            <Route path="/admin/contests" element={<AdminOnly><AdminContests /></AdminOnly>} />
+            <Route path="/admin/contests/:id" element={<AdminOnly><AdminContestTasks /></AdminOnly>} />
+            <Route path="/admin/users" element={<AdminOnly><AdminUsers /></AdminOnly>} />
+            <Route path="/admin/invites" element={<AdminOnly><AdminInvites /></AdminOnly>} />
+            <Route path="/admin/status" element={<AdminOnly><AdminStatus /></AdminOnly>} />
+            <Route path="*" element={<Typography sx={{ py: 6, textAlign: 'center' }}>{t('common.notFound')}</Typography>} />
+          </Routes>
+        </Suspense>
+      </Container>
+    </Box>
+  )
+}

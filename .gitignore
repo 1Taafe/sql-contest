@@ -1,0 +1,9 @@
+node_modules/
+frontend/dist/
+.env
+.DS_Store
+backend/internal/web/dist/*
+!backend/internal/web/dist/.gitkeep
+
+# Материалы олимпиады: схемы БД, задания и ответы
+olympiad/

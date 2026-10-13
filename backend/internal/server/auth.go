@@ -1,0 +1,469 @@
+package server
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base32"
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"strings"
+	"sync"
+	"time"
+	"unicode/utf8"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"golang.org/x/crypto/bcrypt"
+)
+
+const (
+	RoleParticipant = "participant"
+	RoleObserver    = "observer"
+	RoleAdmin       = "admin"
+
+	sessionCookie = "sid"
+	bcryptCost    = 10
+)
+
+type User struct {
+	ID            int64     `json:"id"`
+	Email         string    `json:"email"`
+	Role          string    `json:"role"`
+	LastName      string    `json:"lastName"`
+	FirstName     string    `json:"firstName"`
+	MiddleName    string    `json:"middleName"`
+	Course        *int      `json:"course"`
+	Group         string    `json:"group"`
+	IsActive      bool      `json:"isActive"`
+	EmailVerified bool      `json:"emailVerified"`
+	CreatedAt     time.Time `json:"createdAt"`
+}
+
+func (u *User) IsStaff() bool { return u != nil && (u.Role == RoleAdmin || u.Role == RoleObserver) }
+
+const userColumns = `u.id, u.email, u.role, u.last_name, u.first_name, u.middle_name, u.course, u.study_group,
+	u.is_active, u.email_verified_at IS NOT NULL, u.created_at`
+
+func scanUser(row pgx.Row, extra ...any) (*User, error) {
+	u := &User{}
+	dest := append([]any{&u.ID, &u.Email, &u.Role, &u.LastName, &u.FirstName, &u.MiddleName, &u.Course, &u.Group,
+		&u.IsActive, &u.EmailVerified, &u.CreatedAt}, extra...)
+	return u, row.Scan(dest...)
+}
+
+// --- sessions ---
+
+// sessionCache spares a database query on most requests.
+type sessionCache struct {
+	mu sync.RWMutex
+	m  map[[32]byte]cachedSession
+}
+
+type cachedSession struct {
+	user  *User
+	until time.Time
+}
+
+const sessionCacheTTL = 30 * time.Second
+
+func (c *sessionCache) get(k [32]byte) *User {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	if e, ok := c.m[k]; ok && time.Now().Before(e.until) {
+		return e.user
+	}
+	return nil
+}
+
+func (c *sessionCache) put(k [32]byte, u *User) {
+	c.mu.Lock()
+	c.m[k] = cachedSession{user: u, until: time.Now().Add(sessionCacheTTL)}
+	c.mu.Unlock()
+}
+
+func (c *sessionCache) drop(k [32]byte) {
+	c.mu.Lock()
+	delete(c.m, k)
+	c.mu.Unlock()
+}
+
+func (c *sessionCache) clear() {
+	c.mu.Lock()
+	clear(c.m)
+	c.mu.Unlock()
+}
+
+func (c *sessionCache) sweep() {
+	now := time.Now()
+	c.mu.Lock()
+	for k, e := range c.m {
+		if now.After(e.until) {
+			delete(c.m, k)
+		}
+	}
+	c.mu.Unlock()
+}
+
+func randomToken() string {
+	b := make([]byte, 32)
+	if _, err := rand.Read(b); err != nil {
+		panic(err)
+	}
+	return base64.RawURLEncoding.EncodeToString(b)
+}
+
+func (s *Server) currentUser(r *http.Request) *User {
+	c, err := r.Cookie(sessionCookie)
+	if err != nil || c.Value == "" {
+		return nil
+	}
+	key := sha256.Sum256([]byte(c.Value))
+	if u := s.sessions.get(key); u != nil {
+		return u
+	}
+	u, err := scanUser(s.db.QueryRow(r.Context(),
+		`SELECT `+userColumns+` FROM sessions s JOIN users u ON u.id = s.user_id
+		 WHERE s.token_hash = $1 AND s.expires_at > now() AND u.is_active`, key[:]))
+	if err != nil {
+		if !errors.Is(err, pgx.ErrNoRows) && r.Context().Err() == nil {
+			slog.Error("session lookup failed", "err", err)
+		}
+		return nil
+	}
+	s.sessions.put(key, u)
+	return u
+}
+
+func (s *Server) startSession(ctx context.Context, w http.ResponseWriter, userID int64) error {
+	token := randomToken()
+	key := sha256.Sum256([]byte(token))
+	if _, err := s.db.Exec(ctx, "INSERT INTO sessions (token_hash, user_id, expires_at) VALUES ($1, $2, $3)",
+		key[:], userID, time.Now().Add(s.cfg.SessionTTL)); err != nil {
+		return err
+	}
+	http.SetCookie(w, &http.Cookie{
+		Name: sessionCookie, Value: token, Path: "/", HttpOnly: true, Secure: s.cfg.CookieSecure,
+		SameSite: http.SameSiteLaxMode, MaxAge: int(s.cfg.SessionTTL.Seconds()),
+	})
+	return nil
+}
+
+// --- passwords ---
+
+// bcrypt is deliberately CPU-heavy: bound its concurrency so that a burst of
+// logins at the start of a contest cannot starve the rest of the server.
+func (s *Server) hashPassword(password string) (string, error) {
+	s.bcryptSem <- struct{}{}
+	defer func() { <-s.bcryptSem }()
+	h, err := bcrypt.GenerateFromPassword([]byte(password), bcryptCost)
+	return string(h), err
+}
+
+func (s *Server) checkPassword(hash, password string) bool {
+	s.bcryptSem <- struct{}{}
+	defer func() { <-s.bcryptSem }()
+	return bcrypt.CompareHashAndPassword([]byte(hash), []byte(password)) == nil
+}
+
+// --- registration and login ---
+
+type registerReq struct {
+	Code       string `json:"code"`
+	Email      string `json:"email"`
+	Password   string `json:"password"`
+	LastName   string `json:"lastName"`
+	FirstName  string `json:"firstName"`
+	MiddleName string `json:"middleName"`
+	Course     *int   `json:"course"`
+	Group      string `json:"group"`
+}
+
+func (q *registerReq) normalize() string {
+	q.Email = strings.ToLower(strings.TrimSpace(q.Email))
+	q.LastName, q.FirstName, q.MiddleName = strings.TrimSpace(q.LastName), strings.TrimSpace(q.FirstName), strings.TrimSpace(q.MiddleName)
+	q.Group = strings.TrimSpace(q.Group)
+	at := strings.IndexByte(q.Email, '@')
+	switch {
+	case len(q.Email) > 254 || at < 1 || !strings.Contains(q.Email[at+1:], ".") || strings.ContainsAny(q.Email, " \t\r\n<>"):
+		return "invalid_email"
+	case utf8.RuneCountInString(q.Password) < 8 || len(q.Password) > 72:
+		return "weak_password"
+	case q.LastName == "" || q.FirstName == "" || len(q.LastName) > 100 || len(q.FirstName) > 100 || len(q.MiddleName) > 100:
+		return "invalid_name"
+	}
+	return ""
+}
+
+func isUniqueViolation(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "23505"
+}
+
+// afterRegister either asks the user to confirm the e-mail or signs them in.
+func (s *Server) afterRegister(w http.ResponseWriter, r *http.Request, userID int64, email string) {
+	if s.cfg.EmailVerification {
+		if err := s.sendVerification(r.Context(), userID, email); err != nil {
+			internal(w, r, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"verificationRequired": true})
+		return
+	}
+	if err := s.startSession(r.Context(), w, userID); err != nil {
+		internal(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"verificationRequired": false})
+}
+
+func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request, _ *User) {
+	var q registerReq
+	if !decode(w, r, &q) {
+		return
+	}
+	if code := q.normalize(); code != "" {
+		fail(w, http.StatusBadRequest, code)
+		return
+	}
+	if q.Course == nil || *q.Course < 1 || *q.Course > 6 {
+		fail(w, http.StatusBadRequest, "invalid_course")
+		return
+	}
+	if q.Group == "" || len(q.Group) > 50 {
+		fail(w, http.StatusBadRequest, "invalid_group")
+		return
+	}
+	hash, err := s.hashPassword(q.Password)
+	if err != nil {
+		internal(w, r, err)
+		return
+	}
+	var id int64
+	err = s.db.QueryRow(r.Context(),
+		`INSERT INTO users (email, password_hash, role, last_name, first_name, middle_name, course, study_group)
+		 VALUES ($1, $2, 'participant', $3, $4, $5, $6, $7) RETURNING id`,
+		q.Email, hash, q.LastName, q.FirstName, q.MiddleName, q.Course, q.Group).Scan(&id)
+	if isUniqueViolation(err) {
+		fail(w, http.StatusConflict, "email_taken")
+		return
+	}
+	if err != nil {
+		internal(w, r, err)
+		return
+	}
+	s.afterRegister(w, r, id, q.Email)
+}
+
+func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request, _ *User) {
+	var q struct{ Email, Password string }
+	if !decode(w, r, &q) {
+		return
+	}
+	email := strings.ToLower(strings.TrimSpace(q.Email))
+	if !s.limiter.allow("login:"+email, time.Second) {
+		fail(w, http.StatusTooManyRequests, "rate_limited")
+		return
+	}
+	var hash string
+	u, err := scanUser(s.db.QueryRow(r.Context(), `SELECT `+userColumns+`, u.password_hash FROM users u WHERE u.email = $1`, email), &hash)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		internal(w, r, err)
+		return
+	}
+	if err != nil {
+		// Spend the same time as for an existing account.
+		s.checkPassword("$2a$10$CwTycUXWue0Thq9StjUM0uJ8v6vKX1vVbqfE0bG0x9iGO1T7.2K6e", q.Password)
+		fail(w, http.StatusUnauthorized, "invalid_credentials")
+		return
+	}
+	switch {
+	case !s.checkPassword(hash, q.Password):
+		fail(w, http.StatusUnauthorized, "invalid_credentials")
+	case !u.IsActive:
+		fail(w, http.StatusForbidden, "account_blocked")
+	case s.cfg.EmailVerification && !u.EmailVerified:
+		fail(w, http.StatusForbidden, "email_not_verified")
+	default:
+		if err := s.startSession(r.Context(), w, u.ID); err != nil {
+			internal(w, r, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, u)
+	}
+}
+
+func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request, _ *User) {
+	if c, err := r.Cookie(sessionCookie); err == nil {
+		key := sha256.Sum256([]byte(c.Value))
+		s.sessions.drop(key)
+		if _, err := s.db.Exec(r.Context(), "DELETE FROM sessions WHERE token_hash = $1", key[:]); err != nil {
+			internal(w, r, err)
+			return
+		}
+	}
+	http.SetCookie(w, &http.Cookie{Name: sessionCookie, Path: "/", HttpOnly: true, MaxAge: -1})
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (s *Server) handleMe(w http.ResponseWriter, _ *http.Request, u *User) {
+	writeJSON(w, http.StatusOK, map[string]any{"user": u, "dbms": s.sb.Names(), "now": time.Now()})
+}
+
+// --- e-mail confirmation (off unless EMAIL_VERIFICATION=true) ---
+
+func (s *Server) sendVerification(ctx context.Context, userID int64, email string) error {
+	token := randomToken()
+	key := sha256.Sum256([]byte(token))
+	if _, err := s.db.Exec(ctx, `INSERT INTO email_tokens (token_hash, user_id, purpose, expires_at) VALUES ($1, $2, 'verify', now() + interval '2 days')`,
+		key[:], userID); err != nil {
+		return err
+	}
+	link := strings.TrimRight(s.cfg.PublicURL, "/") + "/verify?token=" + token
+	return s.mailer.Send(ctx, email, "Подтверждение адреса электронной почты",
+		"Для подтверждения адреса перейдите по ссылке: "+link)
+}
+
+func (s *Server) handleVerifyEmail(w http.ResponseWriter, r *http.Request, _ *User) {
+	var q struct{ Token string }
+	if !decode(w, r, &q) {
+		return
+	}
+	key := sha256.Sum256([]byte(q.Token))
+	tag, err := s.db.Exec(r.Context(),
+		`WITH t AS (UPDATE email_tokens SET used_at = now()
+		            WHERE token_hash = $1 AND purpose = 'verify' AND used_at IS NULL AND expires_at > now() RETURNING user_id)
+		 UPDATE users SET email_verified_at = now() FROM t WHERE users.id = t.user_id`, key[:])
+	if err != nil {
+		internal(w, r, err)
+		return
+	}
+	if tag.RowsAffected() == 0 {
+		fail(w, http.StatusBadRequest, "invalid_token")
+		return
+	}
+	s.sessions.clear()
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+// --- invite codes for administrators and observers ---
+
+func newInviteCode() string {
+	b := make([]byte, 10)
+	if _, err := rand.Read(b); err != nil {
+		panic(err)
+	}
+	c := base32.StdEncoding.EncodeToString(b) // 16 characters
+	return c[0:4] + "-" + c[4:8] + "-" + c[8:12] + "-" + c[12:16]
+}
+
+func normalizeCode(code string) string { return strings.ToUpper(strings.TrimSpace(code)) }
+
+// ensureAdminInvite prints an administrator invite code to the log while the
+// system has no administrator.
+func (s *Server) ensureAdminInvite(ctx context.Context) error {
+	var admins int
+	if err := s.db.QueryRow(ctx, "SELECT count(*) FROM users WHERE role = 'admin'").Scan(&admins); err != nil {
+		return err
+	}
+	if admins > 0 {
+		return nil
+	}
+	var code string
+	err := s.db.QueryRow(ctx, "SELECT code FROM invites WHERE role = 'admin' AND used_at IS NULL AND created_by IS NULL ORDER BY id LIMIT 1").Scan(&code)
+	if errors.Is(err, pgx.ErrNoRows) {
+		code = newInviteCode()
+		_, err = s.db.Exec(ctx, "INSERT INTO invites (code, role) VALUES ($1, 'admin')", code)
+	}
+	if err != nil {
+		return err
+	}
+	line := strings.Repeat("=", 64)
+	slog.Info(fmt.Sprintf("\n%s\n  В системе нет администратора.\n  Пригласительный код администратора: %s\n  Введите его на странице %s/invite\n%s",
+		line, code, strings.TrimRight(s.cfg.PublicURL, "/"), line))
+	return nil
+}
+
+func (s *Server) handleInviteCheck(w http.ResponseWriter, r *http.Request, _ *User) {
+	var q struct{ Code string }
+	if !decode(w, r, &q) {
+		return
+	}
+	if !s.limiter.allow("invite:"+s.clientIP(r), time.Second) {
+		fail(w, http.StatusTooManyRequests, "rate_limited")
+		return
+	}
+	var role string
+	err := s.db.QueryRow(r.Context(), "SELECT role FROM invites WHERE code = $1 AND used_at IS NULL", normalizeCode(q.Code)).Scan(&role)
+	if errors.Is(err, pgx.ErrNoRows) {
+		fail(w, http.StatusNotFound, "invalid_invite")
+		return
+	}
+	if err != nil {
+		internal(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"role": role})
+}
+
+func (s *Server) handleInviteRegister(w http.ResponseWriter, r *http.Request, _ *User) {
+	var q registerReq
+	if !decode(w, r, &q) {
+		return
+	}
+	if code := q.normalize(); code != "" {
+		fail(w, http.StatusBadRequest, code)
+		return
+	}
+	if !s.limiter.allow("invite-register:"+s.clientIP(r), time.Second) {
+		fail(w, http.StatusTooManyRequests, "rate_limited")
+		return
+	}
+	hash, err := s.hashPassword(q.Password)
+	if err != nil {
+		internal(w, r, err)
+		return
+	}
+	tx, err := s.db.Begin(r.Context())
+	if err != nil {
+		internal(w, r, err)
+		return
+	}
+	defer tx.Rollback(r.Context())
+	var inviteID int64
+	var role string
+	err = tx.QueryRow(r.Context(), "SELECT id, role FROM invites WHERE code = $1 AND used_at IS NULL FOR UPDATE", normalizeCode(q.Code)).Scan(&inviteID, &role)
+	if errors.Is(err, pgx.ErrNoRows) {
+		fail(w, http.StatusNotFound, "invalid_invite")
+		return
+	}
+	if err != nil {
+		internal(w, r, err)
+		return
+	}
+	var id int64
+	err = tx.QueryRow(r.Context(),
+		`INSERT INTO users (email, password_hash, role, last_name, first_name, middle_name) VALUES ($1, $2, $3, $4, $5, $6) RETURNING id`,
+		q.Email, hash, role, q.LastName, q.FirstName, q.MiddleName).Scan(&id)
+	if isUniqueViolation(err) {
+		fail(w, http.StatusConflict, "email_taken")
+		return
+	}
+	if err != nil {
+		internal(w, r, err)
+		return
+	}
+	if _, err := tx.Exec(r.Context(), "UPDATE invites SET used_by = $1, used_at = now() WHERE id = $2", id, inviteID); err != nil {
+		internal(w, r, err)
+		return
+	}
+	if err := tx.Commit(r.Context()); err != nil {
+		internal(w, r, err)
+		return
+	}
+	slog.Info("account created by invite", "role", role, "email", q.Email)
+	s.afterRegister(w, r, id, q.Email)
+}

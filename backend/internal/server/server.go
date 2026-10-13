@@ -1,0 +1,313 @@
+// Package server implements the HTTP API and serves the web interface.
+package server
+
+import (
+	"context"
+	"embed"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/http"
+	"runtime"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"sqlcontest/internal/config"
+	"sqlcontest/internal/mail"
+	"sqlcontest/internal/sandbox"
+)
+
+//go:embed migrations/*.sql
+var migrationsFS embed.FS
+
+type Server struct {
+	cfg    *config.Config
+	db     *pgxpool.Pool
+	sb     *sandbox.Manager
+	mailer mail.Mailer
+
+	sessions  sessionCache
+	limiter   limiter
+	bcryptSem chan struct{}
+
+	lbCache   sync.Map // contest id -> *lbEntry
+	taskCache sync.Map // task id -> *taskInfo
+}
+
+func New(cfg *config.Config, db *pgxpool.Pool, sb *sandbox.Manager, mailer mail.Mailer) *Server {
+	return &Server{
+		cfg: cfg, db: db, sb: sb, mailer: mailer,
+		sessions:  sessionCache{m: map[[32]byte]cachedSession{}},
+		limiter:   limiter{m: map[string]time.Time{}},
+		bcryptSem: make(chan struct{}, max(2, runtime.NumCPU())),
+	}
+}
+
+// Migrate applies the embedded SQL migrations that have not been applied yet.
+func Migrate(ctx context.Context, db *pgxpool.Pool) error {
+	conn, err := db.Acquire(ctx)
+	if err != nil {
+		return err
+	}
+	defer conn.Release()
+	if _, err := conn.Exec(ctx, "SELECT pg_advisory_lock(727274)"); err != nil {
+		return err
+	}
+	defer conn.Exec(context.WithoutCancel(ctx), "SELECT pg_advisory_unlock(727274)")
+	if _, err := conn.Exec(ctx, "CREATE TABLE IF NOT EXISTS schema_migrations (name TEXT PRIMARY KEY, applied_at TIMESTAMPTZ NOT NULL DEFAULT now())"); err != nil {
+		return err
+	}
+	entries, err := migrationsFS.ReadDir("migrations")
+	if err != nil {
+		return err
+	}
+	for _, e := range entries { // ReadDir sorts by name
+		var done bool
+		if err := conn.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM schema_migrations WHERE name = $1)", e.Name()).Scan(&done); err != nil {
+			return err
+		}
+		if done {
+			continue
+		}
+		body, _ := migrationsFS.ReadFile("migrations/" + e.Name())
+		tx, err := conn.Begin(ctx)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, string(body)); err != nil {
+			tx.Rollback(ctx)
+			return fmt.Errorf("migration %s: %w", e.Name(), err)
+		}
+		if _, err := tx.Exec(ctx, "INSERT INTO schema_migrations (name) VALUES ($1)", e.Name()); err != nil {
+			tx.Rollback(ctx)
+			return err
+		}
+		if err := tx.Commit(ctx); err != nil {
+			return err
+		}
+		slog.Info("migration applied", "name", e.Name())
+	}
+	return nil
+}
+
+// Bootstrap prepares a fresh installation and starts background jobs.
+func (s *Server) Bootstrap(ctx context.Context) error {
+	// Sandbox accounts must not be able to connect to the application database.
+	var db string
+	if err := s.db.QueryRow(ctx, "SELECT current_database()").Scan(&db); err == nil {
+		if _, err := s.db.Exec(ctx, "REVOKE CONNECT ON DATABASE "+pgx.Identifier{db}.Sanitize()+" FROM PUBLIC"); err != nil {
+			slog.Warn("cannot revoke public access to the application database", "err", err)
+		}
+	}
+	if err := s.ensureAdminInvite(ctx); err != nil {
+		return err
+	}
+	go func() {
+		t := time.NewTicker(time.Minute)
+		defer t.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+				s.sessions.sweep()
+				s.limiter.sweep()
+				if _, err := s.db.Exec(ctx, "DELETE FROM sessions WHERE expires_at < now()"); err != nil && ctx.Err() == nil {
+					slog.Warn("session cleanup failed", "err", err)
+				}
+			}
+		}
+	}()
+	return nil
+}
+
+const (
+	accPublic = iota
+	accAuthed
+	accStaff
+	accAdmin
+)
+
+type handler func(w http.ResponseWriter, r *http.Request, u *User)
+
+func (s *Server) h(access int, fn handler) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost || r.Method == http.MethodPut || r.Method == http.MethodPatch {
+			// Browsers cannot send JSON cross-site without a CORS preflight,
+			// which together with SameSite cookies rules out CSRF.
+			if !strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") {
+				fail(w, http.StatusUnsupportedMediaType, "bad_request")
+				return
+			}
+		}
+		u := s.currentUser(r)
+		switch {
+		case access >= accAuthed && u == nil:
+			fail(w, http.StatusUnauthorized, "unauthorized")
+			return
+		case access == accStaff && !u.IsStaff(), access == accAdmin && u.Role != RoleAdmin:
+			fail(w, http.StatusForbidden, "forbidden")
+			return
+		}
+		fn(w, r, u)
+	}
+}
+
+func (s *Server) Handler() http.Handler {
+	mux := http.NewServeMux()
+	api := func(pattern string, access int, fn handler) {
+		method, path, _ := strings.Cut(pattern, " ")
+		mux.HandleFunc(method+" /api"+path, s.h(access, fn))
+	}
+
+	api("POST /auth/register", accPublic, s.handleRegister)
+	api("POST /auth/login", accPublic, s.handleLogin)
+	api("POST /auth/logout", accPublic, s.handleLogout)
+	api("GET /auth/me", accPublic, s.handleMe)
+	api("POST /auth/invite/check", accPublic, s.handleInviteCheck)
+	api("POST /auth/invite/register", accPublic, s.handleInviteRegister)
+	api("POST /auth/verify", accPublic, s.handleVerifyEmail)
+
+	api("GET /contests", accPublic, s.handleContests)
+	api("GET /contests/{id}", accPublic, s.handleContest)
+	api("GET /contests/{id}/leaderboard", accPublic, s.handleLeaderboard)
+	api("GET /schemas/{id}/image", accAuthed, s.handleSchemaImage)
+	api("GET /tasks/{id}/submissions", accAuthed, s.handleMySubmissions)
+	api("POST /tasks/{id}/run", accAuthed, s.handleRun)
+	api("POST /tasks/{id}/submit", accAuthed, s.handleSubmit)
+
+	api("GET /contests/{id}/submissions", accStaff, s.handleSubmissions)
+	api("GET /submissions/{id}", accStaff, s.handleSubmission)
+	api("PUT /contests/{id}/results/{userId}/{taskId}", accStaff, s.handleGrade)
+	api("GET /contests/{id}/plagiarism", accStaff, s.handlePlagiarism)
+
+	api("GET /admin/schemas", accAdmin, s.handleSchemas)
+	api("GET /admin/schemas/{id}", accAdmin, s.handleSchema)
+	api("POST /admin/schemas", accAdmin, s.handleSchemaSave)
+	api("PUT /admin/schemas/{id}", accAdmin, s.handleSchemaSave)
+	api("DELETE /admin/schemas/{id}", accAdmin, s.handleSchemaDelete)
+	api("POST /admin/schemas/{id}/deploy", accAdmin, s.handleSchemaDeploy)
+	api("POST /admin/schemas/{id}/query", accAdmin, s.handleSchemaQuery)
+	api("POST /admin/contests", accAdmin, s.handleContestSave)
+	api("PUT /admin/contests/{id}", accAdmin, s.handleContestSave)
+	api("DELETE /admin/contests/{id}", accAdmin, s.handleContestDelete)
+	api("POST /admin/contests/{id}/tasks", accAdmin, s.handleTaskSave)
+	api("PUT /admin/tasks/{id}", accAdmin, s.handleTaskSave)
+	api("DELETE /admin/tasks/{id}", accAdmin, s.handleTaskDelete)
+	api("GET /admin/users", accAdmin, s.handleUsers)
+	api("PATCH /admin/users/{id}", accAdmin, s.handleUserUpdate)
+	api("GET /admin/invites", accAdmin, s.handleInvites)
+	api("POST /admin/invites", accAdmin, s.handleInviteCreate)
+	api("DELETE /admin/invites/{id}", accAdmin, s.handleInviteDelete)
+	api("GET /admin/status", accAdmin, s.handleStatus)
+
+	mux.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) { fail(w, http.StatusNotFound, "not_found") })
+	mux.Handle("/", newStaticHandler())
+	return mux
+}
+
+// --- helpers ---
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+// fail writes an error with a stable code (translated by the client) and an
+// optional free-form detail such as a DBMS error message.
+func fail(w http.ResponseWriter, status int, code string, detail ...string) {
+	body := map[string]string{"error": code}
+	if len(detail) > 0 && detail[0] != "" {
+		body["detail"] = detail[0]
+	}
+	writeJSON(w, status, body)
+}
+
+func internal(w http.ResponseWriter, r *http.Request, err error) {
+	if errors.Is(err, context.Canceled) {
+		return
+	}
+	slog.Error("request failed", "method", r.Method, "path", r.URL.Path, "err", err)
+	fail(w, http.StatusInternalServerError, "internal")
+}
+
+func decode(w http.ResponseWriter, r *http.Request, v any) bool {
+	r.Body = http.MaxBytesReader(w, r.Body, 24<<20)
+	if err := json.NewDecoder(r.Body).Decode(v); err != nil {
+		fail(w, http.StatusBadRequest, "bad_request")
+		return false
+	}
+	return true
+}
+
+func pathID(r *http.Request, name string) int64 {
+	id, _ := strconv.ParseInt(r.PathValue(name), 10, 64)
+	return id
+}
+
+func queryInt(r *http.Request, name string, def int64) int64 {
+	if v, err := strconv.ParseInt(r.URL.Query().Get(name), 10, 64); err == nil {
+		return v
+	}
+	return def
+}
+
+func (s *Server) clientIP(r *http.Request) string {
+	if s.cfg.TrustProxy {
+		if ip := r.Header.Get("X-Real-IP"); ip != "" {
+			return ip
+		}
+		if ip, _, _ := strings.Cut(r.Header.Get("X-Forwarded-For"), ","); ip != "" {
+			return strings.TrimSpace(ip)
+		}
+	}
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return r.RemoteAddr
+	}
+	return host
+}
+
+// invalidate drops cached contest data after an administrative change.
+func (s *Server) invalidate() {
+	s.taskCache.Clear()
+	s.lbCache.Clear()
+}
+
+// limiter enforces a minimum interval between actions identified by a key.
+type limiter struct {
+	mu sync.Mutex
+	m  map[string]time.Time
+}
+
+// allow reports whether the action may run now and, if so, books the next slot.
+func (l *limiter) allow(key string, interval time.Duration) bool {
+	now := time.Now()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if next, ok := l.m[key]; ok && now.Before(next) {
+		return false
+	}
+	l.m[key] = now.Add(interval)
+	return true
+}
+
+func (l *limiter) sweep() {
+	now := time.Now()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for k, t := range l.m {
+		if now.After(t) {
+			delete(l.m, k)
+		}
+	}
+}
