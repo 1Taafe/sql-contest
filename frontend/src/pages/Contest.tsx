@@ -110,6 +110,7 @@ export default function ContestPage() {
         <Leaderboard
           contestId={contest.id}
           live={state === 'running'}
+          canExport={isStaff}
           onCellClick={isStaff ? (userId, taskId) => navigate(`/contests/${id}/submissions?userId=${userId}&taskId=${taskId}`) : undefined}
         />
       )}

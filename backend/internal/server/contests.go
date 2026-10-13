@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -240,18 +241,32 @@ func (s *Server) handleLeaderboard(w http.ResponseWriter, r *http.Request, u *Us
 		fail(w, http.StatusNotFound, "not_found")
 		return
 	}
-	tasks := []lbTask{}
-	rows, err := s.db.Query(ctx, "SELECT id, position, title, points, kind FROM tasks WHERE contest_id = $1 ORDER BY position, id", id)
+	tasks, list, err := s.buildLeaderboard(ctx, id)
 	if err != nil {
 		internal(w, r, err)
 		return
+	}
+	body, _ := json.Marshal(map[string]any{"now": time.Now(), "tasks": tasks, "rows": list})
+	if published { // drafts are visible to staff only and must not be served from the shared cache
+		s.lbCache.Store(id, &lbEntry{body: body, until: time.Now().Add(lbTTL)})
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	_, _ = w.Write(body)
+}
+
+// buildLeaderboard returns the tasks of a contest and the ranked participants.
+func (s *Server) buildLeaderboard(ctx context.Context, id int64) ([]lbTask, []*lbRow, error) {
+	tasks := []lbTask{}
+	rows, err := s.db.Query(ctx, "SELECT id, position, title, points, kind FROM tasks WHERE contest_id = $1 ORDER BY position, id", id)
+	if err != nil {
+		return nil, nil, err
 	}
 	for rows.Next() {
 		var t lbTask
 		if err := rows.Scan(&t.ID, &t.Position, &t.Title, &t.Points, &t.Kind); err != nil {
 			rows.Close()
-			internal(w, r, err)
-			return
+			return nil, nil, err
 		}
 		tasks = append(tasks, t)
 	}
@@ -264,8 +279,7 @@ func (s *Server) handleLeaderboard(w http.ResponseWriter, r *http.Request, u *Us
 		 FROM results r JOIN users u ON u.id = r.user_id JOIN tasks t ON t.id = r.task_id
 		 WHERE r.contest_id = $1 AND u.role = 'participant'`, id)
 	if err != nil {
-		internal(w, r, err)
-		return
+		return nil, nil, err
 	}
 	defer rows.Close()
 	byUser := map[int64]*lbRow{}
@@ -277,8 +291,7 @@ func (s *Server) handleLeaderboard(w http.ResponseWriter, r *http.Request, u *Us
 		var cell lbCell
 		var at time.Time
 		if err := rows.Scan(&uid, &last, &first, &middle, &course, &group, &taskID, &cell.Score, &cell.Manual, &cell.Pending, &at); err != nil {
-			internal(w, r, err)
-			return
+			return nil, nil, err
 		}
 		row := byUser[uid]
 		if row == nil {
@@ -309,13 +322,7 @@ func (s *Server) handleLeaderboard(w http.ResponseWriter, r *http.Request, u *Us
 			row.Place = list[i-1].Place
 		}
 	}
-	body, _ := json.Marshal(map[string]any{"now": time.Now(), "tasks": tasks, "rows": list})
-	if published { // drafts are visible to staff only and must not be served from the shared cache
-		s.lbCache.Store(id, &lbEntry{body: body, until: time.Now().Add(lbTTL)})
-	}
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-store")
-	_, _ = w.Write(body)
+	return tasks, list, rows.Err()
 }
 
 // --- administration of contests ---

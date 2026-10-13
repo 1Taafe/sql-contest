@@ -1,20 +1,35 @@
-import { Alert, Box, Paper, Table, TableBody, TableCell, TableContainer, TableHead, TableRow, Tooltip, Typography } from '@mui/material'
+import { useState } from 'react'
+import { Alert, Box, Button, ListItemIcon, ListItemText, Menu, MenuItem, Paper, Table, TableBody, TableCell, TableContainer, TableHead, TableRow, Tooltip, Typography } from '@mui/material'
+import DescriptionIcon from '@mui/icons-material/Description'
+import DownloadIcon from '@mui/icons-material/Download'
+import PictureAsPdfIcon from '@mui/icons-material/PictureAsPdf'
+import TableChartIcon from '@mui/icons-material/TableChart'
 import { useQuery } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import { get, type LeaderboardData } from '../../api'
 import { errorText, useMe } from '../../util'
 import { Loading } from '../../App'
 
+const formats = [
+  ['xlsx', <TableChartIcon fontSize="small" />],
+  ['docx', <DescriptionIcon fontSize="small" />],
+  ['pdf', <PictureAsPdfIcon fontSize="small" />],
+] as const
+const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone
+
 interface Props {
   contestId: number
   /** The contest is running: refresh often. */
   live: boolean
+  /** Staff can download the table as a file. */
+  canExport?: boolean
   /** Staff can open the submissions behind a cell. */
   onCellClick?: (userId: number, taskId: number) => void
 }
 
-export default function Leaderboard({ contestId, live, onCellClick }: Props) {
+export default function Leaderboard({ contestId, live, canExport, onCellClick }: Props) {
   const { t } = useTranslation()
+  const [menu, setMenu] = useState<HTMLElement | null>(null)
   const { user } = useMe()
   const q = useQuery({
     queryKey: ['leaderboard', contestId],
@@ -29,6 +44,27 @@ export default function Leaderboard({ contestId, live, onCellClick }: Props) {
 
   return (
     <Box>
+      {canExport && (
+        <Box sx={{ display: 'flex', justifyContent: 'flex-end', mb: 1 }}>
+          <Button size="small" variant="outlined" startIcon={<DownloadIcon />} onClick={(e) => setMenu(e.currentTarget)}>
+            {t('lb.export')}
+          </Button>
+          <Menu anchorEl={menu} open={!!menu} onClose={() => setMenu(null)}>
+            {formats.map(([format, icon]) => (
+              <MenuItem
+                key={format}
+                component="a"
+                href={`/api/contests/${contestId}/leaderboard/export?format=${format}&tz=${encodeURIComponent(timeZone)}`}
+                download
+                onClick={() => setMenu(null)}
+              >
+                <ListItemIcon>{icon}</ListItemIcon>
+                <ListItemText>{t(`lb.export${format[0].toUpperCase()}${format.slice(1)}`)}</ListItemText>
+              </MenuItem>
+            ))}
+          </Menu>
+        </Box>
+      )}
       <TableContainer component={Paper} variant="outlined" sx={{ maxHeight: 'calc(100vh - 260px)' }}>
         <Table size="small" stickyHeader>
           <TableHead>

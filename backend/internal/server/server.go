@@ -187,6 +187,7 @@ func (s *Server) Handler() http.Handler {
 	api("GET /submissions/{id}", accStaff, s.handleSubmission)
 	api("PUT /contests/{id}/results/{userId}/{taskId}", accStaff, s.handleGrade)
 	api("GET /contests/{id}/plagiarism", accStaff, s.handlePlagiarism)
+	api("GET /contests/{id}/leaderboard/export", accStaff, s.handleLeaderboardExport)
 
 	api("GET /admin/schemas", accAdmin, s.handleSchemas)
 	api("GET /admin/schemas/{id}", accAdmin, s.handleSchema)

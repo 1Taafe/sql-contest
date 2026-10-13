@@ -3,9 +3,11 @@ module sqlcontest
 go 1.24
 
 require (
+	github.com/go-pdf/fpdf v0.9.0
 	github.com/jackc/pgx/v5 v5.7.2
 	github.com/sijms/go-ora/v2 v2.8.24
 	golang.org/x/crypto v0.31.0
+	golang.org/x/image v0.23.0
 )
 
 require (
