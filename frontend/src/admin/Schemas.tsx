@@ -118,78 +118,83 @@ function SchemaDialog({ id, onClose }: { id: number | null; onClose: () => void 
   const hasScript = allDbms.some((d) => scripts[d].trim())
 
   return (
-    <Dialog open onClose={save.isPending ? undefined : onClose} maxWidth="lg" fullWidth>
+    <Dialog open onClose={save.isPending ? undefined : onClose} maxWidth="lg" fullWidth slotProps={{ paper: { sx: { height: 'calc(100% - 64px)' } } }}>
       <DialogTitle>{t(id === null && !saved ? 'schema.create' : 'schema.edit')}</DialogTitle>
-      <DialogContent dividers>
+      <DialogContent
+        dividers
+        sx={{
+          // On narrow screens the whole content simply scrolls in one column;
+          // the fixed-height two-pane grid squashes grid rows there.
+          display: { xs: 'block', md: 'grid' }, gap: 2, flex: 1, minHeight: 0, alignItems: 'stretch',
+          gridTemplateColumns: { md: 'minmax(0, 1fr) minmax(0, 1fr)' },
+          overflow: { xs: 'auto', md: 'hidden' },
+        }}
+      >
         {q.isLoading ? (
           <Loading />
         ) : q.error ? (
           <Alert severity="error">{errorText(t, q.error)}</Alert>
         ) : (
-          <Stack spacing={2}>
-            <TextField label={t('common.name')} value={name} onChange={(e) => setName(e.target.value)} required autoFocus />
-            <TextField label={t('common.description')} value={description} onChange={(e) => setDescription(e.target.value)} multiline maxRows={4} />
+          <>
+            {/* On wide screens the form scrolls on its own; the diagram preview always fills the height. */}
+            <Stack spacing={2} sx={{ minWidth: 0, minHeight: 0, mb: { xs: 2, md: 0 }, overflow: { xs: 'visible', md: 'auto' } }}>
+              <TextField label={t('common.name')} value={name} onChange={(e) => setName(e.target.value)} required autoFocus />
+              <TextField label={t('common.description')} value={description} onChange={(e) => setDescription(e.target.value)} multiline maxRows={4} />
 
-            <Box>
-              <Typography variant="subtitle1">{t('schema.scripts')}</Typography>
-              <Typography variant="body2" color="text.secondary">
-                {t('schema.scriptsHint')}
-              </Typography>
-            </Box>
-            <Stack direction="row" sx={{ alignItems: 'center', borderBottom: 1, borderColor: 'divider' }}>
-              <Tabs value={tab} onChange={(_, v) => setTab(v)} sx={{ flexGrow: 1 }}>
-                {allDbms.map((d) => (
-                  <Tab key={d} value={d} label={t(`dbms.${d}`) + (scripts[d].trim() ? ' •' : '')} />
-                ))}
-              </Tabs>
-              <Button startIcon={<UploadFileIcon />} onClick={() => scriptInput.current?.click()}>
-                {t('schema.uploadScript')}
-              </Button>
-              <input ref={scriptInput} type="file" accept=".sql,.txt,text/plain" hidden onChange={onScriptFile} />
-            </Stack>
-            {!configured.includes(tab) && <Alert severity="warning">{t('schema.dbmsNotConfigured')}</Alert>}
-            {deployment && deployment.status !== 'ok' && (
-              <Alert severity="error" sx={{ whiteSpace: 'pre-wrap', fontFamily: 'monospace', fontSize: 13 }}>
-                {deployment.error}
-              </Alert>
-            )}
-            {deployment?.status === 'ok' && <Alert severity="success">{t('schema.deployed')}</Alert>}
-            <TextField
-              value={scripts[tab]}
-              onChange={(e) => setScripts({ ...scripts, [tab]: e.target.value })}
-              multiline
-              minRows={8}
-              maxRows={18}
-              placeholder={t(`schema.scriptPlaceholder.${tab}`)}
-              slotProps={{ htmlInput: { style: { fontFamily: 'monospace', fontSize: 13 }, spellCheck: false } }}
-            />
-            {saved?.warnings?.map((w) => (
-              <Alert key={w} severity="warning">
-                {w}
-              </Alert>
-            ))}
+              <Box>
+                <Typography variant="subtitle1">{t('schema.scripts')}</Typography>
+                <Typography variant="body2" color="text.secondary">
+                  {t('schema.scriptsHint')}
+                </Typography>
+              </Box>
+              <Stack direction="row" sx={{ alignItems: 'center', borderBottom: 1, borderColor: 'divider' }}>
+                <Tabs value={tab} onChange={(_, v) => setTab(v)} sx={{ flexGrow: 1 }}>
+                  {allDbms.map((d) => (
+                    <Tab key={d} value={d} label={t(`dbms.${d}`) + (scripts[d].trim() ? ' •' : '')} />
+                  ))}
+                </Tabs>
+                <Button startIcon={<UploadFileIcon />} onClick={() => scriptInput.current?.click()}>
+                  {t('schema.uploadScript')}
+                </Button>
+                <input ref={scriptInput} type="file" accept=".sql,.txt,text/plain" hidden onChange={onScriptFile} />
+              </Stack>
+              {!configured.includes(tab) && <Alert severity="warning">{t('schema.dbmsNotConfigured')}</Alert>}
+              {deployment && deployment.status !== 'ok' && (
+                <Alert severity="error" sx={{ whiteSpace: 'pre-wrap', fontFamily: 'monospace', fontSize: 13 }}>
+                  {deployment.error}
+                </Alert>
+              )}
+              {deployment?.status === 'ok' && <Alert severity="success">{t('schema.deployed')}</Alert>}
+              <TextField
+                value={scripts[tab]}
+                onChange={(e) => setScripts({ ...scripts, [tab]: e.target.value })}
+                multiline
+                minRows={8}
+                maxRows={18}
+                placeholder={t(`schema.scriptPlaceholder.${tab}`)}
+                slotProps={{ htmlInput: { style: { fontFamily: 'monospace', fontSize: 13 }, spellCheck: false } }}
+              />
+              {saved?.warnings?.map((w) => (
+                <Alert key={w} severity="warning">
+                  {w}
+                </Alert>
+              ))}
 
-            <Typography variant="subtitle1">{t('schema.diagram')}</Typography>
-            <RadioGroup row value={diagramType} onChange={(e) => setDiagramType(e.target.value as DbSchema['diagramType'])}>
-              <FormControlLabel value="none" control={<Radio />} label={t('schema.diagramNone')} />
-              <FormControlLabel value="image" control={<Radio />} label={t('schema.diagramImage')} />
-              <FormControlLabel value="mermaid" control={<Radio />} label={t('schema.diagramMermaid')} />
-            </RadioGroup>
-            {diagramType === 'image' && (
-              <Stack spacing={1}>
+              <Typography variant="subtitle1">{t('schema.diagram')}</Typography>
+              <RadioGroup row value={diagramType} onChange={(e) => setDiagramType(e.target.value as DbSchema['diagramType'])}>
+                <FormControlLabel value="none" control={<Radio />} label={t('schema.diagramNone')} />
+                <FormControlLabel value="image" control={<Radio />} label={t('schema.diagramImage')} />
+                <FormControlLabel value="mermaid" control={<Radio />} label={t('schema.diagramMermaid')} />
+              </RadioGroup>
+              {diagramType === 'image' && (
                 <Box>
                   <Button component="label" variant="outlined" startIcon={<UploadFileIcon />}>
                     {t('schema.uploadImage')}
                     <input type="file" accept="image/png,image/jpeg,image/webp,image/gif" hidden onChange={onImageFile} />
                   </Button>
                 </Box>
-                {(image || saved?.imageUrl) && (
-                  <SchemaDiagram schema={{ diagramType: 'image', imageUrl: image ?? saved?.imageUrl }} height="max(480px, calc(100dvh - 420px))" />
-                )}
-              </Stack>
-            )}
-            {diagramType === 'mermaid' && (
-              <Box sx={{ display: 'grid', gap: 2, gridTemplateColumns: { xs: 'minmax(0, 1fr)', md: 'minmax(0, 1fr) minmax(0, 1fr)' } }}>
+              )}
+              {diagramType === 'mermaid' && (
                 <TextField
                   value={mermaid}
                   onChange={(e) => setMermaid(e.target.value)}
@@ -199,12 +204,21 @@ function SchemaDialog({ id, onClose }: { id: number | null; onClose: () => void 
                   placeholder={'erDiagram\n    DEPARTMENTS ||--o{ EMPLOYEES : has\n    EMPLOYEES {\n        int id PK\n        string name\n    }'}
                   slotProps={{ htmlInput: { style: { fontFamily: 'monospace', fontSize: 13 }, spellCheck: false } }}
                 />
-                <Paper variant="outlined" sx={{ p: 1, minHeight: 240 }}>
-                  {mermaid.trim() && <Mermaid code={mermaid} height="max(480px, calc(100dvh - 420px))" />}
+              )}
+            </Stack>
+            {/* On narrow screens the preview gets a fixed height (there is no pane to fill); on wide it fills the pane. */}
+            <Box sx={{ minWidth: 0, minHeight: 0, height: { xs: 'clamp(300px, 60vh, 480px)', md: 'auto' }, display: 'flex', flexDirection: 'column' }}>
+              {diagramType === 'image' && (image || saved?.imageUrl) && (
+                <SchemaDiagram schema={{ diagramType: 'image', imageUrl: image ?? saved?.imageUrl }} height="fill" />
+              )}
+              {diagramType === 'mermaid' && (
+                <Paper variant="outlined" sx={{ p: 1, minHeight: 240, flex: 1, display: 'flex', flexDirection: 'column' }}>
+                  {mermaid.trim() ? <Mermaid code={mermaid} height="fill" /> : <Typography color="text.secondary">{t('schema.noDiagram')}</Typography>}
                 </Paper>
-              </Box>
-            )}
-          </Stack>
+              )}
+              {diagramType === 'none' && <Typography color="text.secondary">{t('schema.noDiagram')}</Typography>}
+            </Box>
+          </>
         )}
       </DialogContent>
       <DialogActions>

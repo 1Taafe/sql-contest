@@ -4,7 +4,7 @@ import { CenterFocusStrong as CenterFocusStrongIcon, ZoomIn as ZoomInIcon, ZoomO
 import { useTranslation } from 'react-i18next'
 import { useIsDark } from '../util'
 
-const MIN_SCALE = 0.25
+const MIN_SCALE = 0.05
 const MAX_SCALE = 8
 
 interface View {
@@ -34,9 +34,11 @@ function zoomedView(v: View, factor: number, px: number, py: number): View {
   return { scale, x: px - (px - v.x) * k, y: py - (py - v.y) * k }
 }
 
-/** Scale 1: the content keeps its natural (fit-width) size, centred in the viewport. */
+/** Fits the whole diagram into the viewport (scaled down when it is large), centred. */
 function fitView(el: HTMLElement, content: HTMLElement): View {
-  return { scale: 1, x: (el.clientWidth - content.offsetWidth) / 2, y: (el.clientHeight - content.offsetHeight) / 2 }
+  const fit = Math.min(1, el.clientWidth / content.offsetWidth, el.clientHeight / content.offsetHeight)
+  const scale = Math.min(1, Math.max(MIN_SCALE, fit || 1))
+  return { scale, x: (el.clientWidth - content.offsetWidth * scale) / 2, y: (el.clientHeight - content.offsetHeight * scale) / 2 }
 }
 
 /**
@@ -53,19 +55,20 @@ function Zoomable({ children, height }: { children: ReactNode; height?: number |
   const [grabbing, setGrabbing] = useState(false)
   const pointers = useRef(new Map<number, { x: number; y: number }>())
   const pinch = useRef<{ dist: number; x: number; y: number } | null>(null)
+  // Until the user zooms or pans themselves, re-fit whenever the content size changes
+  // (rendering finishes, the administrator keeps typing) so the whole diagram stays visible.
+  const interacted = useRef(false)
 
-  // Centre the diagram on mount (the first observation) and keep it in view on resize.
+  // Fit the diagram on mount and after every content size change until the user takes over.
   useEffect(() => {
     const el = viewportRef.current
     const content = contentRef.current
     if (!el || !content) return
-    let first = true
     const ro = new ResizeObserver(() => {
-      if (first) {
-        first = false
-        setView(fitView(el, content))
-      } else {
+      if (interacted.current) {
         setView((v) => clampView(v, el, content))
+      } else {
+        setView(fitView(el, content))
       }
     })
     ro.observe(content)
@@ -85,6 +88,7 @@ function Zoomable({ children, height }: { children: ReactNode; height?: number |
       const rect = el.getBoundingClientRect()
       const content = contentRef.current
       if (!content) return
+      interacted.current = true
       setView((v) => clampView(zoomedView(v, Math.exp(-d * 0.0025), e.clientX - rect.left, e.clientY - rect.top), el, content))
     }
     el.addEventListener('wheel', onWheel, { passive: false })
@@ -97,6 +101,7 @@ function Zoomable({ children, height }: { children: ReactNode; height?: number |
     const el = viewportRef.current
     const content = contentRef.current
     if (!el || !content) return
+    interacted.current = true
     setView((v) => clampView(zoomedView(v, factor, el.clientWidth / 2, el.clientHeight / 2), el, content))
   }
   const reset = () => {
@@ -137,6 +142,7 @@ function Zoomable({ children, height }: { children: ReactNode; height?: number |
           const el = viewportRef.current
           const content = contentRef.current
           if (!prev || !el || !content) return
+          interacted.current = true
           const rect = el.getBoundingClientRect()
           if (pointers.current.size === 2 && pinch.current) {
             pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY })
