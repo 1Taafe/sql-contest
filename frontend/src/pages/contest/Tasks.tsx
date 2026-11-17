@@ -9,6 +9,7 @@ import SendIcon from '@mui/icons-material/Send'
 import SchemaIcon from '@mui/icons-material/Schema'
 import ExpandMoreIcon from '@mui/icons-material/ExpandMore'
 import CloseIcon from '@mui/icons-material/Close'
+import OpenInNewIcon from '@mui/icons-material/OpenInNew'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import {
@@ -239,6 +240,12 @@ export default function Tasks(props: { contest: Contest; tasks: Task[]; schema?:
         >
           <DialogTitle sx={{ display: 'flex', alignItems: 'center' }}>
             <Box sx={{ flexGrow: 1 }}>{t('schema.title', { name: schema.name })}</Box>
+            <IconButton
+              onClick={() => window.open(`/contests/${props.contest.id}/schema`, '_blank', 'noopener')}
+              aria-label={t('schema.openNewTab')}
+            >
+              <OpenInNewIcon />
+            </IconButton>
             <IconButton onClick={() => setShowSchema(false)} aria-label={t('common.close')}>
               <CloseIcon />
             </IconButton>

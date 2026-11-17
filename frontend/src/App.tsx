@@ -1,5 +1,5 @@
 import { lazy, Suspense, useState, type ReactNode } from 'react'
-import { Link as RouterLink, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
+import { Link as RouterLink, Navigate, Outlet, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
 import {
   AppBar, Box, Button, CircularProgress, Container, Divider, IconButton, ListItemIcon, ListItemText, Menu, MenuItem, Toolbar, Tooltip,
   Typography,
@@ -19,6 +19,7 @@ import Home from './pages/Home'
 import { Invite, Login, Register, Verify } from './pages/Auth'
 
 const ContestPage = lazy(() => import('./pages/Contest'))
+const SchemaPage = lazy(() => import('./pages/Schema'))
 const AdminSchemas = lazy(() => import('./admin/Schemas'))
 const AdminContests = lazy(() => import('./admin/Contests'))
 const AdminContestTasks = lazy(() => import('./admin/ContestTasks'))
@@ -151,31 +152,53 @@ function AdminOnly({ children }: { children: ReactNode }) {
   return <>{children}</>
 }
 
-export default function App() {
+function NotFound() {
   const { t } = useTranslation()
+  return <Typography sx={{ py: 6, textAlign: 'center' }}>{t('common.notFound')}</Typography>
+}
+
+/** All regular pages: header and container. */
+function AppLayout() {
   return (
     <Box sx={{ minHeight: '100vh', display: 'flex', flexDirection: 'column' }}>
       <Header />
       <Container maxWidth="xl" sx={{ py: 3, flexGrow: 1 }}>
         <Suspense fallback={<Loading />}>
-          <Routes>
-            <Route path="/" element={<Home />} />
-            <Route path="/login" element={<Login />} />
-            <Route path="/register" element={<Register />} />
-            <Route path="/invite" element={<Invite />} />
-            <Route path="/verify" element={<Verify />} />
-            <Route path="/contests/:id" element={<ContestPage />} />
-            <Route path="/contests/:id/:tab" element={<ContestPage />} />
-            <Route path="/admin/schemas" element={<AdminOnly><AdminSchemas /></AdminOnly>} />
-            <Route path="/admin/contests" element={<AdminOnly><AdminContests /></AdminOnly>} />
-            <Route path="/admin/contests/:id" element={<AdminOnly><AdminContestTasks /></AdminOnly>} />
-            <Route path="/admin/users" element={<AdminOnly><AdminUsers /></AdminOnly>} />
-            <Route path="/admin/invites" element={<AdminOnly><AdminInvites /></AdminOnly>} />
-            <Route path="/admin/status" element={<AdminOnly><AdminStatus /></AdminOnly>} />
-            <Route path="*" element={<Typography sx={{ py: 6, textAlign: 'center' }}>{t('common.notFound')}</Typography>} />
-          </Routes>
+          <Outlet />
         </Suspense>
       </Container>
     </Box>
+  )
+}
+
+export default function App() {
+  return (
+    <Routes>
+      {/* The schema diagram without the header: opened in a separate tab from the tasks page. */}
+      <Route
+        path="/contests/:id/schema"
+        element={
+          <Suspense fallback={<Loading />}>
+            <SchemaPage />
+          </Suspense>
+        }
+      />
+      <Route element={<AppLayout />}>
+        <Route path="/" element={<Home />} />
+        <Route path="/login" element={<Login />} />
+        <Route path="/register" element={<Register />} />
+        <Route path="/invite" element={<Invite />} />
+        <Route path="/verify" element={<Verify />} />
+        <Route path="/contests/:id" element={<ContestPage />} />
+        <Route path="/contests/:id/:tab" element={<ContestPage />} />
+        <Route path="/admin/schemas" element={<AdminOnly><AdminSchemas /></AdminOnly>} />
+        <Route path="/admin/contests" element={<AdminOnly><AdminContests /></AdminOnly>} />
+        <Route path="/admin/contests/:id" element={<AdminOnly><AdminContestTasks /></AdminOnly>} />
+        <Route path="/admin/users" element={<AdminOnly><AdminUsers /></AdminOnly>} />
+        <Route path="/admin/invites" element={<AdminOnly><AdminInvites /></AdminOnly>} />
+        <Route path="/admin/status" element={<AdminOnly><AdminStatus /></AdminOnly>} />
+        <Route path="*" element={<NotFound />} />
+      </Route>
+    </Routes>
   )
 }
