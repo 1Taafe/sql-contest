@@ -489,16 +489,32 @@ func (s *Server) handleUsers(w http.ResponseWriter, r *http.Request, _ *User) {
 	writeJSON(w, http.StatusOK, list)
 }
 
+// userChange is one changed field in the history of a user account.
+type userChange struct {
+	Field string `json:"field"`
+	Old   any    `json:"old"`
+	New   any    `json:"new"`
+}
+
+// handleUserUpdate changes any of the role, access, name, course and group of
+// a user and records what changed in user_changes.
 func (s *Server) handleUserUpdate(w http.ResponseWriter, r *http.Request, u *User) {
 	var q struct {
-		IsActive *bool   `json:"isActive"`
-		Role     *string `json:"role"`
+		IsActive   *bool   `json:"isActive"`
+		Role       *string `json:"role"`
+		LastName   *string `json:"lastName"`
+		FirstName  *string `json:"firstName"`
+		MiddleName *string `json:"middleName"`
+		// Absent fields are left as they are; course may be set to null.
+		Course  json.RawMessage `json:"course"`
+		Group   *string         `json:"group"`
+		Comment string          `json:"comment"`
 	}
 	if !decode(w, r, &q) {
 		return
 	}
 	id := pathID(r, "id")
-	if id == u.ID {
+	if id == u.ID && (q.Role != nil || q.IsActive != nil) {
 		fail(w, http.StatusBadRequest, "cannot_modify_self")
 		return
 	}
@@ -506,24 +522,151 @@ func (s *Server) handleUserUpdate(w http.ResponseWriter, r *http.Request, u *Use
 		fail(w, http.StatusBadRequest, "bad_request")
 		return
 	}
-	tag, err := s.db.Exec(r.Context(), "UPDATE users SET is_active = COALESCE($2, is_active), role = COALESCE($3, role) WHERE id = $1", id, q.IsActive, q.Role)
+	q.Comment = strings.TrimSpace(q.Comment)
+	if len(q.Comment) > 1000 {
+		fail(w, http.StatusBadRequest, "bad_request")
+		return
+	}
+
+	ctx := r.Context()
+	tx, err := s.db.Begin(ctx)
 	if err != nil {
 		internal(w, r, err)
 		return
 	}
-	if tag.RowsAffected() == 0 {
+	defer tx.Rollback(ctx)
+	old, err := scanUser(tx.QueryRow(ctx, `SELECT `+userColumns+` FROM users u WHERE u.id = $1 FOR UPDATE`, id))
+	if errors.Is(err, pgx.ErrNoRows) {
 		fail(w, http.StatusNotFound, "not_found")
 		return
 	}
-	if q.IsActive != nil && !*q.IsActive {
-		if _, err := s.db.Exec(r.Context(), "DELETE FROM sessions WHERE user_id = $1", id); err != nil {
+	if err != nil {
+		internal(w, r, err)
+		return
+	}
+	next := *old
+	trim := func(dst *string, v *string) {
+		if v != nil {
+			*dst = strings.TrimSpace(*v)
+		}
+	}
+	trim(&next.LastName, q.LastName)
+	trim(&next.FirstName, q.FirstName)
+	trim(&next.MiddleName, q.MiddleName)
+	trim(&next.Group, q.Group)
+	courseSet := len(q.Course) > 0
+	if courseSet {
+		next.Course = nil
+		if string(q.Course) != "null" && json.Unmarshal(q.Course, &next.Course) != nil {
+			fail(w, http.StatusBadRequest, "invalid_course")
+			return
+		}
+	}
+	if q.Role != nil {
+		next.Role = *q.Role
+	}
+	if q.IsActive != nil {
+		next.IsActive = *q.IsActive
+	}
+	// The same rules as at registration; staff may have no course and group.
+	switch {
+	case next.LastName == "" || next.FirstName == "" || len(next.LastName) > 100 || len(next.FirstName) > 100 || len(next.MiddleName) > 100:
+		fail(w, http.StatusBadRequest, "invalid_name")
+		return
+	case next.Course != nil && (*next.Course < 1 || *next.Course > 6), next.Course == nil && next.Role == RoleParticipant && courseSet:
+		fail(w, http.StatusBadRequest, "invalid_course")
+		return
+	case len(next.Group) > 50, next.Group == "" && next.Role == RoleParticipant && q.Group != nil:
+		fail(w, http.StatusBadRequest, "invalid_group")
+		return
+	}
+
+	changes := []userChange{}
+	diff := func(field string, a, b any) {
+		if a != b {
+			changes = append(changes, userChange{field, a, b})
+		}
+	}
+	course := func(c *int) any {
+		if c == nil {
+			return nil
+		}
+		return *c
+	}
+	diff("lastName", old.LastName, next.LastName)
+	diff("firstName", old.FirstName, next.FirstName)
+	diff("middleName", old.MiddleName, next.MiddleName)
+	diff("course", course(old.Course), course(next.Course))
+	diff("group", old.Group, next.Group)
+	diff("role", old.Role, next.Role)
+	diff("isActive", old.IsActive, next.IsActive)
+	if len(changes) == 0 {
+		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+		return
+	}
+	if _, err := tx.Exec(ctx,
+		`UPDATE users SET last_name = $2, first_name = $3, middle_name = $4, course = $5, study_group = $6, role = $7, is_active = $8 WHERE id = $1`,
+		id, next.LastName, next.FirstName, next.MiddleName, next.Course, next.Group, next.Role, next.IsActive); err != nil {
+		internal(w, r, err)
+		return
+	}
+	body, _ := json.Marshal(changes)
+	if _, err := tx.Exec(ctx, "INSERT INTO user_changes (user_id, changed_by, changes, comment) VALUES ($1, $2, $3::jsonb, $4)",
+		id, u.ID, string(body), q.Comment); err != nil {
+		internal(w, r, err)
+		return
+	}
+	if !next.IsActive {
+		if _, err := tx.Exec(ctx, "DELETE FROM sessions WHERE user_id = $1", id); err != nil {
 			internal(w, r, err)
 			return
 		}
 	}
+	if err := tx.Commit(ctx); err != nil {
+		internal(w, r, err)
+		return
+	}
 	s.sessions.clear()
 	s.lbCache.Clear()
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+type userChangeDTO struct {
+	ID        int64           `json:"id"`
+	UserID    int64           `json:"userId"`
+	UserName  string          `json:"userName"`
+	UserEmail string          `json:"userEmail"`
+	ByName    string          `json:"byName"`
+	At        time.Time       `json:"at"`
+	Changes   json.RawMessage `json:"changes"`
+	Comment   string          `json:"comment"`
+}
+
+// handleUserChanges returns the newest changes, of one user when userId is set.
+func (s *Server) handleUserChanges(w http.ResponseWriter, r *http.Request, _ *User) {
+	userID := queryInt(r, "userId", 0)
+	rows, err := s.db.Query(r.Context(),
+		`SELECT c.id, c.user_id, concat_ws(' ', NULLIF(u.last_name, ''), NULLIF(u.first_name, ''), NULLIF(u.middle_name, '')), u.email,
+		        COALESCE(concat_ws(' ', NULLIF(b.last_name, ''), NULLIF(b.first_name, ''), NULLIF(b.middle_name, '')), ''),
+		        c.changed_at, c.changes, c.comment
+		 FROM user_changes c JOIN users u ON u.id = c.user_id LEFT JOIN users b ON b.id = c.changed_by
+		 WHERE $1 = 0 OR c.user_id = $1
+		 ORDER BY c.id DESC LIMIT 2000`, userID)
+	if err != nil {
+		internal(w, r, err)
+		return
+	}
+	defer rows.Close()
+	list := []userChangeDTO{}
+	for rows.Next() {
+		var c userChangeDTO
+		if err := rows.Scan(&c.ID, &c.UserID, &c.UserName, &c.UserEmail, &c.ByName, &c.At, &c.Changes, &c.Comment); err != nil {
+			internal(w, r, err)
+			return
+		}
+		list = append(list, c)
+	}
+	writeJSON(w, http.StatusOK, list)
 }
 
 type inviteDTO struct {

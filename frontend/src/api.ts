@@ -56,6 +56,17 @@ export interface User {
   createdAt: string
 }
 
+export interface UserChange {
+  id: number
+  userId: number
+  userName: string
+  userEmail: string
+  byName: string
+  at: string
+  changes: { field: string; old: unknown; new: unknown }[]
+  comment: string
+}
+
 export interface Me {
   user: User | null
   dbms: Dbms[]

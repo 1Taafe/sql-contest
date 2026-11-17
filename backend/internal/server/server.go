@@ -204,6 +204,7 @@ func (s *Server) Handler() http.Handler {
 	api("DELETE /admin/tasks/{id}", accAdmin, s.handleTaskDelete)
 	api("GET /admin/users", accAdmin, s.handleUsers)
 	api("PATCH /admin/users/{id}", accAdmin, s.handleUserUpdate)
+	api("GET /admin/user-changes", accAdmin, s.handleUserChanges)
 	api("GET /admin/invites", accAdmin, s.handleInvites)
 	api("POST /admin/invites", accAdmin, s.handleInviteCreate)
 	api("DELETE /admin/invites/{id}", accAdmin, s.handleInviteDelete)
