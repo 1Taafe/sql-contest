@@ -157,6 +157,24 @@ export interface LeaderboardData {
   }[]
 }
 
+/** Suspicion flags derived on the server from the editing telemetry. */
+export interface SuspicionInfo {
+  score: number
+  flags?: string[]
+}
+
+/** Editing telemetry reported by the SQL editor with a submission. */
+export interface TelemetryInfo {
+  typedChars: number
+  pastedChars: number
+  pasteCount: number
+  maxPaste: number
+  firstInputMs: number | null
+  activeMs: number
+  switches: number
+  hiddenMs: number
+}
+
 export interface SubmissionRow {
   id: number
   taskId: number
@@ -170,6 +188,7 @@ export interface SubmissionRow {
   score: number
   durationMs: number
   createdAt: string
+  suspicion?: SuspicionInfo | null
 }
 
 export interface SubmissionDetail {
@@ -177,6 +196,7 @@ export interface SubmissionDetail {
   answer: string
   error: string
   result: QueryResult | null
+  telemetry?: TelemetryInfo | null
   task: { statement: string; kind: 'sql' | 'text'; points: number; orderMatters: boolean }
   grade: { autoScore: number; manualScore: number | null; comment: string }
   reference?: { dbms: Dbms; sql: string; result: QueryResult | null }

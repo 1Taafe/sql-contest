@@ -155,8 +155,9 @@ func (s *Server) execute(w http.ResponseWriter, r *http.Request, dbms string, sc
 }
 
 type answerReq struct {
-	DBMS   string `json:"dbms"`
-	Answer string `json:"answer"`
+	DBMS      string            `json:"dbms"`
+	Answer    string            `json:"answer"`
+	Telemetry *editorTelemetry `json:"telemetry,omitempty"` // how the query got into the editor
 }
 
 func (s *Server) handleRun(w http.ResponseWriter, r *http.Request, u *User) {
@@ -236,6 +237,17 @@ func (s *Server) handleSubmit(w http.ResponseWriter, r *http.Request, u *User) {
 		q.DBMS = ""
 	}
 
+	// Editing telemetry of the SQL editor: stored with the submission and
+	// turned into suspicion flags for the jury. Never shown to participants.
+	var telemetry, suspicion []byte
+	if q.Telemetry != nil && t.Kind == "sql" {
+		q.Telemetry.sane()
+		telemetry = marshalJSON(q.Telemetry)
+		if sus := computeSuspicion(q.Telemetry, len([]rune(q.Answer))); sus != nil {
+			suspicion = marshalJSON(sus)
+		}
+	}
+
 	// The submission is saved even if the client has gone away meanwhile.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 10*time.Second)
 	defer cancel()
@@ -248,9 +260,10 @@ func (s *Server) handleSubmit(w http.ResponseWriter, r *http.Request, u *User) {
 	var id int64
 	var created time.Time
 	err = tx.QueryRow(ctx,
-		`INSERT INTO submissions (contest_id, task_id, user_id, dbms, answer, status, score, error, result, duration_ms)
-		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10) RETURNING id, created_at`,
-		t.ContestID, t.ID, u.ID, q.DBMS, q.Answer, status, score, errText, nullable(stored), out.DurationMs).Scan(&id, &created)
+		`INSERT INTO submissions (contest_id, task_id, user_id, dbms, answer, status, score, error, result, duration_ms, telemetry, suspicion)
+		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10, $11::jsonb, $12::jsonb) RETURNING id, created_at`,
+		t.ContestID, t.ID, u.ID, q.DBMS, q.Answer, status, score, errText, nullable(stored), out.DurationMs,
+		nullable(telemetry), nullable(suspicion)).Scan(&id, &created)
 	if err != nil {
 		internal(w, r, err)
 		return

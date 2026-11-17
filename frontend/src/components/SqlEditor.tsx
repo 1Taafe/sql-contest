@@ -12,6 +12,9 @@ export interface SqlEditorProps {
   /** Called on Ctrl+Enter / Cmd+Enter. */
   onRun?: () => void
   placeholder?: string
+  /** Editing telemetry: characters inserted in one change, by typing or by pasting. */
+  onInput?: (chars: number, pasted: boolean) => void
+  onFocusChange?: (focused: boolean) => void
 }
 
 // CodeMirror is loaded on demand: guests and the home page do not need it.

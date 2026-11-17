@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import {
   Accordion, AccordionDetails, AccordionSummary, Alert, Box, Button, Chip, Dialog, DialogContent, DialogTitle, IconButton, List,
@@ -19,6 +19,7 @@ import { readStored, useFormat, useMe, useNotify, writeStored, type ContestState
 import SqlEditor from '../../components/SqlEditor'
 import ResultTable from '../../components/ResultTable'
 import SchemaDiagram from '../../components/SchemaDiagram'
+import { EditorTracker } from '../../telemetry'
 import { StatusChip } from './Submissions'
 
 function ScoreChip({ task }: { task: Task }) {
@@ -67,11 +68,22 @@ function Solve({ contest, task, schema, canSubmit, state }: { contest: Contest; 
     return available.includes(saved) ? saved : (available[0] ?? '')
   })
   const [out, setOut] = useState<RunOutcome | SubmitOutcome | null>(null)
+  // How the query gets into the editor; one tracker per task (Solve is keyed by task id).
+  const trackerRef = useRef<EditorTracker | null>(null)
+  if (!trackerRef.current) trackerRef.current = new EditorTracker()
+  const tracker = trackerRef.current
   const isSql = task.kind === 'sql'
   const canRun = isSql && (isStaff || state === 'running')
 
   // Drafts survive a page reload and an accidental tab close.
   useEffect(() => writeStored(draftKey, text), [draftKey, text])
+
+  // Count the times the participant left the tab while solving.
+  useEffect(() => {
+    const onVis = () => tracker.visibility(document.hidden)
+    document.addEventListener('visibilitychange', onVis)
+    return () => document.removeEventListener('visibilitychange', onVis)
+  }, [tracker])
 
   const subs = useQuery({
     queryKey: ['mySubmissions', task.id],
@@ -85,7 +97,8 @@ function Solve({ contest, task, schema, canSubmit, state }: { contest: Contest; 
     onError: fail,
   })
   const submit = useMutation({
-    mutationFn: () => api<SubmitOutcome>('POST', `/tasks/${task.id}/submit`, { dbms, answer: text }),
+    // Telemetry goes with the submission: the jury sees how the query was written.
+    mutationFn: () => api<SubmitOutcome>('POST', `/tasks/${task.id}/submit`, { dbms, answer: text, ...(isSql ? { telemetry: tracker.snapshot() } : {}) }),
     onSuccess: (res) => {
       setOut(res)
       void qc.invalidateQueries({ queryKey: ['contest', String(contest.id)] })
@@ -116,7 +129,14 @@ function Solve({ contest, task, schema, canSubmit, state }: { contest: Contest; 
       {isSql ? (
         <>
           {available.length === 0 && <Alert severity="warning">{t('task.noDbms')}</Alert>}
-          <SqlEditor value={text} onChange={setText} dialect={dbms || undefined} onRun={() => canRun && ready && !busy && run.mutate()} placeholder={t('task.sqlPlaceholder')} />
+          <SqlEditor
+            value={text}
+            onChange={setText}
+            dialect={dbms || undefined}
+            onRun={() => canRun && ready && !busy && run.mutate()}
+            onInput={(chars, pasted) => tracker.record(chars, pasted)}
+            placeholder={t('task.sqlPlaceholder')}
+          />
           <Stack direction="row" spacing={1} sx={{ alignItems: 'center', flexWrap: 'wrap', rowGap: 1 }}>
             <TextField
               select

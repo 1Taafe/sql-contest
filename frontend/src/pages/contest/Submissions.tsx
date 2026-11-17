@@ -2,9 +2,10 @@ import { useEffect, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import {
   Alert, Box, Button, Chip, Dialog, DialogContent, DialogTitle, IconButton, MenuItem, Paper, Stack, Table, TableBody, TableCell,
-  TableContainer, TableHead, TablePagination, TableRow, TextField, Typography,
+  TableContainer, TableHead, TablePagination, TableRow, TextField, Tooltip, Typography,
 } from '@mui/material'
 import CloseIcon from '@mui/icons-material/Close'
+import WarningAmberIcon from '@mui/icons-material/WarningAmber'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import { api, get, type SubmissionDetail, type SubmissionRow, type SubmissionStatus, type Task } from '../../api'
@@ -18,6 +19,76 @@ const statusColors = { accepted: 'success', wrong: 'warning', error: 'error', pe
 export function StatusChip({ status }: { status: SubmissionStatus }) {
   const { t } = useTranslation()
   return <Chip size="small" color={statusColors[status]} label={t(`status.${status}`)} />
+}
+
+/** Marks a submission whose editing behaviour looks suspicious. */
+export function SuspicionMark({ flags }: { flags?: string[] }) {
+  const { t } = useTranslation()
+  if (!flags?.length) return null
+  return (
+    <Tooltip
+      title={
+        <Stack sx={{ gap: 0.5 }}>
+          <Typography variant="subtitle2">{t('sub.suspicion.suspicious')}</Typography>
+          {flags.map((f) => (
+            <Typography key={f} variant="caption">
+              • {t(`sub.suspicion.flags.${f}`, { defaultValue: f })}
+            </Typography>
+          ))}
+        </Stack>
+      }
+    >
+      <WarningAmberIcon color="warning" fontSize="small" sx={{ verticalAlign: 'middle', ml: 0.5 }} />
+    </Tooltip>
+  )
+}
+
+function fmtMs(ms: number): string {
+  if (ms < 1000) return `${ms} мс`
+  if (ms < 60_000) return `${Math.round(ms / 100) / 10} с`
+  const min = Math.floor(ms / 60_000)
+  return `${min} мин ${Math.round((ms % 60_000) / 1000)} с`
+}
+
+/** How the query got into the editor: a hint for the jury, not a verdict. */
+function TelemetryPanel({ detail }: { detail: SubmissionDetail }) {
+  const { t } = useTranslation()
+  const tel = detail.telemetry
+  const flags = detail.submission.suspicion?.flags ?? []
+  if (!tel && !flags.length) return null
+  return (
+    <Paper variant="outlined" sx={{ p: 2 }}>
+      <Stack direction="row" spacing={1} sx={{ alignItems: 'center', mb: flags.length ? 1 : 0 }}>
+        {flags.length > 0 && <WarningAmberIcon color="warning" fontSize="small" />}
+        <Typography variant="subtitle2">{t('sub.suspicion.title')}</Typography>
+      </Stack>
+      {flags.length > 0 && (
+        <Stack direction="row" spacing={1} sx={{ flexWrap: 'wrap', rowGap: 1, mb: tel ? 1.5 : 0 }}>
+          {flags.map((f) => (
+            <Chip key={f} size="small" color="warning" variant="outlined" label={t(`sub.suspicion.flags.${f}`, { defaultValue: f })} />
+          ))}
+        </Stack>
+      )}
+      {tel ? (
+        <Stack spacing={0.5}>
+          <Typography variant="body2" color="text.secondary">
+            {t('sub.suspicion.typed', { chars: tel.typedChars })} · {t('sub.suspicion.pasted', { chars: tel.pastedChars, count: tel.pasteCount, max: tel.maxPaste })}
+          </Typography>
+          <Typography variant="body2" color="text.secondary">
+            {tel.firstInputMs !== null ? t('sub.suspicion.firstInput', { time: fmtMs(tel.firstInputMs) }) + ' · ' : ''}
+            {t('sub.suspicion.active', { time: fmtMs(tel.activeMs) })}
+          </Typography>
+          <Typography variant="body2" color="text.secondary">
+            {t('sub.suspicion.away', { count: tel.switches, time: fmtMs(tel.hiddenMs) })}
+          </Typography>
+        </Stack>
+      ) : (
+        <Typography variant="body2" color="text.secondary">
+          {t('sub.suspicion.noData')}
+        </Typography>
+      )}
+    </Paper>
+  )
 }
 
 /** Sets the participant's score for the task by hand, or returns to the automatic one. */
@@ -102,6 +173,7 @@ export function SubmissionDialog({ contestId, id, onClose }: { contestId: number
                 .filter(Boolean)
                 .join(' · ')}
             </Typography>
+            <TelemetryPanel detail={d} />
             <Typography sx={{ whiteSpace: 'pre-wrap' }}>{d.task.statement}</Typography>
             {d.task.kind === 'text' ? (
               <Paper variant="outlined" sx={{ p: 2 }}>
@@ -235,6 +307,7 @@ export default function Submissions({ contestId, tasks, live }: { contestId: num
                     <TableCell>{s.dbms ? t(`dbms.${s.dbms}`) : '—'}</TableCell>
                     <TableCell>
                       <StatusChip status={s.status} />
+                      {s.suspicion?.flags && <SuspicionMark flags={s.suspicion.flags} />}
                     </TableCell>
                     <TableCell align="right">{s.score}</TableCell>
                   </TableRow>

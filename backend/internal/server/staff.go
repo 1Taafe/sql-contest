@@ -17,25 +17,26 @@ import (
 )
 
 type submissionRow struct {
-	ID         int64     `json:"id"`
-	TaskID     int64     `json:"taskId"`
-	TaskTitle  string    `json:"taskTitle"`
-	TaskPos    int       `json:"taskPosition"`
-	UserID     int64     `json:"userId"`
-	UserName   string    `json:"userName"`
-	Group      string    `json:"group"`
-	DBMS       string    `json:"dbms"`
-	Status     string    `json:"status"`
-	Score      int       `json:"score"`
-	DurationMs int       `json:"durationMs"`
-	CreatedAt  time.Time `json:"createdAt"`
+	ID         int64           `json:"id"`
+	TaskID     int64           `json:"taskId"`
+	TaskTitle  string          `json:"taskTitle"`
+	TaskPos    int             `json:"taskPosition"`
+	UserID     int64           `json:"userId"`
+	UserName   string          `json:"userName"`
+	Group      string          `json:"group"`
+	DBMS       string          `json:"dbms"`
+	Status     string          `json:"status"`
+	Score      int             `json:"score"`
+	DurationMs int             `json:"durationMs"`
+	CreatedAt  time.Time       `json:"createdAt"`
+	Suspicion  json.RawMessage `json:"suspicion,omitempty"` // flags derived from the editing telemetry
 }
 
 const submissionColumns = `s.id, s.task_id, t.title, t.position, s.user_id, trim(u.last_name || ' ' || u.first_name || ' ' || u.middle_name),
-	u.study_group, s.dbms, s.status, s.score, s.duration_ms, s.created_at`
+	u.study_group, s.dbms, s.status, s.score, s.duration_ms, s.created_at, s.suspicion`
 
 func (r *submissionRow) dest() []any {
-	return []any{&r.ID, &r.TaskID, &r.TaskTitle, &r.TaskPos, &r.UserID, &r.UserName, &r.Group, &r.DBMS, &r.Status, &r.Score, &r.DurationMs, &r.CreatedAt}
+	return []any{&r.ID, &r.TaskID, &r.TaskTitle, &r.TaskPos, &r.UserID, &r.UserName, &r.Group, &r.DBMS, &r.Status, &r.Score, &r.DurationMs, &r.CreatedAt, &r.Suspicion}
 }
 
 func (s *Server) handleSubmissions(w http.ResponseWriter, r *http.Request, _ *User) {
@@ -74,13 +75,13 @@ func (s *Server) handleSubmissions(w http.ResponseWriter, r *http.Request, _ *Us
 func (s *Server) handleSubmission(w http.ResponseWriter, r *http.Request, _ *User) {
 	var row submissionRow
 	var answer, errText, statement, kind, comment string
-	var result, solutions, expected []byte
+	var result, solutions, expected, telemetry []byte
 	var points, autoScore int
 	var manual *int
 	var orderMatters bool
-	dest := append(row.dest(), &answer, &errText, &result, &statement, &kind, &points, &orderMatters, &solutions, &expected, &autoScore, &manual, &comment)
+	dest := append(row.dest(), &answer, &errText, &result, &telemetry, &statement, &kind, &points, &orderMatters, &solutions, &expected, &autoScore, &manual, &comment)
 	err := s.db.QueryRow(r.Context(),
-		`SELECT `+submissionColumns+`, s.answer, s.error, s.result, t.statement, t.kind, t.points, t.order_matters, t.solutions, t.expected,
+		`SELECT `+submissionColumns+`, s.answer, s.error, s.result, s.telemetry, t.statement, t.kind, t.points, t.order_matters, t.solutions, t.expected,
 		        COALESCE(r.auto_score, 0), r.manual_score, COALESCE(r.comment, '')
 		 FROM submissions s JOIN users u ON u.id = s.user_id JOIN tasks t ON t.id = s.task_id
 		 LEFT JOIN results r ON r.task_id = s.task_id AND r.user_id = s.user_id
@@ -95,8 +96,9 @@ func (s *Server) handleSubmission(w http.ResponseWriter, r *http.Request, _ *Use
 	}
 	resp := map[string]any{
 		"submission": row, "answer": answer, "error": errText, "result": json.RawMessage(orNull(result)),
-		"task":  map[string]any{"statement": statement, "kind": kind, "points": points, "orderMatters": orderMatters},
-		"grade": map[string]any{"autoScore": autoScore, "manualScore": manual, "comment": comment},
+		"task":      map[string]any{"statement": statement, "kind": kind, "points": points, "orderMatters": orderMatters},
+		"grade":     map[string]any{"autoScore": autoScore, "manualScore": manual, "comment": comment},
+		"telemetry": json.RawMessage(orNull(telemetry)), // editing telemetry behind the suspicion flags
 	}
 	if kind == "sql" {
 		var sols map[string]string
