@@ -183,7 +183,9 @@ function SchemaDialog({ id, onClose }: { id: number | null; onClose: () => void 
                     <input type="file" accept="image/png,image/jpeg,image/webp,image/gif" hidden onChange={onImageFile} />
                   </Button>
                 </Box>
-                {(image || saved?.imageUrl) && <SchemaDiagram schema={{ diagramType: 'image', imageUrl: image ?? saved?.imageUrl }} />}
+                {(image || saved?.imageUrl) && (
+                  <SchemaDiagram schema={{ diagramType: 'image', imageUrl: image ?? saved?.imageUrl }} height="max(480px, calc(100dvh - 420px))" />
+                )}
               </Stack>
             )}
             {diagramType === 'mermaid' && (
@@ -198,7 +200,7 @@ function SchemaDialog({ id, onClose }: { id: number | null; onClose: () => void 
                   slotProps={{ htmlInput: { style: { fontFamily: 'monospace', fontSize: 13 }, spellCheck: false } }}
                 />
                 <Paper variant="outlined" sx={{ p: 1, minHeight: 240 }}>
-                  {mermaid.trim() && <Mermaid code={mermaid} />}
+                  {mermaid.trim() && <Mermaid code={mermaid} height="max(480px, calc(100dvh - 420px))" />}
                 </Paper>
               </Box>
             )}

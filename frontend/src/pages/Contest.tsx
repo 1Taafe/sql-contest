@@ -93,7 +93,7 @@ export default function ContestPage() {
                   <Chip key={d} size="small" variant="outlined" label={t(`dbms.${d}`)} />
                 ))}
               </Stack>
-              <SchemaDiagram schema={schema} />
+              <SchemaDiagram schema={schema} height="max(480px, calc(100dvh - 320px))" />
             </Paper>
           )}
         </Stack>

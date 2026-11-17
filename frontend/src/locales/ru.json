@@ -138,7 +138,10 @@
     "deleteConfirm": "Удалить схему «{{name}}» вместе с её таблицами?",
     "diagramNone": "Без изображения",
     "diagramImage": "Файл изображения",
-    "diagramMermaid": "Диаграмма Mermaid"
+    "diagramMermaid": "Диаграмма Mermaid",
+    "zoomIn": "Приблизить",
+    "zoomOut": "Отдалить",
+    "zoomReset": "Сбросить масштаб"
   },
   "task": {
     "none": "В олимпиаде пока нет заданий.",

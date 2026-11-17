@@ -230,15 +230,21 @@ export default function Tasks(props: { contest: Contest; tasks: Task[]; schema?:
         <Solve key={selected.id} {...props} task={selected} />
       </Paper>
       {schema && (
-        <Dialog open={showSchema} onClose={() => setShowSchema(false)} maxWidth="xl" fullWidth>
+        <Dialog
+          open={showSchema}
+          onClose={() => setShowSchema(false)}
+          maxWidth="xl"
+          fullWidth
+          slotProps={{ paper: { sx: { height: 'calc(100% - 64px)', display: 'flex', flexDirection: 'column' } } }}
+        >
           <DialogTitle sx={{ display: 'flex', alignItems: 'center' }}>
             <Box sx={{ flexGrow: 1 }}>{t('schema.title', { name: schema.name })}</Box>
             <IconButton onClick={() => setShowSchema(false)} aria-label={t('common.close')}>
               <CloseIcon />
             </IconButton>
           </DialogTitle>
-          <DialogContent>
-            <SchemaDiagram schema={schema} />
+          <DialogContent sx={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
+            <SchemaDiagram schema={schema} height="fill" />
           </DialogContent>
         </Dialog>
       )}
