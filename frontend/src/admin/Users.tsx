@@ -237,20 +237,24 @@ export default function Users() {
                         </TableCell>
                         <TableCell sx={{ whiteSpace: 'nowrap' }}>{fmt.dateTime(u.createdAt)}</TableCell>
                         <TableCell align="center">
-                          <Switch
-                            size="small"
-                            checked={u.isActive}
-                            disabled={u.id === me?.id || update.isPending}
-                            onChange={(e) =>
-                              update.mutate({
-                                id: u.id,
-                                isActive: e.target.checked,
-                              })
-                            }
-                            slotProps={{
-                              input: { 'aria-label': t('users.active') },
-                            }}
-                          />
+                          <Tooltip title={u.role === 'admin' ? t('users.adminBlockHint') : ''}>
+                            <span>
+                              <Switch
+                                size="small"
+                                checked={u.isActive}
+                                disabled={u.id === me?.id || u.role === 'admin' || update.isPending}
+                                onChange={(e) =>
+                                  update.mutate({
+                                    id: u.id,
+                                    isActive: e.target.checked,
+                                  })
+                                }
+                                slotProps={{
+                                  input: { 'aria-label': t('users.active') },
+                                }}
+                              />
+                            </span>
+                          </Tooltip>
                         </TableCell>
                         <TableCell align="right" sx={{ width: '1%' }}>
                           <Tooltip title={t('users.edit')}>

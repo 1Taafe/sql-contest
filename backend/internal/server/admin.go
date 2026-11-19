@@ -544,6 +544,12 @@ func (s *Server) handleUserUpdate(w http.ResponseWriter, r *http.Request, u *Use
 		internal(w, r, err)
 		return
 	}
+	// Administrators may not lock each other out: with a single admin left
+	// there would be no one to undo it.
+	if q.IsActive != nil && !*q.IsActive && old.Role == RoleAdmin {
+		fail(w, http.StatusForbidden, "cannot_block_admin")
+		return
+	}
 	next := *old
 	trim := func(dst *string, v *string) {
 		if v != nil {
