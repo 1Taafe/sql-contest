@@ -32,6 +32,10 @@ type Config struct {
 	TrustProxy        bool
 	EmailVerification bool
 	PublicURL         string
+
+	// Sign-in with Google. Empty values disable the feature (the button is hidden).
+	GoogleClientID     string
+	GoogleClientSecret string
 }
 
 func Load() *Config {
@@ -55,6 +59,8 @@ func Load() *Config {
 		TrustProxy:           boolean("TRUST_PROXY", false),
 		EmailVerification:    boolean("EMAIL_VERIFICATION", false),
 		PublicURL:            str("PUBLIC_URL", "http://localhost:8080"),
+		GoogleClientID:       str("GOOGLE_CLIENT_ID", ""),
+		GoogleClientSecret:   str("GOOGLE_CLIENT_SECRET", ""),
 	}
 }
 

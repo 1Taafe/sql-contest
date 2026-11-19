@@ -269,7 +269,8 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request, _ *User) {
 		return
 	}
 	var hash string
-	u, err := scanUser(s.db.QueryRow(r.Context(), `SELECT `+userColumns+`, u.password_hash FROM users u WHERE u.email = $1`, email), &hash)
+	// Accounts created via Google have no password: an empty hash never matches.
+	u, err := scanUser(s.db.QueryRow(r.Context(), `SELECT `+userColumns+`, COALESCE(u.password_hash, '') FROM users u WHERE u.email = $1`, email), &hash)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		internal(w, r, err)
 		return
@@ -310,7 +311,7 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request, _ *User) {
 }
 
 func (s *Server) handleMe(w http.ResponseWriter, _ *http.Request, u *User) {
-	writeJSON(w, http.StatusOK, map[string]any{"user": u, "dbms": s.sb.Names(), "now": time.Now()})
+	writeJSON(w, http.StatusOK, map[string]any{"user": u, "dbms": s.sb.Names(), "googleEnabled": s.googleEnabled(), "now": time.Now()})
 }
 
 // --- e-mail confirmation (off unless EMAIL_VERIFICATION=true) ---

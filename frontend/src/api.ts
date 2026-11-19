@@ -70,6 +70,7 @@ export interface UserChange {
 export interface Me {
   user: User | null
   dbms: Dbms[]
+  googleEnabled: boolean
 }
 
 export interface Contest {

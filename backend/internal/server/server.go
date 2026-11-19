@@ -174,6 +174,9 @@ func (s *Server) Handler() http.Handler {
 	api("POST /auth/invite/check", accPublic, s.handleInviteCheck)
 	api("POST /auth/invite/register", accPublic, s.handleInviteRegister)
 	api("POST /auth/verify", accPublic, s.handleVerifyEmail)
+	api("GET /auth/google/start", accPublic, s.handleGoogleStart)
+	api("GET /auth/google/callback", accPublic, s.handleGoogleCallback)
+	api("POST /auth/google/profile", accAuthed, s.handleGoogleProfile)
 
 	api("GET /contests", accPublic, s.handleContests)
 	api("GET /contests/{id}", accPublic, s.handleContest)

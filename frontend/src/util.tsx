@@ -15,6 +15,7 @@ export function useMe() {
     loading: q.isLoading,
     user,
     dbms: q.data?.dbms ?? [],
+    googleEnabled: q.data?.googleEnabled ?? false,
     isStaff: user?.role === 'admin' || user?.role === 'observer',
     isAdmin: user?.role === 'admin',
   }

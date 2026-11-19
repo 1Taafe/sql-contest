@@ -1,12 +1,12 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { Link as RouterLink, useLocation, useNavigate, useSearchParams } from 'react-router-dom'
-import { Alert, Box, Button, Link, MenuItem, Paper, Stack, TextField, Typography } from '@mui/material'
+import { Alert, Box, Button, Divider, Link, MenuItem, Paper, Stack, TextField, Typography } from '@mui/material'
 import { useTranslation } from 'react-i18next'
 import { api, type Role } from '../api'
-import { errorText, useRefreshMe } from '../util'
+import { errorText, useMe, useRefreshMe } from '../util'
 import LogoBackdrop from '../components/LogoBackdrop'
 
-function AuthCard({ title, children, onSubmit }: { title: string; children: ReactNode; onSubmit?: (e: FormEvent) => void }) {
+function AuthCard({ title, children, onSubmit }: { title: string; children?: ReactNode; onSubmit?: (e: FormEvent) => void }) {
   return (
     <Box sx={{ display: 'flex', justifyContent: 'center', pt: { xs: 1, sm: 4 } }}>
       <LogoBackdrop />
@@ -51,20 +51,92 @@ function useAuthSubmit(target: string) {
   return { error, busy, sent, submit }
 }
 
+/** The "G" logo Google requires on sign-in buttons. */
+function GoogleLogo() {
+  return (
+    <Box component="svg" viewBox="0 0 48 48" sx={{ width: 20, height: 20, mr: 1 }} aria-hidden>
+      <path
+        fill="#EA4335"
+        d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"
+      />
+      <path
+        fill="#4285F4"
+        d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"
+      />
+      <path
+        fill="#FBBC05"
+        d="M10.53 28.59A14.5 14.5 0 0 1 9.77 24c0-1.6.28-3.14.76-4.59l-7.98-6.19A23.94 23.94 0 0 0 0 24c0 3.88.93 7.54 2.56 10.78l7.97-6.19z"
+      />
+      <path
+        fill="#34A853"
+        d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"
+      />
+    </Box>
+  )
+}
+
+/** Sends the participant to Google's consent screen; the server drives the rest. */
+export function GoogleButton({ label }: { label: string }) {
+  return (
+    <Button
+      fullWidth
+      size="large"
+      variant="outlined"
+      sx={{ justifyContent: 'center', textTransform: 'none' }}
+      href="/api/auth/google/start"
+    >
+      <GoogleLogo />
+      {label}
+    </Button>
+  )
+}
+
+/** A divider between the password form and the Google button. */
+function OrDivider() {
+  const { t } = useTranslation()
+  return <Divider sx={{ my: 1 }}>{t('auth.or')}</Divider>
+}
+
+/** The same shape the server accepts: local@domain.tld without spaces. */
+function emailValid(v: string) {
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v.trim())
+}
+
 export function Login() {
   const { t } = useTranslation()
   const location = useLocation()
+  const [params] = useSearchParams()
+  const { googleEnabled } = useMe()
+  const googleError = params.get('googleError')
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
+  const badEmail = email.trim() !== '' && !emailValid(email)
   const { error, busy, submit } = useAuthSubmit((location.state as { from?: string } | null)?.from ?? '/')
   return (
     <AuthCard title={t('auth.loginTitle')} onSubmit={submit(() => api('POST', '/auth/login', { email, password }))}>
+      {googleError && <Alert severity="error">{t(`errors.${googleError}`, { defaultValue: googleError })}</Alert>}
       {error && <Alert severity="error">{error}</Alert>}
-      <TextField label={t('auth.email')} type="email" autoComplete="email" value={email} onChange={(e) => setEmail(e.target.value)} required autoFocus />
+      <TextField
+        label={t('auth.email')}
+        type="email"
+        autoComplete="email"
+        value={email}
+        onChange={(e) => setEmail(e.target.value)}
+        error={badEmail}
+        helperText={badEmail ? t('auth.invalidEmail') : undefined}
+        required
+        autoFocus
+      />
       <TextField label={t('auth.password')} type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} required />
-      <Button type="submit" variant="contained" size="large" disabled={busy || !email || !password}>
+      <Button type="submit" variant="contained" size="large" disabled={busy || !email || !password || badEmail}>
         {t('auth.login')}
       </Button>
+      {googleEnabled && (
+        <>
+          <OrDivider />
+          <GoogleButton label={t('auth.googleLogin')} />
+        </>
+      )}
       <Typography variant="body2">
         {t('auth.noAccount')}{' '}
         <Link component={RouterLink} to="/register">
@@ -109,6 +181,7 @@ function ProfileFields({ value, onChange }: { value: Profile; onChange: (v: Prof
 
 export function Register() {
   const { t } = useTranslation()
+  const { googleEnabled } = useMe()
   const [profile, setProfile] = useState(emptyProfile)
   const [course, setCourse] = useState('')
   const [group, setGroup] = useState('')
@@ -120,11 +193,119 @@ export function Register() {
       </AuthCard>
     )
   }
-  const complete = profile.email && profile.password.length >= 8 && profile.lastName && profile.firstName && course && group
+  // The rest of the form appears only after a valid e-mail and a password are in.
+  const badEmail = profile.email.trim() !== '' && !emailValid(profile.email)
+  const accountReady = emailValid(profile.email) && profile.password.length >= 8
+  const complete = accountReady && profile.lastName && profile.firstName && course && group
+  const set = (name: keyof Profile, value: string) => setProfile({ ...profile, [name]: value })
   return (
     <AuthCard title={t('auth.registerTitle')} onSubmit={submit(() => api('POST', '/auth/register', { ...profile, course: Number(course), group }))}>
       {error && <Alert severity="error">{error}</Alert>}
-      <ProfileFields value={profile} onChange={setProfile} />
+      {googleEnabled && (
+        <>
+          <GoogleButton label={t('auth.googleRegister')} />
+          <OrDivider />
+        </>
+      )}
+      <TextField
+        label={t('auth.email')}
+        type="email"
+        autoComplete="email"
+        required
+        autoFocus
+        value={profile.email}
+        onChange={(e) => set('email', e.target.value)}
+        error={badEmail}
+        helperText={badEmail ? t('auth.invalidEmail') : undefined}
+      />
+      <TextField label={t('auth.password')} type="password" autoComplete="new-password" required helperText={t('auth.passwordHint')} value={profile.password} onChange={(e) => set('password', e.target.value)} />
+      {accountReady && (
+        <>
+          <NameFields
+            lastName={profile.lastName}
+            setLastName={(v) => set('lastName', v)}
+            firstName={profile.firstName}
+            setFirstName={(v) => set('firstName', v)}
+            middleName={profile.middleName}
+            setMiddleName={(v) => set('middleName', v)}
+          />
+          <Stack direction="row" spacing={2}>
+            <TextField select label={t('auth.course')} value={course} onChange={(e) => setCourse(e.target.value)} required sx={{ width: 140 }}>
+              {[1, 2, 3, 4, 5, 6].map((n) => (
+                <MenuItem key={n} value={n}>
+                  {n}
+                </MenuItem>
+              ))}
+            </TextField>
+            <TextField label={t('auth.group')} value={group} onChange={(e) => setGroup(e.target.value)} required fullWidth />
+          </Stack>
+        </>
+      )}
+      <Button type="submit" variant="contained" size="large" disabled={busy || !complete}>
+        {t('auth.register')}
+      </Button>
+      <Typography variant="body2">
+        {t('auth.haveAccount')}{' '}
+        <Link component={RouterLink} to="/login">
+          {t('auth.login')}
+        </Link>
+      </Typography>
+    </AuthCard>
+  )
+}
+
+/** After the first Google sign-in: confirm the name and add course and group. */
+export function GoogleFinish() {
+  const { t } = useTranslation()
+  const navigate = useNavigate()
+  const refresh = useRefreshMe()
+  const { loading, user } = useMe()
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [lastName, setLastName] = useState('')
+  const [firstName, setFirstName] = useState('')
+  const [middleName, setMiddleName] = useState('')
+  const [course, setCourse] = useState('')
+  const [group, setGroup] = useState('')
+  const started = useRef(false)
+
+  // Prefill from the profile stored by the Google callback once it arrives.
+  useEffect(() => {
+    if (user && !started.current) {
+      started.current = true
+      setLastName((v) => v || user.lastName)
+      setFirstName((v) => v || user.firstName)
+      setMiddleName((v) => v || user.middleName)
+    }
+  }, [user])
+
+  useEffect(() => {
+    if (!loading && !user) navigate('/login', { replace: true })
+    if (!loading && user && user.course !== null) navigate('/', { replace: true })
+  }, [loading, user, navigate])
+
+  if (loading || !user) return <AuthCard title={t('auth.googleTitle')} />
+
+  const save = async (e: FormEvent) => {
+    e.preventDefault()
+    setBusy(true)
+    setError('')
+    try {
+      await api('POST', '/auth/google/profile', { lastName, firstName, middleName, course: Number(course), group })
+      await refresh()
+      navigate('/', { replace: true })
+    } catch (err) {
+      setError(errorText(t, err))
+    } finally {
+      setBusy(false)
+    }
+  }
+  const complete = lastName.trim() && firstName.trim() && course && group.trim()
+  return (
+    <AuthCard title={t('auth.googleTitle')} onSubmit={save}>
+      <Alert severity="info">{t('auth.googleHint', { email: user.email })}</Alert>
+      {error && <Alert severity="error">{error}</Alert>}
+      <NameFields lastName={lastName} setLastName={setLastName} firstName={firstName} setFirstName={setFirstName} middleName={middleName} setMiddleName={setMiddleName} />
       <Stack direction="row" spacing={2}>
         <TextField select label={t('auth.course')} value={course} onChange={(e) => setCourse(e.target.value)} required sx={{ width: 140 }}>
           {[1, 2, 3, 4, 5, 6].map((n) => (
@@ -136,15 +317,29 @@ export function Register() {
         <TextField label={t('auth.group')} value={group} onChange={(e) => setGroup(e.target.value)} required fullWidth />
       </Stack>
       <Button type="submit" variant="contained" size="large" disabled={busy || !complete}>
-        {t('auth.register')}
+        {t('auth.googleFinish')}
       </Button>
-      <Typography variant="body2">
-        {t('auth.haveAccount')}{' '}
-        <Link component={RouterLink} to="/login">
-          {t('auth.login')}
-        </Link>
-      </Typography>
     </AuthCard>
+  )
+}
+
+function NameFields({
+  lastName, setLastName, firstName, setFirstName, middleName, setMiddleName,
+}: {
+  lastName: string
+  setLastName: (v: string) => void
+  firstName: string
+  setFirstName: (v: string) => void
+  middleName: string
+  setMiddleName: (v: string) => void
+}) {
+  const { t } = useTranslation()
+  return (
+    <>
+      <TextField label={t('auth.lastName')} autoComplete="family-name" value={lastName} onChange={(e) => setLastName(e.target.value)} required autoFocus />
+      <TextField label={t('auth.firstName')} autoComplete="given-name" value={firstName} onChange={(e) => setFirstName(e.target.value)} required />
+      <TextField label={t('auth.middleName')} autoComplete="additional-name" value={middleName} onChange={(e) => setMiddleName(e.target.value)} />
+    </>
   )
 }
 

@@ -105,6 +105,9 @@ func (s *Server) taskForUser(w http.ResponseWriter, r *http.Request, u *User, su
 	switch {
 	case submitting && u.Role != RoleParticipant:
 		fail(w, http.StatusForbidden, "participants_only")
+	case submitting && u.Course == nil:
+		// The profile has not been completed after the first Google sign-in.
+		fail(w, http.StatusForbidden, "profile_incomplete")
 	case u.IsStaff():
 		return t
 	case now.Before(t.StartsAt):

@@ -1,4 +1,4 @@
-import { lazy, Suspense, useState, type ReactNode } from 'react'
+import { lazy, Suspense, useEffect, useState, type ReactNode } from 'react'
 import { Link as RouterLink, Navigate, Outlet, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
 import {
   AppBar, Box, Button, CircularProgress, Container, Divider, IconButton, ListItemIcon, ListItemText, Menu, MenuItem, Toolbar, Tooltip,
@@ -16,7 +16,7 @@ import { useTranslation } from 'react-i18next'
 import { api } from './api'
 import { useMe, useNotify, useRefreshMe, userName } from './util'
 import Home from './pages/Home'
-import { Invite, Login, Register, Verify } from './pages/Auth'
+import { GoogleFinish, Invite, Login, Register, Verify } from './pages/Auth'
 
 const ContestPage = lazy(() => import('./pages/Contest'))
 const SchemaPage = lazy(() => import('./pages/Schema'))
@@ -159,6 +159,16 @@ function NotFound() {
 
 /** All regular pages: header and container. */
 function AppLayout() {
+  const { loading, user } = useMe()
+  const location = useLocation()
+  const navigate = useNavigate()
+  // A participant who signed in with Google for the first time completes the
+  // profile before anything else.
+  useEffect(() => {
+    if (!loading && user?.role === 'participant' && user.course === null && location.pathname !== '/google') {
+      navigate('/google', { replace: true })
+    }
+  }, [loading, user, location.pathname, navigate])
   return (
     <Box sx={{ minHeight: '100vh', display: 'flex', flexDirection: 'column' }}>
       <Header />
@@ -189,6 +199,7 @@ export default function App() {
         <Route path="/register" element={<Register />} />
         <Route path="/invite" element={<Invite />} />
         <Route path="/verify" element={<Verify />} />
+        <Route path="/google" element={<GoogleFinish />} />
         <Route path="/contests/:id" element={<ContestPage />} />
         <Route path="/contests/:id/:tab" element={<ContestPage />} />
         <Route path="/admin/schemas" element={<AdminOnly><AdminSchemas /></AdminOnly>} />
