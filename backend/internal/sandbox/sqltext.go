@@ -154,13 +154,16 @@ func ValidateSelect(query string, pg bool) (string, error) {
 }
 
 var (
-	plsqlRe   = regexp.MustCompile(`(?is)^(declare|begin|create\s+(or\s+replace\s+)?((non)?editionable\s+)?(function|procedure|trigger|package|type))\b`)
+	plsqlRe   = regexp.MustCompile(`(?is)^(declare|begin|with\s+(function|procedure)|create\s+(or\s+replace\s+)?((non)?editionable\s+)?(function|procedure|trigger|package|type))\b`)
+	withFnRe  = regexp.MustCompile(`(?is)^with\s+(function|procedure)\b`)
 	sqlplusRe = regexp.MustCompile(`(?i)^(set\s+(define|echo|feedback|serveroutput|termout|verify|sqlblanklines|heading|pagesize|linesize|timing|scan)|prompt|rem|spool|exit|quit|whenever)\b`)
+	execRe    = regexp.MustCompile(`(?i)^exec(ute)?\s+(.+?)[;\s]*$`)
 	slashRe   = regexp.MustCompile(`(?m)^[ \t]*/[ \t]*\r?$`)
 )
 
 // SplitOracleScript splits a SQL*Plus style script into statements: plain SQL
 // ends with a semicolon, PL/SQL blocks end with a line containing only "/".
+// The SQL*Plus command EXEC[UTE] call(...) becomes the PL/SQL block it stands for.
 func SplitOracleScript(script string) []string {
 	var out []string
 	rest := script
@@ -177,12 +180,21 @@ func SplitOracleScript(script string) []string {
 			rest = rest[len(line):]
 			continue
 		}
+		if m := execRe.FindStringSubmatch(strings.TrimSpace(line)); m != nil {
+			out = append(out, "BEGIN "+m[2]+"; END;")
+			rest = rest[len(line):]
+			continue
+		}
 		var stmt string
 		if plsqlRe.MatchString(rest) {
 			if loc := slashRe.FindStringIndex(rest); loc != nil {
 				stmt, rest = rest[:loc[0]], rest[loc[1]:]
 			} else {
 				stmt, rest = rest, ""
+			}
+			if withFnRe.MatchString(stmt) {
+				// A query with PL/SQL declarations: the query itself takes no semicolon.
+				stmt = strings.TrimRight(strings.TrimSpace(stmt), "; \t\r\n")
 			}
 		} else if i := nextSemi(rest, false); i >= 0 {
 			stmt, rest = rest[:i], rest[i+1:]

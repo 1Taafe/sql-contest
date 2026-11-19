@@ -8,11 +8,12 @@ import CloseIcon from '@mui/icons-material/Close'
 import WarningAmberIcon from '@mui/icons-material/WarningAmber'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
-import { api, get, type SubmissionDetail, type SubmissionRow, type SubmissionStatus, type Task } from '../../api'
+import { api, get, type ScriptOutcome, type SubmissionDetail, type SubmissionRow, type SubmissionStatus, type Task } from '../../api'
 import { errorText, useFormat, useNotify } from '../../util'
 import { Loading } from '../../App'
 import SqlEditor from '../../components/SqlEditor'
 import ResultTable from '../../components/ResultTable'
+import ScriptOutput, { CheckComparison } from '../../components/ScriptOutput'
 
 const statusColors = { accepted: 'success', wrong: 'warning', error: 'error', pending: 'info' } as const
 
@@ -143,6 +144,61 @@ function GradeForm({ contestId, detail, onDone }: { contestId: number; detail: S
   )
 }
 
+/** A script submission: the script next to the reference, what it did and how the check went. */
+function ScriptSubmission({ d }: { d: SubmissionDetail }) {
+  const { t } = useTranslation()
+  const run = d.result && 'outputs' in d.result ? (d.result as ScriptOutcome) : null
+  const ref = d.reference
+  const twoColumns = { display: 'grid', gap: 2, gridTemplateColumns: { xs: 'minmax(0, 1fr)', lg: 'minmax(0, 1fr) minmax(0, 1fr)' } }
+  return (
+    <Stack spacing={2}>
+      <Box sx={twoColumns}>
+        <Stack spacing={1}>
+          <Typography variant="subtitle1">{t('sub.participantScript')}</Typography>
+          <SqlEditor value={d.answer} readOnly dialect={d.submission.dbms || undefined} minHeight={80} maxHeight={360} />
+        </Stack>
+        <Stack spacing={1}>
+          <Typography variant="subtitle1">
+            {t('sub.referenceScript')}
+            {ref?.sql && ` (${t(`dbms.${ref.dbms}`)})`}
+          </Typography>
+          {ref?.sql ? (
+            <SqlEditor value={ref.sql} readOnly dialect={ref.dbms} minHeight={80} maxHeight={360} />
+          ) : (
+            <Typography variant="body2" color="text.secondary">
+              {t('sub.noReference')}
+            </Typography>
+          )}
+          {ref?.check && (
+            <>
+              <Typography variant="subtitle2">{t('sub.checkScript')}</Typography>
+              <SqlEditor value={ref.check} readOnly dialect={ref.dbms} minHeight={40} maxHeight={240} />
+            </>
+          )}
+        </Stack>
+      </Box>
+      {d.submission.status === 'wrong' && d.error && <Alert severity="warning">{t(`sub.reason.${d.error}`, { defaultValue: d.error })}</Alert>}
+      {d.submission.status === 'error' && <Alert severity="error">{t('task.scriptFailed')}</Alert>}
+      {d.task.manual && <Alert severity="info">{t('sub.manualScript')}</Alert>}
+      {run && (
+        <Stack spacing={1}>
+          <Typography variant="subtitle1">{t('sub.scriptOutput')}</Typography>
+          <ScriptOutput out={run} />
+        </Stack>
+      )}
+      {!d.task.manual && ((run?.check?.length ?? 0) > 0 || (ref?.results?.length ?? 0) > 0) && (
+        <Stack spacing={1}>
+          <Typography variant="subtitle1">{t('sub.checkResults')}</Typography>
+          <Typography variant="body2" color="text.secondary">
+            {t(d.task.orderMatters ? 'task.orderMatters' : 'task.orderIgnored', { context: 'script' })}
+          </Typography>
+          <CheckComparison got={run?.check} expected={ref?.results} />
+        </Stack>
+      )}
+    </Stack>
+  )
+}
+
 export function SubmissionDialog({ contestId, id, onClose }: { contestId: number; id: number; onClose: () => void }) {
   const { t } = useTranslation()
   const fmt = useFormat()
@@ -169,7 +225,7 @@ export function SubmissionDialog({ contestId, id, onClose }: { contestId: number
         {d && (
           <Stack spacing={2}>
             <Typography variant="body2" color="text.secondary">
-              {[d.submission.group, fmt.dateTimeSec(d.submission.createdAt), d.submission.dbms && t(`dbms.${d.submission.dbms}`), d.task.kind === 'sql' && t('task.duration', { ms: d.submission.durationMs })]
+              {[d.submission.group, fmt.dateTimeSec(d.submission.createdAt), d.submission.dbms && t(`dbms.${d.submission.dbms}`), d.task.kind !== 'text' && t('task.duration', { ms: d.submission.durationMs })]
                 .filter(Boolean)
                 .join(' · ')}
             </Typography>
@@ -182,6 +238,8 @@ export function SubmissionDialog({ contestId, id, onClose }: { contestId: number
                 </Typography>
                 <Typography sx={{ whiteSpace: 'pre-wrap' }}>{d.answer}</Typography>
               </Paper>
+            ) : d.task.kind === 'script' ? (
+              <ScriptSubmission d={d} />
             ) : (
               <Box sx={{ display: 'grid', gap: 2, gridTemplateColumns: { xs: 'minmax(0, 1fr)', lg: 'minmax(0, 1fr) minmax(0, 1fr)' } }}>
                 <Stack spacing={1}>
@@ -193,7 +251,7 @@ export function SubmissionDialog({ contestId, id, onClose }: { contestId: number
                     </Alert>
                   )}
                   {d.submission.status === 'wrong' && <Alert severity="warning">{t(`sub.reason.${d.error}`, { defaultValue: d.error })}</Alert>}
-                  {d.result && <ResultTable result={d.result} />}
+                  {d.result && 'columns' in d.result && <ResultTable result={d.result} />}
                 </Stack>
                 <Stack spacing={1}>
                   <Typography variant="subtitle1">

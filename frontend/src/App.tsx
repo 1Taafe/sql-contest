@@ -49,6 +49,7 @@ function ThemeToggle() {
 
 const adminLinks = [
   ['/admin/contests', 'nav.contests'],
+  ['/admin/exams', 'nav.exams'],
   ['/admin/schemas', 'nav.schemas'],
   ['/admin/users', 'nav.users'],
   ['/admin/invites', 'nav.invites'],
@@ -203,7 +204,8 @@ export default function App() {
         <Route path="/contests/:id" element={<ContestPage />} />
         <Route path="/contests/:id/:tab" element={<ContestPage />} />
         <Route path="/admin/schemas" element={<AdminOnly><AdminSchemas /></AdminOnly>} />
-        <Route path="/admin/contests" element={<AdminOnly><AdminContests /></AdminOnly>} />
+        <Route path="/admin/contests" element={<AdminOnly><AdminContests kind="olympiad" /></AdminOnly>} />
+        <Route path="/admin/exams" element={<AdminOnly><AdminContests kind="exam" /></AdminOnly>} />
         <Route path="/admin/contests/:id" element={<AdminOnly><AdminContestTasks /></AdminOnly>} />
         <Route path="/admin/users" element={<AdminOnly><AdminUsers /></AdminOnly>} />
         <Route path="/admin/invites" element={<AdminOnly><AdminInvites /></AdminOnly>} />

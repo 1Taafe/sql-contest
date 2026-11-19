@@ -21,6 +21,7 @@ function ContestCard({ contest, state, now }: { contest: Contest; state: Contest
             <Typography variant="h6" sx={{ flexGrow: 1, lineHeight: 1.3 }}>
               {contest.title}
             </Typography>
+            {contest.kind === 'exam' && <Chip size="small" color="secondary" variant="outlined" label={t('contest.kind.exam')} />}
             {!contest.isPublished && <Chip size="small" label={t('contest.draft')} />}
           </Stack>
           {state === 'running' && (

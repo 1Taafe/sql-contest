@@ -107,3 +107,113 @@ func TestCompare(t *testing.T) {
 		}
 	}
 }
+
+func TestSplitPostgres(t *testing.T) {
+	script := `-- employees
+CREATE TABLE t (id int, s text DEFAULT 'a;b');
+CREATE FUNCTION f(x int) RETURNS int LANGUAGE plpgsql AS $fn$
+BEGIN
+  RETURN x + 1; -- ;
+END;
+$fn$;
+CREATE OR REPLACE FUNCTION g() RETURNS int LANGUAGE sql
+BEGIN ATOMIC
+  SELECT CASE WHEN 1 = 1 THEN 1 ELSE 2 END;
+  SELECT 2;
+END;
+/* outer /* nested ; */ still comment ; */ SELECT E'it\'s;', $$;$$;
+;;
+SELECT (1;2)`
+	want := []string{
+		"-- employees\nCREATE TABLE t (id int, s text DEFAULT 'a;b')",
+		"CREATE FUNCTION f(x int) RETURNS int LANGUAGE plpgsql AS $fn$\nBEGIN\n  RETURN x + 1; -- ;\nEND;\n$fn$",
+		"CREATE OR REPLACE FUNCTION g() RETURNS int LANGUAGE sql\nBEGIN ATOMIC\n  SELECT CASE WHEN 1 = 1 THEN 1 ELSE 2 END;\n  SELECT 2;\nEND",
+		"/* outer /* nested ; */ still comment ; */ SELECT E'it\\'s;', $$;$$",
+		"SELECT (1;2)",
+	}
+	if got := splitPostgres(script); !reflect.DeepEqual(got, want) {
+		t.Errorf("splitPostgres =\n%q\nwant\n%q", got, want)
+	}
+}
+
+func TestPgForbidden(t *testing.T) {
+	for stmt, want := range map[string]string{
+		"commit":                                "transaction_control",
+		"  End":                                 "transaction_control",
+		"/* /* */ SELECT 1 */ COMMIT AND CHAIN": "transaction_control",
+		"\f\vrollback":                          "transaction_control",
+		"-- x\nSAVEPOINT a":                     "transaction_control",
+		"release savepoint a":                   "transaction_control",
+		"prepare transaction 'x'":               "transaction_control",
+		"start transaction":                     "transaction_control",
+		"BEGIN":                                 "transaction_control",
+		"abort":                                 "transaction_control",
+		"copy t from stdin":                     "copy_not_supported",
+		"prepare p as select 1":                 "",
+		"select 'commit'":                       "",
+		"do $$ begin commit; end $$":            "",
+		"create function f() returns void as $$ begin end $$ language plpgsql": "",
+		"(select 1)": "",
+	} {
+		if got := pgForbidden(stmt); got != want {
+			t.Errorf("pgForbidden(%q) = %q, want %q", stmt, got, want)
+		}
+	}
+}
+
+func TestSplitOracleScriptExtras(t *testing.T) {
+	script := `SET SERVEROUTPUT ON
+EXEC raise_salary(10);
+execute p('a;b')
+WITH FUNCTION dbl(x NUMBER) RETURN NUMBER IS BEGIN RETURN x * 2; END;
+SELECT dbl(2) FROM dual;
+/
+SELECT 1 FROM dual`
+	want := []string{
+		"BEGIN raise_salary(10); END;",
+		"BEGIN p('a;b'); END;",
+		"WITH FUNCTION dbl(x NUMBER) RETURN NUMBER IS BEGIN RETURN x * 2; END;\nSELECT dbl(2) FROM dual",
+		"SELECT 1 FROM dual",
+	}
+	if got := SplitOracleScript(script); !reflect.DeepEqual(got, want) {
+		t.Errorf("SplitOracleScript =\n%q\nwant\n%q", got, want)
+	}
+}
+
+func TestOraTagAndUnits(t *testing.T) {
+	for stmt, want := range map[string]string{
+		"create or replace editionable function f return number is begin return 1; end;": "CREATE FUNCTION",
+		"CREATE GLOBAL TEMPORARY TABLE t (x int)":                                        "CREATE TABLE",
+		"create or replace package   body p as end;":                                     "CREATE PACKAGE BODY",
+		"DROP MATERIALIZED VIEW mv":                                                      "DROP MATERIALIZED VIEW",
+		"BEGIN NULL; END;":                                                               "PL/SQL",
+		"grant select on t to x":                                                         "GRANT",
+	} {
+		if got := oraTag(stmt, nil); got != want {
+			t.Errorf("oraTag(%q) = %q, want %q", stmt, got, want)
+		}
+	}
+	m := oraUnitRe.FindStringSubmatch(`create or replace trigger "My Trg" before insert on t begin null; end;`)
+	if m == nil || m[1] != "trigger" || m[2] != `"My Trg"` {
+		t.Errorf("oraUnitRe = %q", m)
+	}
+	m = oraUnitRe.FindStringSubmatch("CREATE PACKAGE BODY hr.pkg AS END;")
+	if m == nil || m[1] != "PACKAGE BODY" || m[2] != "pkg" {
+		t.Errorf("oraUnitRe = %q", m)
+	}
+}
+
+func TestCompareAll(t *testing.T) {
+	a := []*Result{res([]string{KindNum}, []string{"1"}), res([]string{KindText}, []string{"x"})}
+	b := []*Result{res([]string{KindNum}, []string{"1.0"}), res([]string{KindText}, []string{"x"})}
+	if ok, why := CompareAll(a, b, false); !ok {
+		t.Errorf("CompareAll = %v, %s", ok, why)
+	}
+	if ok, why := CompareAll(a, b[:1], false); ok || why != "check_count_mismatch" {
+		t.Errorf("CompareAll count = %v, %s", ok, why)
+	}
+	c := []*Result{res([]string{KindNum}, []string{"1"}), res([]string{KindText}, []string{"y"})}
+	if ok, why := CompareAll(a, c, false); ok || why != "rows_mismatch" {
+		t.Errorf("CompareAll rows = %v, %s", ok, why)
+	}
+}

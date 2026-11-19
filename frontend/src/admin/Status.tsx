@@ -52,6 +52,7 @@ function DbmsCard({ s }: { s: DbmsStatus }) {
         <Metric label={t('status.avg')} value={t('status.ms', { ms: s.avgMs })} />
         <Metric label={t('status.timeouts')} value={s.timeouts} />
         <Metric label={t('status.failed')} value={s.failed} />
+        <Metric label={t('status.copies')} value={`${s.copiesBusy} / ${s.copies}`} />
       </Box>
     </Paper>
   )

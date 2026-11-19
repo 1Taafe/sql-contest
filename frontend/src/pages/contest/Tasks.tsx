@@ -13,11 +13,12 @@ import OpenInNewIcon from '@mui/icons-material/OpenInNew'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import {
-  api, get, type Contest, type Dbms, type MySubmission, type RunOutcome, type SchemaInfo, type SubmitOutcome, type Task,
+  api, get, type Contest, type Dbms, type MySubmission, type RunOutcome, type SchemaInfo, type ScriptOutcome, type SubmitOutcome, type Task,
 } from '../../api'
 import { readStored, useFormat, useMe, useNotify, writeStored, type ContestState } from '../../util'
 import SqlEditor from '../../components/SqlEditor'
 import ResultTable from '../../components/ResultTable'
+import ScriptOutput from '../../components/ScriptOutput'
 import SchemaDiagram from '../../components/SchemaDiagram'
 import { EditorTracker } from '../../telemetry'
 import { StatusChip } from './Submissions'
@@ -30,8 +31,25 @@ function ScoreChip({ task }: { task: Task }) {
   return <Chip size="small" color={full ? 'success' : task.my.score > 0 ? 'warning' : 'default'} label={`${task.my.score} / ${task.points}`} />
 }
 
-function Outcome({ out }: { out: RunOutcome | SubmitOutcome }) {
+/** A trial run or a submission of a script task. */
+function ScriptOutcomeView({ out }: { out: ScriptOutcome | SubmitOutcome }) {
   const { t } = useTranslation()
+  const sub = 'status' in out ? out : null
+  const script = sub ? sub.script : (out as ScriptOutcome)
+  return (
+    <Stack spacing={1}>
+      {sub?.status === 'accepted' && <Alert severity="success">{t('task.accepted', { count: sub.score })}</Alert>}
+      {sub?.status === 'wrong' && <Alert severity="warning">{t(script?.errorInCheck ? 'task.wrongCheckFailed' : 'task.wrongScript')}</Alert>}
+      {sub?.status === 'error' && <Alert severity="error">{t('task.scriptFailed')}</Alert>}
+      {sub?.status === 'pending' && <Alert severity="info">{t('task.textSent')}</Alert>}
+      {script && <ScriptOutput out={script} />}
+    </Stack>
+  )
+}
+
+function Outcome({ out }: { out: RunOutcome | SubmitOutcome | ScriptOutcome }) {
+  const { t } = useTranslation()
+  if ('outputs' in out || ('script' in out && out.script)) return <ScriptOutcomeView out={out as ScriptOutcome | SubmitOutcome} />
   const status = 'status' in out ? out.status : null
   return (
     <Stack spacing={1}>
@@ -54,26 +72,29 @@ function Outcome({ out }: { out: RunOutcome | SubmitOutcome }) {
   )
 }
 
-function Solve({ contest, task, schema, canSubmit, state }: { contest: Contest; task: Task; schema?: SchemaInfo; canSubmit: boolean; state: ContestState }) {
+function Solve({ contest, task, canSubmit, state }: { contest: Contest; task: Task; schema?: SchemaInfo; canSubmit: boolean; state: ContestState }) {
   const { t } = useTranslation()
   const fmt = useFormat()
   const qc = useQueryClient()
   const { user, isStaff } = useMe()
   const { fail } = useNotify()
-  const available = schema?.dbms ?? []
+  const available = task.dbms
   const draftKey = `draft:${user?.id}:${task.id}`
   const [text, setText] = useState(() => readStored(draftKey))
   const [dbms, setDbms] = useState<Dbms | ''>(() => {
     const saved = readStored('dbms') as Dbms
     return available.includes(saved) ? saved : (available[0] ?? '')
   })
-  const [out, setOut] = useState<RunOutcome | SubmitOutcome | null>(null)
+  const [out, setOut] = useState<RunOutcome | SubmitOutcome | ScriptOutcome | null>(null)
   // How the query gets into the editor; one tracker per task (Solve is keyed by task id).
   const trackerRef = useRef<EditorTracker | null>(null)
   if (!trackerRef.current) trackerRef.current = new EditorTracker()
   const tracker = trackerRef.current
-  const isSql = task.kind === 'sql'
+  const isSql = task.kind === 'sql' || task.kind === 'script'
+  const isScript = task.kind === 'script'
   const canRun = isSql && (isStaff || state === 'running')
+  const limit = contest.maxAttempts
+  const exhausted = limit !== null && task.attempts >= limit
 
   // Drafts survive a page reload and an accidental tab close.
   useEffect(() => writeStored(draftKey, text), [draftKey, text])
@@ -92,7 +113,7 @@ function Solve({ contest, task, schema, canSubmit, state }: { contest: Contest; 
   })
 
   const run = useMutation({
-    mutationFn: () => api<RunOutcome>('POST', `/tasks/${task.id}/run`, { dbms, answer: text }),
+    mutationFn: () => api<RunOutcome | ScriptOutcome>('POST', `/tasks/${task.id}/run`, { dbms, answer: text }),
     onSuccess: setOut,
     onError: fail,
   })
@@ -109,6 +130,11 @@ function Solve({ contest, task, schema, canSubmit, state }: { contest: Contest; 
   })
   const busy = run.isPending || submit.isPending
   const ready = text.trim() !== '' && (!isSql || dbms !== '')
+  const attemptsNote = limit !== null && (
+    <Typography variant="body2" color={exhausted ? 'error' : 'text.secondary'}>
+      {exhausted ? t('task.attemptsExhausted', { count: limit }) : t('task.attemptsLeft', { used: task.attempts, count: limit })}
+    </Typography>
+  )
 
   return (
     <Stack spacing={2}>
@@ -119,9 +145,16 @@ function Solve({ contest, task, schema, canSubmit, state }: { contest: Contest; 
         <ScoreChip task={task} />
       </Stack>
       <Typography sx={{ whiteSpace: 'pre-wrap' }}>{task.statement}</Typography>
-      {isSql && (
+      {isScript && (
+        <Alert severity="info" variant="outlined">
+          {t('task.scriptHint')}
+          {dbms === 'oracle' && ` ${t('task.scriptHintOracle')}`}
+          {` ${t(task.manual ? 'task.scriptManual' : 'task.scriptAuto')}`}
+        </Alert>
+      )}
+      {isSql && !(isScript && task.manual) && (
         <Typography variant="body2" color="text.secondary">
-          {t(task.orderMatters ? 'task.orderMatters' : 'task.orderIgnored')}
+          {t(task.orderMatters ? 'task.orderMatters' : 'task.orderIgnored', { context: isScript ? 'script' : undefined })}
         </Typography>
       )}
       {task.my?.comment && <Alert severity="info">{t('task.juryComment', { comment: task.my.comment })}</Alert>}
@@ -133,9 +166,11 @@ function Solve({ contest, task, schema, canSubmit, state }: { contest: Contest; 
             value={text}
             onChange={setText}
             dialect={dbms || undefined}
+            minHeight={isScript ? 240 : undefined}
+            maxHeight={isScript ? 560 : undefined}
             onRun={() => canRun && ready && !busy && run.mutate()}
             onInput={(chars, pasted) => tracker.record(chars, pasted)}
-            placeholder={t('task.sqlPlaceholder')}
+            placeholder={t(isScript ? 'task.scriptPlaceholder' : 'task.sqlPlaceholder')}
           />
           <Stack direction="row" spacing={1} sx={{ alignItems: 'center', flexWrap: 'wrap', rowGap: 1 }}>
             <TextField
@@ -162,9 +197,10 @@ function Solve({ contest, task, schema, canSubmit, state }: { contest: Contest; 
                 </Button>
               </span>
             </Tooltip>
-            <Button variant="contained" startIcon={<SendIcon />} disabled={!canSubmit || !ready || busy} onClick={() => submit.mutate()}>
+            <Button variant="contained" startIcon={<SendIcon />} disabled={!canSubmit || !ready || busy || exhausted} onClick={() => submit.mutate()}>
               {t('task.submit')}
             </Button>
+            {attemptsNote}
           </Stack>
         </>
       ) : (
@@ -178,16 +214,17 @@ function Solve({ contest, task, schema, canSubmit, state }: { contest: Contest; 
             placeholder={t('task.textPlaceholder')}
             helperText={t('task.textHint')}
           />
-          <Box>
-            <Button variant="contained" startIcon={<SendIcon />} disabled={!canSubmit || !ready || busy} onClick={() => submit.mutate()}>
+          <Stack direction="row" spacing={1} sx={{ alignItems: 'center', flexWrap: 'wrap', rowGap: 1 }}>
+            <Button variant="contained" startIcon={<SendIcon />} disabled={!canSubmit || !ready || busy || exhausted} onClick={() => submit.mutate()}>
               {t('task.submit')}
             </Button>
-          </Box>
+            {attemptsNote}
+          </Stack>
         </>
       )}
       {!canSubmit && (
         <Typography variant="body2" color="text.secondary">
-          {t(isStaff ? 'task.staffCannotSubmit' : state === 'finished' ? 'task.contestFinished' : 'task.cannotSubmit')}
+          {t(isStaff ? 'task.staffCannotSubmit' : state === 'finished' ? 'task.contestFinished' : 'task.cannotSubmit', { context: contest.kind })}
         </Typography>
       )}
 
@@ -226,14 +263,14 @@ export default function Tasks(props: { contest: Contest; tasks: Task[]; schema?:
   const [showSchema, setShowSchema] = useState(false)
   const selected = tasks.find((x) => String(x.id) === params.get('task')) ?? tasks[0]
 
-  if (!selected) return <Alert severity="info">{t('task.none')}</Alert>
+  if (!selected) return <Alert severity="info">{t('task.none', { context: props.contest.kind })}</Alert>
   return (
     <Box sx={{ display: 'grid', gap: 2, gridTemplateColumns: { xs: 'minmax(0, 1fr)', md: '300px minmax(0, 1fr)' }, alignItems: 'start' }}>
       <Paper variant="outlined" sx={{ position: { md: 'sticky' }, top: { md: 80 } }}>
         <List disablePadding sx={{ maxHeight: { md: 'calc(100vh - 180px)' }, overflow: 'auto' }}>
           {tasks.map((task) => (
             <ListItemButton key={task.id} selected={task.id === selected.id} divider onClick={() => setParams({ task: String(task.id) }, { replace: true })}>
-              <ListItemText primary={`${task.position}. ${task.title}`} secondary={t(`task.kind.${task.kind}`)} />
+              <ListItemText primary={`${task.position}. ${task.title}`} secondary={t(`task.kindShort.${task.kind}`)} />
               <ScoreChip task={task} />
             </ListItemButton>
           ))}

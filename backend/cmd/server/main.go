@@ -68,9 +68,10 @@ func run() error {
 	}
 
 	sb := sandbox.NewManager(sandbox.Options{
-		PGAdminURL: cfg.PGSandboxAdminURL, PGReaderUser: cfg.PGReaderUser, PGReaderPassword: cfg.PGReaderPassword,
+		PGAdminURL: cfg.PGSandboxAdminURL, PGReaderUser: cfg.PGReaderUser, PGReaderPassword: cfg.PGReaderPassword, PGWriterUser: cfg.PGWriterUser,
 		OraAdminURL: cfg.OracleAdminURL, OraReaderUser: cfg.OracleReaderUser, OraReaderPassword: cfg.OracleReaderPassword,
 		MaxConns: cfg.SandboxMaxConns, Timeout: cfg.QueryTimeout, MaxRows: cfg.MaxRows,
+		ScriptSlots: cfg.ScriptSlots, ScriptTimeout: cfg.ScriptTimeout,
 	})
 	sb.Start(ctx)
 

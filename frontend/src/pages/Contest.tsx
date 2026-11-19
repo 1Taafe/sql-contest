@@ -48,10 +48,12 @@ export default function ContestPage() {
         <Box sx={{ flexGrow: 1 }}>
           <Stack direction="row" spacing={1} sx={{ alignItems: 'center', flexWrap: 'wrap' }}>
             <Typography variant="h4">{contest.title}</Typography>
+            {contest.kind === 'exam' && <Chip size="small" color="secondary" variant="outlined" label={t('contest.kind.exam')} />}
             {!contest.isPublished && <Chip size="small" label={t('contest.draft')} />}
           </Stack>
           <Typography color="text.secondary">
             {fmt.dateTime(contest.startsAt)} — {fmt.dateTime(contest.endsAt)}
+            {contest.maxAttempts !== null && ` · ${t('contest.attemptsLimit', { count: contest.maxAttempts })}`}
           </Typography>
         </Box>
         {state === 'running' && (
@@ -60,7 +62,7 @@ export default function ContestPage() {
         {state === 'upcoming' && (
           <Chip color="info" label={t('contest.startsIn', { left: fmt.left(new Date(contest.startsAt).getTime() - now) })} sx={{ fontSize: 16, py: 2.5, px: 1 }} />
         )}
-        {state === 'finished' && <Chip label={t('contest.finished')} />}
+        {state === 'finished' && <Chip label={t('contest.finished', { context: contest.kind })} />}
         {isAdmin && (
           <Button component={RouterLink} to={`/admin/contests/${contest.id}`} startIcon={<EditIcon />} variant="outlined">
             {t('contest.manage')}
@@ -70,7 +72,7 @@ export default function ContestPage() {
 
       <Tabs value={current} onChange={(_, v) => navigate(`/contests/${id}/${v}`)} variant="scrollable" sx={{ borderBottom: 1, borderColor: 'divider' }}>
         {tabs.map((name) => (
-          <Tab key={name} value={name} label={t(`contest.tab.${name}`)} />
+          <Tab key={name} value={name} label={t(`contest.tab.${name}`, { context: contest.kind })} />
         ))}
       </Tabs>
 
@@ -81,8 +83,8 @@ export default function ContestPage() {
               <Typography sx={{ whiteSpace: 'pre-wrap' }}>{contest.description}</Typography>
             </Paper>
           )}
-          {!user && <Alert severity="info">{t('contest.loginToSolve')}</Alert>}
-          {user && !isStaff && state === 'upcoming' && <Alert severity="info">{t('contest.notStarted')}</Alert>}
+          {!user && <Alert severity="info">{t('contest.loginToSolve', { context: contest.kind })}</Alert>}
+          {user && !isStaff && state === 'upcoming' && <Alert severity="info">{t('contest.notStarted', { context: contest.kind })}</Alert>}
           {schema && (
             <Paper variant="outlined" sx={{ p: 2 }}>
               <Stack direction="row" spacing={1} sx={{ alignItems: 'center', mb: 2, flexWrap: 'wrap' }}>
@@ -103,7 +105,7 @@ export default function ContestPage() {
         (tasks ? (
           <Tasks contest={contest} tasks={tasks} schema={schema} canSubmit={canSubmit} state={state} />
         ) : (
-          <Alert severity="info">{user ? t('contest.notStarted') : t('contest.loginToSolve')}</Alert>
+          <Alert severity="info">{t(user ? 'contest.notStarted' : 'contest.loginToSolve', { context: contest.kind })}</Alert>
         ))}
 
       {current === 'leaderboard' && (

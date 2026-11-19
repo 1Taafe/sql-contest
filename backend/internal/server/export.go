@@ -26,9 +26,9 @@ func (s *Server) handleLeaderboardExport(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	ctx := r.Context()
-	var title string
+	var title, kind string
 	var starts, ends time.Time
-	if err := s.db.QueryRow(ctx, "SELECT title, starts_at, ends_at FROM contests WHERE id = $1", id).Scan(&title, &starts, &ends); err != nil {
+	if err := s.db.QueryRow(ctx, "SELECT title, kind, starts_at, ends_at FROM contests WHERE id = $1", id).Scan(&title, &kind, &starts, &ends); err != nil {
 		fail(w, http.StatusNotFound, "not_found")
 		return
 	}
@@ -45,8 +45,12 @@ func (s *Server) handleLeaderboardExport(w http.ResponseWriter, r *http.Request,
 	const layout = "02.01.2006 15:04"
 	now := time.Now().In(loc)
 
+	heading := "Турнирная таблица"
+	if kind == KindExam {
+		heading = "Результаты контрольной работы"
+	}
 	t := export.Table{
-		Title: "Турнирная таблица: " + title,
+		Title: heading + ": " + title,
 		Subtitle: []string{
 			fmt.Sprintf("Время проведения: %s — %s", starts.In(loc).Format(layout), ends.In(loc).Format(layout)),
 			fmt.Sprintf("Участников: %d. Сформировано: %s", len(list), now.Format(layout)),
@@ -58,7 +62,7 @@ func (s *Server) handleLeaderboardExport(w http.ResponseWriter, r *http.Request,
 			{Title: "Курс", Align: export.Center},
 		},
 		Notes: []string{
-			"«?» — текстовый ответ ожидает проверки; «*» — балл выставлен жюри вручную; «—» — решение не отправлялось.",
+			"«?» — ответ ожидает проверки жюри; «*» — балл выставлен жюри вручную; «—» — решение не отправлялось.",
 			"При равенстве баллов выше тот, кто набрал их раньше.",
 		},
 	}
@@ -102,7 +106,7 @@ func (s *Server) handleLeaderboardExport(w http.ResponseWriter, r *http.Request,
 		internal(w, r, err)
 		return
 	}
-	name := fmt.Sprintf("Турнирная таблица — %s — %s.%s", title, now.Format("2006-01-02 15-04"), format)
+	name := fmt.Sprintf("%s — %s — %s.%s", heading, title, now.Format("2006-01-02 15-04"), format)
 	w.Header().Set("Content-Type", types[format])
 	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": "leaderboard." + format})+"; filename*=UTF-8''"+url.PathEscape(name))
 	w.Header().Set("Cache-Control", "no-store")

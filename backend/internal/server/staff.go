@@ -75,14 +75,15 @@ func (s *Server) handleSubmissions(w http.ResponseWriter, r *http.Request, _ *Us
 func (s *Server) handleSubmission(w http.ResponseWriter, r *http.Request, _ *User) {
 	var row submissionRow
 	var answer, errText, statement, kind, comment string
-	var result, solutions, expected, telemetry []byte
+	var result, solutions, checks, expected, telemetry []byte
 	var points, autoScore int
 	var manual *int
 	var orderMatters bool
-	dest := append(row.dest(), &answer, &errText, &result, &telemetry, &statement, &kind, &points, &orderMatters, &solutions, &expected, &autoScore, &manual, &comment)
+	dest := append(row.dest(), &answer, &errText, &result, &telemetry, &statement, &kind, &points, &orderMatters, &solutions, &checks, &expected,
+		&autoScore, &manual, &comment)
 	err := s.db.QueryRow(r.Context(),
-		`SELECT `+submissionColumns+`, s.answer, s.error, s.result, s.telemetry, t.statement, t.kind, t.points, t.order_matters, t.solutions, t.expected,
-		        COALESCE(r.auto_score, 0), r.manual_score, COALESCE(r.comment, '')
+		`SELECT `+submissionColumns+`, s.answer, s.error, s.result, s.telemetry, t.statement, t.kind, t.points, t.order_matters, t.solutions,
+		        t.checks, t.expected, COALESCE(r.auto_score, 0), r.manual_score, COALESCE(r.comment, '')
 		 FROM submissions s JOIN users u ON u.id = s.user_id JOIN tasks t ON t.id = s.task_id
 		 LEFT JOIN results r ON r.task_id = s.task_id AND r.user_id = s.user_id
 		 WHERE s.id = $1`, pathID(r, "id")).Scan(dest...)
@@ -94,16 +95,33 @@ func (s *Server) handleSubmission(w http.ResponseWriter, r *http.Request, _ *Use
 		internal(w, r, err)
 		return
 	}
+	var sols, chks map[string]string
+	_ = json.Unmarshal(solutions, &sols)
+	_ = json.Unmarshal(checks, &chks)
 	resp := map[string]any{
 		"submission": row, "answer": answer, "error": errText, "result": json.RawMessage(orNull(result)),
-		"task":      map[string]any{"statement": statement, "kind": kind, "points": points, "orderMatters": orderMatters},
+		"task": map[string]any{"statement": statement, "kind": kind, "points": points, "orderMatters": orderMatters,
+			"manual": kind == "text" || (kind == "script" && len(chks) == 0)},
 		"grade":     map[string]any{"autoScore": autoScore, "manualScore": manual, "comment": comment},
 		"telemetry": json.RawMessage(orNull(telemetry)), // editing telemetry behind the suspicion flags
 	}
-	if kind == "sql" {
-		var sols map[string]string
+	switch kind {
+	case "script":
+		// The reference script, the check and its results after the reference:
+		// the participant's check results are stored with the submission.
+		var exp map[string][]*sandbox.Result
+		_ = json.Unmarshal(expected, &exp)
+		ref := map[string]any{"dbms": row.DBMS, "sql": sols[row.DBMS], "check": checkFor(chks, row.DBMS)}
+		if e := exp[row.DBMS]; e != nil {
+			heads := make([]*sandbox.Result, len(e))
+			for i, res := range e {
+				heads[i] = res.Head(storedRows)
+			}
+			ref["results"] = heads
+		}
+		resp["reference"] = ref
+	case "sql":
 		var exp map[string]*sandbox.Result
-		_ = json.Unmarshal(solutions, &sols)
 		_ = json.Unmarshal(expected, &exp)
 		// Show the reference for the participant's DBMS, or the one actually compared with.
 		refDBMS := row.DBMS
@@ -198,7 +216,7 @@ type plagGroup struct {
 
 const plagPerUserTask = 3 // latest accepted submissions of a participant considered per task
 
-// handlePlagiarism builds the similarity report for accepted SQL solutions.
+// handlePlagiarism builds the similarity report for accepted SQL solutions (queries and scripts).
 // Within a task, equal solutions are merged into groups first, and then the
 // groups are compared pairwise: with 100 participants that is at most a few
 // thousand cheap comparisons per task, done on demand only.
@@ -213,7 +231,7 @@ func (s *Server) handlePlagiarism(w http.ResponseWriter, r *http.Request, _ *Use
 		          u.study_group, s.answer, s.created_at,
 		          row_number() OVER (PARTITION BY s.task_id, s.user_id ORDER BY s.id DESC) AS n
 		   FROM submissions s JOIN users u ON u.id = s.user_id JOIN tasks t ON t.id = s.task_id
-		   WHERE s.contest_id = $1 AND s.status = 'accepted' AND t.kind = 'sql' AND u.role = 'participant') x
+		   WHERE s.contest_id = $1 AND s.status = 'accepted' AND t.kind IN ('sql', 'script') AND u.role = 'participant') x
 		 WHERE n <= $2 ORDER BY task_id, id`, pathID(r, "id"), plagPerUserTask)
 	if err != nil {
 		internal(w, r, err)

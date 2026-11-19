@@ -11,27 +11,39 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+
+	"sqlcontest/internal/sandbox"
+)
+
+// Contest kinds. An exam (control work) may contain script tasks and limit
+// the attempts per task; otherwise it works like an olympiad.
+const (
+	KindOlympiad = "olympiad"
+	KindExam     = "exam"
 )
 
 type contestDTO struct {
 	ID           int64     `json:"id"`
+	Kind         string    `json:"kind"`
 	Title        string    `json:"title"`
 	Description  string    `json:"description"`
 	SchemaID     *int64    `json:"schemaId"`
 	StartsAt     time.Time `json:"startsAt"`
 	EndsAt       time.Time `json:"endsAt"`
 	IsPublished  bool      `json:"isPublished"`
+	MaxAttempts  *int      `json:"maxAttempts"` // per task; null is unlimited
 	TaskCount    int       `json:"taskCount"`
 	Participants int       `json:"participants"`
 }
 
-const contestColumns = `c.id, c.title, c.description, c.schema_id, c.starts_at, c.ends_at, c.is_published,
+const contestColumns = `c.id, c.kind, c.title, c.description, c.schema_id, c.starts_at, c.ends_at, c.is_published, c.max_attempts,
 	(SELECT count(*) FROM tasks t WHERE t.contest_id = c.id),
 	(SELECT count(DISTINCT r.user_id) FROM results r JOIN users u ON u.id = r.user_id WHERE r.contest_id = c.id AND u.role = 'participant')`
 
 func scanContest(row pgx.Row) (*contestDTO, error) {
 	c := &contestDTO{}
-	return c, row.Scan(&c.ID, &c.Title, &c.Description, &c.SchemaID, &c.StartsAt, &c.EndsAt, &c.IsPublished, &c.TaskCount, &c.Participants)
+	return c, row.Scan(&c.ID, &c.Kind, &c.Title, &c.Description, &c.SchemaID, &c.StartsAt, &c.EndsAt, &c.IsPublished, &c.MaxAttempts,
+		&c.TaskCount, &c.Participants)
 }
 
 func (s *Server) handleContests(w http.ResponseWriter, r *http.Request, u *User) {
@@ -61,7 +73,11 @@ type taskDTO struct {
 	Points       int               `json:"points"`
 	Kind         string            `json:"kind"`
 	OrderMatters bool              `json:"orderMatters"`
+	Manual       bool              `json:"manual"`              // graded by the jury
+	DBMS         []string          `json:"dbms"`                // the DBMS the task may be solved in
 	Solutions    map[string]string `json:"solutions,omitempty"` // staff only
+	Checks       map[string]string `json:"checks,omitempty"`    // staff only: check scripts of a script task
+	Attempts     int               `json:"attempts"`            // submissions made by the user
 	My           *myResult         `json:"my,omitempty"`
 }
 
@@ -95,9 +111,19 @@ func (s *Server) handleContest(w http.ResponseWriter, r *http.Request, u *User) 
 	resp := map[string]any{"now": now, "contest": c}
 	// Tasks and the schema open to signed-in users when the contest starts.
 	if u.IsStaff() || (u != nil && !now.Before(c.StartsAt)) {
+		var deployed []string
+		var hashes map[string]string
+		if c.SchemaID != nil {
+			if hashes, err = s.schemaHashes(ctx, *c.SchemaID); err != nil {
+				internal(w, r, err)
+				return
+			}
+			deployed = hashDBMS(hashes)
+		}
 		rows, err := s.db.Query(ctx,
-			`SELECT t.id, t.position, t.title, t.statement, t.points, t.kind, t.order_matters, t.solutions,
-			        r.user_id IS NOT NULL, COALESCE(r.manual_score, r.auto_score, 0), r.manual_score IS NULL, COALESCE(r.comment, '')
+			`SELECT t.id, t.position, t.title, t.statement, t.points, t.kind, t.order_matters, t.solutions, t.checks,
+			        r.user_id IS NOT NULL, COALESCE(r.manual_score, r.auto_score, 0), r.manual_score IS NULL, COALESCE(r.comment, ''),
+			        (SELECT count(*) FROM submissions s WHERE s.task_id = t.id AND s.user_id = $2)
 			 FROM tasks t LEFT JOIN results r ON r.task_id = t.id AND r.user_id = $2
 			 WHERE t.contest_id = $1 ORDER BY t.position, t.id`, c.ID, u.ID)
 		if err != nil {
@@ -108,19 +134,27 @@ func (s *Server) handleContest(w http.ResponseWriter, r *http.Request, u *User) 
 		tasks := []*taskDTO{}
 		for rows.Next() {
 			t := &taskDTO{}
-			var solutions []byte
+			var solutions, checks []byte
 			var attempted, noManual bool
 			my := myResult{}
-			if err := rows.Scan(&t.ID, &t.Position, &t.Title, &t.Statement, &t.Points, &t.Kind, &t.OrderMatters, &solutions,
-				&attempted, &my.Score, &noManual, &my.Comment); err != nil {
+			if err := rows.Scan(&t.ID, &t.Position, &t.Title, &t.Statement, &t.Points, &t.Kind, &t.OrderMatters, &solutions, &checks,
+				&attempted, &my.Score, &noManual, &my.Comment, &t.Attempts); err != nil {
 				internal(w, r, err)
 				return
 			}
+			var sols, chks map[string]string
+			_ = json.Unmarshal(solutions, &sols)
+			_ = json.Unmarshal(checks, &chks)
+			t.Manual = t.Kind == "text" || (t.Kind == "script" && len(chks) == 0)
+			t.DBMS = []string{}
+			if t.Kind != "text" {
+				t.DBMS = taskDBMS(t.Kind, deployed, sols, chks)
+			}
 			if u.IsStaff() {
-				_ = json.Unmarshal(solutions, &t.Solutions)
+				t.Solutions, t.Checks = sols, chks
 			}
 			if attempted {
-				my.Pending = t.Kind == "text" && noManual
+				my.Pending = t.Manual && noManual
 				t.My = &my
 			}
 			tasks = append(tasks, t)
@@ -142,34 +176,44 @@ func (s *Server) handleContest(w http.ResponseWriter, r *http.Request, u *User) 
 			if info.Type != "mermaid" {
 				info.Mermaid = ""
 			}
-			if info.DBMS, err = s.deployedDBMS(r, *c.SchemaID); err != nil {
-				internal(w, r, err)
-				return
-			}
+			info.DBMS = deployed
 			resp["schema"] = info
 		}
 	}
 	writeJSON(w, http.StatusOK, resp)
 }
 
-// deployedDBMS lists the DBMS where the schema is deployed and that are configured.
-func (s *Server) deployedDBMS(r *http.Request, schemaID int64) ([]string, error) {
-	rows, err := s.db.Query(r.Context(), "SELECT dbms FROM db_schema_deployments WHERE schema_id = $1 AND status = 'ok' ORDER BY dbms DESC", schemaID)
+// schemaHashes returns the DBMS where the schema is deployed and that are
+// configured, with the MD5 of the deployed script: copies of the schema for
+// scripts are rebuilt when it changes.
+func (s *Server) schemaHashes(ctx context.Context, schemaID int64) (map[string]string, error) {
+	rows, err := s.db.Query(ctx, "SELECT dbms, md5(script) FROM db_schema_deployments WHERE schema_id = $1 AND status = 'ok'", schemaID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	out := []string{}
+	out := map[string]string{}
 	for rows.Next() {
-		var d string
-		if err := rows.Scan(&d); err != nil {
+		var d, hash string
+		if err := rows.Scan(&d, &hash); err != nil {
 			return nil, err
 		}
 		if s.sb.Has(d) {
-			out = append(out, d)
+			out[d] = hash
 		}
 	}
 	return out, rows.Err()
+}
+
+// hashDBMS lists the DBMS of schemaHashes in the order they are offered: PostgreSQL first.
+func hashDBMS(hashes map[string]string) []string {
+	out := []string{}
+	for _, d := range []string{sandbox.Postgres, sandbox.Oracle} {
+		if _, ok := hashes[d]; ok {
+			out = append(out, d)
+		}
+	}
+	return out
 }
 
 func (s *Server) handleSchemaImage(w http.ResponseWriter, r *http.Request, u *User) {
@@ -274,7 +318,8 @@ func (s *Server) buildLeaderboard(ctx context.Context, id int64) ([]lbTask, []*l
 
 	rows, err = s.db.Query(ctx,
 		`SELECT r.user_id, u.last_name, u.first_name, u.middle_name, u.course, u.study_group, r.task_id,
-		        COALESCE(r.manual_score, r.auto_score), r.manual_score IS NOT NULL, t.kind = 'text' AND r.manual_score IS NULL,
+		        COALESCE(r.manual_score, r.auto_score), r.manual_score IS NOT NULL,
+		        (t.kind = 'text' OR (t.kind = 'script' AND t.checks = '{}'::jsonb)) AND r.manual_score IS NULL,
 		        COALESCE(r.graded_at, r.achieved_at)
 		 FROM results r JOIN users u ON u.id = r.user_id JOIN tasks t ON t.id = r.task_id
 		 WHERE r.contest_id = $1 AND u.role = 'participant'`, id)
@@ -329,23 +374,31 @@ func (s *Server) buildLeaderboard(ctx context.Context, id int64) ([]lbTask, []*l
 
 func (s *Server) handleContestSave(w http.ResponseWriter, r *http.Request, u *User) {
 	var q struct {
+		Kind        string    `json:"kind"`
 		Title       string    `json:"title"`
 		Description string    `json:"description"`
 		SchemaID    *int64    `json:"schemaId"`
 		StartsAt    time.Time `json:"startsAt"`
 		EndsAt      time.Time `json:"endsAt"`
 		IsPublished bool      `json:"isPublished"`
+		MaxAttempts *int      `json:"maxAttempts"`
 	}
 	if !decode(w, r, &q) {
 		return
 	}
 	q.Title = strings.TrimSpace(q.Title)
-	if q.Title == "" {
+	if q.Kind != KindExam {
+		q.Kind, q.MaxAttempts = KindOlympiad, nil
+	}
+	switch {
+	case q.Title == "":
 		fail(w, http.StatusBadRequest, "title_required")
 		return
-	}
-	if !q.EndsAt.After(q.StartsAt) {
+	case !q.EndsAt.After(q.StartsAt):
 		fail(w, http.StatusBadRequest, "invalid_dates")
+		return
+	case q.MaxAttempts != nil && (*q.MaxAttempts < 1 || *q.MaxAttempts > 1000):
+		fail(w, http.StatusBadRequest, "invalid_attempts")
 		return
 	}
 	ctx := r.Context()
@@ -354,15 +407,26 @@ func (s *Server) handleContestSave(w http.ResponseWriter, r *http.Request, u *Us
 	schemaChanged := false
 	if r.Method == http.MethodPost {
 		err = s.db.QueryRow(ctx,
-			`INSERT INTO contests (title, description, schema_id, starts_at, ends_at, is_published, created_by)
-			 VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id`,
-			q.Title, q.Description, q.SchemaID, q.StartsAt, q.EndsAt, q.IsPublished, u.ID).Scan(&id)
+			`INSERT INTO contests (kind, title, description, schema_id, starts_at, ends_at, is_published, max_attempts, created_by)
+			 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id`,
+			q.Kind, q.Title, q.Description, q.SchemaID, q.StartsAt, q.EndsAt, q.IsPublished, q.MaxAttempts, u.ID).Scan(&id)
 	} else {
+		// Scripts are a feature of exams: an olympiad cannot keep them.
+		var scripts bool
+		if err := s.db.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM tasks WHERE contest_id = $1 AND kind = 'script')", id).Scan(&scripts); err != nil {
+			internal(w, r, err)
+			return
+		}
+		if scripts && q.Kind != KindExam {
+			fail(w, http.StatusBadRequest, "olympiad_scripts")
+			return
+		}
 		err = s.db.QueryRow(ctx,
-			`UPDATE contests c SET title = $2, description = $3, schema_id = $4, starts_at = $5, ends_at = $6, is_published = $7
+			`UPDATE contests c SET kind = $2, title = $3, description = $4, schema_id = $5, starts_at = $6, ends_at = $7, is_published = $8,
+			        max_attempts = $9
 			 FROM (SELECT schema_id FROM contests WHERE id = $1) old
 			 WHERE c.id = $1 RETURNING old.schema_id IS DISTINCT FROM c.schema_id`,
-			id, q.Title, q.Description, q.SchemaID, q.StartsAt, q.EndsAt, q.IsPublished).Scan(&schemaChanged)
+			id, q.Kind, q.Title, q.Description, q.SchemaID, q.StartsAt, q.EndsAt, q.IsPublished, q.MaxAttempts).Scan(&schemaChanged)
 	}
 	var pgErr *pgconn.PgError
 	switch {

@@ -16,6 +16,7 @@ type Config struct {
 	PGSandboxAdminURL    string
 	PGReaderUser         string
 	PGReaderPassword     string
+	PGWriterUser         string // prefix of the roles running scripts of control works
 	OracleAdminURL       string
 	OracleReaderUser     string
 	OracleReaderPassword string
@@ -23,6 +24,8 @@ type Config struct {
 	SandboxMaxConns int           // concurrent queries per DBMS
 	QueryTimeout    time.Duration // limit for a single participant query
 	MaxRows         int           // rows read from a query result
+	ScriptSlots     int           // copies of each schema: scripts running at the same time per DBMS
+	ScriptTimeout   time.Duration // limit for a whole participant script
 
 	RunInterval    time.Duration // min pause between "run" requests of one user
 	SubmitInterval time.Duration // min pause between submissions of one user
@@ -46,12 +49,15 @@ func Load() *Config {
 		PGSandboxAdminURL:    str("PG_SANDBOX_ADMIN_URL", ""),
 		PGReaderUser:         str("PG_SANDBOX_READER_USER", "contest_reader"),
 		PGReaderPassword:     str("PG_SANDBOX_READER_PASSWORD", "contest_reader"),
+		PGWriterUser:         str("PG_SANDBOX_WRITER_USER", "contest_writer"),
 		OracleAdminURL:       str("ORACLE_ADMIN_URL", ""),
 		OracleReaderUser:     str("ORACLE_READER_USER", "CONTEST_READER"),
 		OracleReaderPassword: str("ORACLE_READER_PASSWORD", "ContestReader1"),
 		SandboxMaxConns:      num("SANDBOX_MAX_CONNS", 8),
 		QueryTimeout:         dur("QUERY_TIMEOUT", 5*time.Second),
 		MaxRows:              num("MAX_ROWS", 1000),
+		ScriptSlots:          num("SANDBOX_SCRIPT_SLOTS", 4),
+		ScriptTimeout:        dur("SCRIPT_TIMEOUT", 15*time.Second),
 		RunInterval:          dur("RUN_INTERVAL", 2*time.Second),
 		SubmitInterval:       dur("SUBMIT_INTERVAL", 5*time.Second),
 		SessionTTL:           dur("SESSION_TTL", 14*24*time.Hour),

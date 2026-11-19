@@ -37,16 +37,18 @@ type Server struct {
 	limiter   limiter
 	bcryptSem chan struct{}
 
-	lbCache   sync.Map // contest id -> *lbEntry
-	taskCache sync.Map // task id -> *taskInfo
+	lbCache    sync.Map // contest id -> *lbEntry
+	taskCache  sync.Map // task id -> *taskInfo
+	submitting busySet
 }
 
 func New(cfg *config.Config, db *pgxpool.Pool, sb *sandbox.Manager, mailer mail.Mailer) *Server {
 	return &Server{
 		cfg: cfg, db: db, sb: sb, mailer: mailer,
-		sessions:  sessionCache{m: map[[32]byte]cachedSession{}},
-		limiter:   limiter{m: map[string]time.Time{}},
-		bcryptSem: make(chan struct{}, max(2, runtime.NumCPU())),
+		sessions:   sessionCache{m: map[[32]byte]cachedSession{}},
+		limiter:    limiter{m: map[string]time.Time{}},
+		bcryptSem:  make(chan struct{}, max(2, runtime.NumCPU())),
+		submitting: busySet{m: map[int64]bool{}},
 	}
 }
 
@@ -199,6 +201,7 @@ func (s *Server) Handler() http.Handler {
 	api("DELETE /admin/schemas/{id}", accAdmin, s.handleSchemaDelete)
 	api("POST /admin/schemas/{id}/deploy", accAdmin, s.handleSchemaDeploy)
 	api("POST /admin/schemas/{id}/query", accAdmin, s.handleSchemaQuery)
+	api("POST /admin/schemas/{id}/script", accAdmin, s.handleSchemaScript)
 	api("POST /admin/contests", accAdmin, s.handleContestSave)
 	api("PUT /admin/contests/{id}", accAdmin, s.handleContestSave)
 	api("DELETE /admin/contests/{id}", accAdmin, s.handleContestDelete)

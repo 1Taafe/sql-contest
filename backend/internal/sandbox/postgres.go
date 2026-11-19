@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -14,13 +15,24 @@ import (
 
 // pgEngine keeps every contest schema in its own PostgreSQL schema of the
 // sandbox database. Queries run through a pool of connections of a role that
-// can only read those schemas.
+// can only read those schemas; scripts run on copies of them (pgscript.go).
 type pgEngine struct {
 	adminURL, readerUser, readerPass string
 	timeout                          time.Duration
 	maxConns                         int
 	reader                           *pgxpool.Pool
+
+	writerUser string   // prefix of the writer roles, one per copy slot
+	slots      int      // copy slots
+	writerPass []string // by slot, generated once per process
+
+	copyMu   sync.Mutex
+	pgCopies map[copyKey]*pgCopy
 }
+
+// pgSeed makes random() in deployment scripts give the same data every time,
+// so that all copies of a schema are alike.
+const pgSeed = "0.5"
 
 func (e *pgEngine) namespace(schemaID int64) string { return fmt.Sprintf("s%d", schemaID) }
 
@@ -87,6 +99,9 @@ func (e *pgEngine) bootstrap(ctx context.Context) error {
 		if _, err := conn.Exec(ctx, q); err != nil {
 			return fmt.Errorf("%s: %w", strings.SplitN(q, " PASSWORD ", 2)[0], err)
 		}
+	}
+	if err := e.bootstrapWriters(ctx, conn, dbIdent); err != nil {
+		return err
 	}
 
 	if e.reader == nil {
@@ -164,7 +179,7 @@ func (e *pgEngine) deploy(ctx context.Context, ns, script string) error {
 	if err := exec("DROP SCHEMA IF EXISTS " + ns + " CASCADE; CREATE SCHEMA " + ns); err != nil {
 		return err
 	}
-	if err := exec("SET search_path = " + ns); err != nil {
+	if err := exec("SET search_path = " + ns + "; SELECT setseed(" + pgSeed + ")"); err != nil {
 		return err
 	}
 	if err := exec(script); err != nil {

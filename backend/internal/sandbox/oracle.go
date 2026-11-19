@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	_ "github.com/sijms/go-ora/v2"
@@ -19,14 +20,24 @@ import (
 // oraEngine keeps every contest schema in its own Oracle user (schema) without
 // a password. Queries run as a single reader user that only has CREATE SESSION
 // and READ on the deployed tables, with CURRENT_SCHEMA switched per query.
+// Scripts run on copies of the schemas (orascript.go).
 type oraEngine struct {
 	adminURL, readerUser, readerPass string
 	timeout                          time.Duration
 	maxConns                         int
 	admin, reader                    *sql.DB
+
+	slots      int    // copy slots
+	tablespace string // default permanent tablespace, for the quota of copies
+
+	copyMu    sync.Mutex
+	oraCopies map[copyKey]*oraCopy
 }
 
-const oraProfile = "CONTEST_READER_PROFILE"
+const (
+	oraProfile       = "CONTEST_READER_PROFILE"
+	oraWriterProfile = "CONTEST_WRITER_PROFILE"
+)
 
 var oraIdentRe = regexp.MustCompile(`^[A-Z][A-Z0-9_]{0,60}$`)
 
@@ -44,7 +55,7 @@ func (e *oraEngine) bootstrap(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		db.SetMaxOpenConns(2)
+		db.SetMaxOpenConns(4) // deployments, copy rebuilds and stopping runaway scripts
 		db.SetConnMaxIdleTime(time.Minute)
 		e.admin = db
 	}
@@ -74,6 +85,9 @@ func (e *oraEngine) bootstrap(ctx context.Context) error {
 	}
 	if err != nil {
 		return fmt.Errorf("reader profile: %w", err)
+	}
+	if err := e.bootstrapWriters(ctx); err != nil {
+		return err
 	}
 
 	if e.reader == nil {
@@ -121,12 +135,53 @@ func discard(c *sql.Conn) {
 	_ = c.Close()
 }
 
+// drop removes the user with everything it owns. Sessions of the user (a
+// script that is still running) are killed first.
 func (e *oraEngine) drop(ctx context.Context, ns string) error {
-	_, err := e.admin.ExecContext(ctx, "DROP USER "+ns+" CASCADE")
-	if oraHas(err, "ORA-01918") { // user does not exist
-		return nil
+	for attempt := 1; ; attempt++ {
+		_, err := e.admin.ExecContext(ctx, "DROP USER "+ns+" CASCADE")
+		switch {
+		case err == nil, oraHas(err, "ORA-01918"): // dropped; does not exist
+			return nil
+		case oraHas(err, "ORA-01940") && attempt < 20: // cannot drop a user that is currently connected
+			e.killSessions(ctx, ns)
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(250 * time.Millisecond):
+			}
+		default:
+			return err
+		}
 	}
-	return err
+}
+
+// oraSeed makes DBMS_RANDOM in deployment scripts give the same data every
+// time, so that all copies of a schema are alike.
+const oraSeed = "BEGIN DBMS_RANDOM.SEED(0); END;"
+
+// runIn executes a deployment script with the current schema set to ns.
+func (e *oraEngine) runIn(ctx context.Context, ns, script string) error {
+	conn, err := e.admin.Conn(ctx)
+	if err != nil {
+		return err
+	}
+	defer discard(conn)
+	if _, err := conn.ExecContext(ctx, "ALTER SESSION SET CURRENT_SCHEMA = "+ns); err != nil {
+		return err
+	}
+	if _, err := conn.ExecContext(ctx, oraSeed); err != nil {
+		return err
+	}
+	for i, stmt := range SplitOracleScript(script) {
+		if _, err := conn.ExecContext(ctx, stmt); err != nil {
+			if len(stmt) > 300 {
+				stmt = stmt[:300] + "…"
+			}
+			return &QueryError{Msg: fmt.Sprintf("%v\n(команда №%d: %s)", err, i+1, stmt)}
+		}
+	}
+	return nil
 }
 
 func (e *oraEngine) deploy(ctx context.Context, ns, script string) error {
@@ -139,25 +194,12 @@ func (e *oraEngine) deploy(ctx context.Context, ns, script string) error {
 	if _, err := e.admin.ExecContext(ctx, "GRANT UNLIMITED TABLESPACE TO "+ns); err != nil {
 		return err
 	}
-	conn, err := e.admin.Conn(ctx)
-	if err != nil {
+	if err := e.runIn(ctx, ns, script); err != nil {
+		_ = e.drop(context.WithoutCancel(ctx), ns)
 		return err
-	}
-	defer discard(conn)
-	if _, err := conn.ExecContext(ctx, "ALTER SESSION SET CURRENT_SCHEMA = "+ns); err != nil {
-		return err
-	}
-	for i, stmt := range SplitOracleScript(script) {
-		if _, err := conn.ExecContext(ctx, stmt); err != nil {
-			_ = e.drop(context.WithoutCancel(ctx), ns)
-			if len(stmt) > 300 {
-				stmt = stmt[:300] + "…"
-			}
-			return &QueryError{Msg: fmt.Sprintf("%v\n(команда №%d: %s)", err, i+1, stmt)}
-		}
 	}
 
-	rows, err := conn.QueryContext(ctx, "SELECT object_name FROM all_objects WHERE owner = :1 AND object_type IN ('TABLE', 'VIEW')", ns)
+	rows, err := e.admin.QueryContext(ctx, "SELECT object_name FROM all_objects WHERE owner = :1 AND object_type IN ('TABLE', 'VIEW')", ns)
 	if err != nil {
 		return err
 	}
@@ -177,7 +219,7 @@ func (e *oraEngine) deploy(ctx context.Context, ns, script string) error {
 	for _, name := range names {
 		// READ, unlike SELECT, does not allow locking rows with FOR UPDATE.
 		q := fmt.Sprintf(`GRANT READ ON %s."%s" TO %s`, ns, strings.ReplaceAll(name, `"`, `""`), e.readerUser)
-		if _, err := conn.ExecContext(ctx, q); err != nil {
+		if _, err := e.admin.ExecContext(ctx, q); err != nil {
 			return err
 		}
 	}
@@ -245,11 +287,22 @@ func (e *oraEngine) run(ctx context.Context, ns, query string, maxRows int) (res
 	}
 	defer rows.Close()
 
+	res, err = scanOraRows(rows, maxRows, maxRows, nil)
+	if err != nil {
+		return nil, oraError(err)
+	}
+	return res, nil
+}
+
+// scanOraRows reads a result set: at most maxRows rows, of which the first
+// keep are kept. budget is nil when the result must be whole (it is compared
+// with another), and limits the kept rows of a script run otherwise.
+func scanOraRows(rows *sql.Rows, keep, maxRows int, budget *outputBudget) (*Result, error) {
 	names, err := rows.Columns()
 	if err != nil {
 		return nil, err
 	}
-	res = &Result{Rows: [][]*string{}, Columns: make([]Column, len(names))}
+	res := &Result{Rows: [][]*string{}, Columns: make([]Column, len(names))}
 	types, _ := rows.ColumnTypes()
 	for i, name := range names {
 		res.Columns[i] = Column{Name: name, Kind: KindText}
@@ -264,14 +317,19 @@ func (e *oraEngine) run(ctx context.Context, ns, query string, maxRows int) (res
 	}
 	size := 0
 	for rows.Next() {
-		if len(res.Rows) == maxRows {
+		if res.RowCount == maxRows {
 			res.Truncated = true
 			break
+		}
+		res.RowCount++
+		if len(res.Rows) >= keep || (budget != nil && budget.bytes > maxOutputBytes) {
+			continue
 		}
 		if err := rows.Scan(ptrs...); err != nil {
 			return nil, err
 		}
 		row := make([]*string, len(vals))
+		rowSize := 0
 		for i, v := range vals {
 			if v == nil {
 				continue
@@ -280,18 +338,20 @@ func (e *oraEngine) run(ctx context.Context, ns, query string, maxRows int) (res
 			if kind != "" {
 				res.Columns[i].Kind = kind
 			}
-			size += len(s)
+			rowSize += len(s)
 			row[i] = &s
 		}
-		if size > maxResultBytes {
+		size += rowSize
+		if budget != nil {
+			budget.bytes += rowSize
+		} else if size > maxResultBytes {
 			return nil, ErrTooLarge
 		}
 		res.Rows = append(res.Rows, row)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, oraError(err)
+		return nil, err
 	}
-	res.RowCount = len(res.Rows)
 	return res, nil
 }
 

@@ -10,11 +10,11 @@ import DeleteIcon from '@mui/icons-material/Delete'
 import ListAltIcon from '@mui/icons-material/ListAlt'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
-import { api, get, type Contest, type DbSchema } from '../api'
+import { api, get, type Contest, type ContestKind, type DbSchema } from '../api'
 import { contestState, errorText, toLocalInput, useFormat, useNotify, useNow } from '../util'
 import { Loading } from '../App'
 
-export function ContestDialog({ contest, onClose }: { contest: Contest | null; onClose: () => void }) {
+export function ContestDialog({ contest, kind: initialKind = 'olympiad', onClose }: { contest: Contest | null; kind?: ContestKind; onClose: () => void }) {
   const { t } = useTranslation()
   const qc = useQueryClient()
   const navigate = useNavigate()
@@ -30,12 +30,18 @@ export function ContestDialog({ contest, onClose }: { contest: Contest | null; o
   const [startsAt, setStartsAt] = useState(toLocalInput(contest?.startsAt ?? defaultStart().toISOString()))
   const [endsAt, setEndsAt] = useState(toLocalInput(contest?.endsAt ?? new Date(defaultStart().getTime() + 3 * 3600 * 1000).toISOString()))
   const [isPublished, setPublished] = useState(contest?.isPublished ?? false)
+  const [kind, setKind] = useState<ContestKind>(contest?.kind ?? initialKind)
+  const [attempts, setAttempts] = useState(contest?.maxAttempts ? String(contest.maxAttempts) : '')
   const schemas = useQuery({ queryKey: ['schemas'], queryFn: () => get<DbSchema[]>('/admin/schemas') })
 
   const validDates = startsAt && endsAt && new Date(endsAt) > new Date(startsAt)
+  const attemptsNum = Number(attempts)
+  const validAttempts = kind !== 'exam' || attempts.trim() === '' || (Number.isInteger(attemptsNum) && attemptsNum >= 1 && attemptsNum <= 1000)
   const save = useMutation({
     mutationFn: () =>
       api<{ id: number; warnings?: string[] }>(contest ? 'PUT' : 'POST', contest ? `/admin/contests/${contest.id}` : '/admin/contests', {
+        kind,
+        maxAttempts: kind === 'exam' && attempts.trim() ? attemptsNum : null,
         title,
         description,
         schemaId: schemaId ? Number(schemaId) : null,
@@ -55,9 +61,13 @@ export function ContestDialog({ contest, onClose }: { contest: Contest | null; o
 
   return (
     <Dialog open onClose={onClose} maxWidth="sm" fullWidth>
-      <DialogTitle>{t(contest ? 'admin.editContest' : 'admin.createContest')}</DialogTitle>
+      <DialogTitle>{t(contest ? 'admin.editContest' : 'admin.createContest', { context: kind })}</DialogTitle>
       <DialogContent dividers>
         <Stack spacing={2}>
+          <TextField select label={t('admin.contestKind')} value={kind} onChange={(e) => setKind(e.target.value as ContestKind)} helperText={t(`admin.kindHint.${kind}`)}>
+            <MenuItem value="olympiad">{t('contest.kind.olympiad')}</MenuItem>
+            <MenuItem value="exam">{t('contest.kind.exam')}</MenuItem>
+          </TextField>
           <TextField label={t('common.name')} value={title} onChange={(e) => setTitle(e.target.value)} required autoFocus />
           <TextField label={t('common.description')} value={description} onChange={(e) => setDescription(e.target.value)} multiline minRows={3} maxRows={10} />
           <TextField
@@ -94,15 +104,28 @@ export function ContestDialog({ contest, onClose }: { contest: Contest | null; o
               slotProps={{ inputLabel: { shrink: true } }}
             />
           </Stack>
+          {kind === 'exam' && (
+            <TextField
+              label={t('admin.maxAttempts')}
+              type="number"
+              value={attempts}
+              onChange={(e) => setAttempts(e.target.value)}
+              error={!validAttempts}
+              helperText={t('admin.maxAttemptsHint')}
+              placeholder={t('admin.unlimited')}
+              slotProps={{ htmlInput: { min: 1, max: 1000 }, inputLabel: { shrink: true } }}
+              sx={{ maxWidth: 360 }}
+            />
+          )}
           <FormControlLabel control={<Switch checked={isPublished} onChange={(e) => setPublished(e.target.checked)} />} label={t('admin.published')} />
           <Typography variant="body2" color="text.secondary">
-            {t('admin.publishedHint')}
+            {t('admin.publishedHint', { context: kind })}
           </Typography>
         </Stack>
       </DialogContent>
       <DialogActions>
         <Button onClick={onClose}>{t('common.cancel')}</Button>
-        <Button variant="contained" disabled={save.isPending || !title.trim() || !validDates} onClick={() => save.mutate()}>
+        <Button variant="contained" disabled={save.isPending || !title.trim() || !validDates || !validAttempts} onClick={() => save.mutate()}>
           {t('common.save')}
         </Button>
       </DialogActions>
@@ -110,7 +133,8 @@ export function ContestDialog({ contest, onClose }: { contest: Contest | null; o
   )
 }
 
-export default function Contests() {
+/** The contests of one kind: olympiads or exams (control works). */
+export default function Contests({ kind }: { kind: ContestKind }) {
   const { t } = useTranslation()
   const fmt = useFormat()
   const qc = useQueryClient()
@@ -118,6 +142,7 @@ export default function Contests() {
   const { fail } = useNotify()
   const [editing, setEditing] = useState<Contest | null | undefined>(undefined) // undefined: closed, null: new
   const q = useQuery({ queryKey: ['contests'], queryFn: () => get<{ contests: Contest[] }>('/contests') })
+  const list = q.data?.contests.filter((c) => c.kind === kind)
   const remove = useMutation({
     mutationFn: (id: number) => api('DELETE', `/admin/contests/${id}`),
     onSuccess: () => qc.invalidateQueries({ queryKey: ['contests'] }),
@@ -128,10 +153,10 @@ export default function Contests() {
     <Stack spacing={2}>
       <Stack direction="row" sx={{ alignItems: 'center' }}>
         <Typography variant="h4" sx={{ flexGrow: 1 }}>
-          {t('nav.contests')}
+          {t(kind === 'exam' ? 'nav.exams' : 'nav.contests')}
         </Typography>
         <Button variant="contained" startIcon={<AddIcon />} onClick={() => setEditing(null)}>
-          {t('admin.createContest')}
+          {t('admin.createContest', { context: kind })}
         </Button>
       </Stack>
       {q.error && <Alert severity="error">{errorText(t, q.error)}</Alert>}
@@ -152,7 +177,7 @@ export default function Contests() {
               </TableRow>
             </TableHead>
             <TableBody>
-              {q.data?.contests.map((c) => (
+              {list?.map((c) => (
                 <TableRow key={c.id} hover>
                   <TableCell>
                     <Link component={RouterLink} to={`/contests/${c.id}`}>
@@ -181,17 +206,17 @@ export default function Contests() {
                       </IconButton>
                     </Tooltip>
                     <Tooltip title={t('common.delete')}>
-                      <IconButton onClick={() => window.confirm(t('admin.deleteContestConfirm', { name: c.title })) && remove.mutate(c.id)}>
+                      <IconButton onClick={() => window.confirm(t('admin.deleteContestConfirm', { name: c.title, context: kind })) && remove.mutate(c.id)}>
                         <DeleteIcon />
                       </IconButton>
                     </Tooltip>
                   </TableCell>
                 </TableRow>
               ))}
-              {q.data?.contests.length === 0 && (
+              {list?.length === 0 && (
                 <TableRow>
                   <TableCell colSpan={7} align="center" sx={{ color: 'text.secondary', py: 4 }}>
-                    {t('admin.noContests')}
+                    {t('admin.noContests', { context: kind })}
                   </TableCell>
                 </TableRow>
               )}
@@ -199,7 +224,7 @@ export default function Contests() {
           </Table>
         </TableContainer>
       )}
-      {editing !== undefined && <ContestDialog contest={editing} onClose={() => setEditing(undefined)} />}
+      {editing !== undefined && <ContestDialog contest={editing} kind={kind} onClose={() => setEditing(undefined)} />}
     </Stack>
   )
 }

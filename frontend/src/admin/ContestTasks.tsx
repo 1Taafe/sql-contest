@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { Link as RouterLink, useParams } from 'react-router-dom'
 import {
   Alert, Box, Button, Chip, Dialog, DialogActions, DialogContent, DialogTitle, FormControlLabel, IconButton, MenuItem, Paper, Stack,
-  Switch, Table, TableBody, TableCell, TableContainer, TableHead, TableRow, TextField, Tooltip, Typography,
+  Switch, Tab, Table, TableBody, TableCell, TableContainer, TableHead, TableRow, Tabs, TextField, Tooltip, Typography,
 } from '@mui/material'
 import AddIcon from '@mui/icons-material/Add'
 import EditIcon from '@mui/icons-material/Edit'
@@ -11,12 +11,69 @@ import PlayArrowIcon from '@mui/icons-material/PlayArrow'
 import VisibilityIcon from '@mui/icons-material/Visibility'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
-import { api, get, type ContestDetail, type Dbms, type RunOutcome, type SchemaInfo, type Task } from '../api'
+import { api, get, type Contest, type ContestDetail, type Dbms, type RunOutcome, type SchemaInfo, type ScriptOutcome, type Task } from '../api'
 import { errorText, useFormat, useNotify } from '../util'
 import { Loading } from '../App'
 import SqlEditor from '../components/SqlEditor'
 import ResultTable from '../components/ResultTable'
+import ScriptOutput from '../components/ScriptOutput'
 import { ContestDialog } from './Contests'
+
+type PerDbms = Partial<Record<Dbms, string>>
+
+/** The check script used for the DBMS: its own, or the one of another DBMS (as on the server). */
+function checkFor(checks: PerDbms, dbms: Dbms): string {
+  return checks[dbms]?.trim() ? checks[dbms]! : (checks.postgres?.trim() ? checks.postgres : checks.oracle?.trim() ? checks.oracle : '') ?? ''
+}
+
+/** Reference script and check script of a script task for one DBMS, with a run of both as a submission is checked. */
+function ScriptEditor({ dbms, schemaId, solutions, checks, onSolution, onCheck }: {
+  dbms: Dbms
+  schemaId: number
+  solutions: PerDbms
+  checks: PerDbms
+  onSolution: (v: string) => void
+  onCheck: (v: string) => void
+}) {
+  const { t } = useTranslation()
+  const { fail } = useNotify()
+  const [out, setOut] = useState<ScriptOutcome | null>(null)
+  const solution = solutions[dbms] ?? ''
+  const own = checks[dbms] ?? ''
+  const check = checkFor(checks, dbms)
+  const run = useMutation({
+    mutationFn: () => api<ScriptOutcome>('POST', `/admin/schemas/${schemaId}/script`, { dbms, script: solution, check }),
+    onSuccess: setOut,
+    onError: fail,
+  })
+  return (
+    <Stack spacing={1}>
+      <Typography variant="subtitle2">{t('admin.referenceScript', { dbms: t(`dbms.${dbms}`) })}</Typography>
+      <SqlEditor value={solution} onChange={onSolution} dialect={dbms} minHeight={140} maxHeight={360} placeholder={t('task.scriptPlaceholder')} />
+      <Typography variant="subtitle2">{t('admin.checkScript', { dbms: t(`dbms.${dbms}`) })}</Typography>
+      {!own.trim() && check && (
+        <Typography variant="body2" color="text.secondary">
+          {t('admin.checkShared')}
+        </Typography>
+      )}
+      <SqlEditor value={own} onChange={onCheck} dialect={dbms} minHeight={80} maxHeight={240} placeholder={check || t('admin.checkPlaceholder')} />
+      <Box>
+        <Button size="small" startIcon={<PlayArrowIcon />} disabled={!solution.trim() || run.isPending} onClick={() => run.mutate()}>
+          {t(check ? 'admin.runScriptAndCheck' : 'admin.runScript')}
+        </Button>
+      </Box>
+      {out && <ScriptOutput out={out} />}
+      {out?.check && out.check.length > 0 && (
+        <Stack spacing={1}>
+          <Typography variant="subtitle2">{t('admin.checkResults')}</Typography>
+          {out.check.map((r, i) => (
+            <ResultTable key={i} result={r} maxHeight={240} />
+          ))}
+        </Stack>
+      )}
+    </Stack>
+  )
+}
 
 /** Editor of the reference query for one DBMS with a trial run. */
 function SolutionEditor({ dbms, schemaId, value, onChange }: { dbms: Dbms; schemaId: number; value: string; onChange: (v: string) => void }) {
@@ -50,17 +107,21 @@ function SolutionEditor({ dbms, schemaId, value, onChange }: { dbms: Dbms; schem
   )
 }
 
-function TaskDialog({ contestId, task, schema, onClose }: { contestId: number; task: Task | null; schema?: SchemaInfo; onClose: () => void }) {
+function TaskDialog({ contest, task, schema, onClose }: { contest: Contest; task: Task | null; schema?: SchemaInfo; onClose: () => void }) {
   const { t } = useTranslation()
   const qc = useQueryClient()
   const { fail } = useNotify()
+  const contestId = contest.id
   const [title, setTitle] = useState(task?.title ?? '')
   const [statement, setStatement] = useState(task?.statement ?? '')
   const [points, setPoints] = useState(String(task?.points ?? 10))
   const [position, setPosition] = useState(task ? String(task.position) : '')
   const [kind, setKind] = useState<Task['kind']>(task?.kind ?? (schema ? 'sql' : 'text'))
   const [orderMatters, setOrderMatters] = useState(task?.orderMatters ?? false)
-  const [solutions, setSolutions] = useState<Partial<Record<Dbms, string>>>(task?.solutions ?? {})
+  const [solutions, setSolutions] = useState<PerDbms>(task?.solutions ?? {})
+  const [checks, setChecks] = useState<PerDbms>(task?.checks ?? {})
+  const [tab, setTab] = useState<Dbms>(schema?.dbms[0] ?? 'postgres')
+  const exam = contest.kind === 'exam'
 
   const save = useMutation({
     mutationFn: () =>
@@ -72,6 +133,7 @@ function TaskDialog({ contestId, task, schema, onClose }: { contestId: number; t
         kind,
         orderMatters,
         solutions,
+        checks: kind === 'script' ? checks : {},
       }),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ['contest', String(contestId)] })
@@ -82,6 +144,9 @@ function TaskDialog({ contestId, task, schema, onClose }: { contestId: number; t
   const pts = Number(points)
   const valid = title.trim() !== '' && points.trim() !== '' && Number.isInteger(pts) && pts >= 0
   const hasSolution = Object.values(solutions).some((s) => s?.trim())
+  const hasCheck = Object.values(checks).some((s) => s?.trim())
+  // A script task checked by the jury needs no reference; a checked one needs a reference for some DBMS.
+  const ready = kind === 'text' || (kind === 'sql' ? hasSolution : !hasCheck || hasSolution)
 
   return (
     <Dialog open onClose={onClose} maxWidth="lg" fullWidth>
@@ -94,13 +159,56 @@ function TaskDialog({ contestId, task, schema, onClose }: { contestId: number; t
             <TextField label={t('admin.position')} type="number" value={position} onChange={(e) => setPosition(e.target.value)} sx={{ width: 120 }} placeholder={t('admin.positionAuto')} />
           </Stack>
           <TextField label={t('admin.statement')} value={statement} onChange={(e) => setStatement(e.target.value)} multiline minRows={4} maxRows={14} />
-          <TextField select label={t('admin.kind')} value={kind} onChange={(e) => setKind(e.target.value as Task['kind'])} sx={{ maxWidth: 420 }}>
+          <TextField
+            select
+            label={t('admin.kind')}
+            value={kind}
+            onChange={(e) => setKind(e.target.value as Task['kind'])}
+            sx={{ maxWidth: 520 }}
+            helperText={exam ? undefined : t('admin.scriptExamOnly')}
+          >
             <MenuItem value="sql" disabled={!schema}>
               {t('task.kind.sql')}
+            </MenuItem>
+            <MenuItem value="script" disabled={!schema || !exam}>
+              {t('task.kind.script')}
             </MenuItem>
             <MenuItem value="text">{t('task.kind.text')}</MenuItem>
           </TextField>
           {kind === 'text' && <Alert severity="info">{t('admin.textTaskHint')}</Alert>}
+          {kind === 'script' && schema && (
+            <>
+              <Alert severity="info">{t('admin.scriptTaskHint')}</Alert>
+              <FormControlLabel
+                control={<Switch checked={orderMatters} onChange={(e) => setOrderMatters(e.target.checked)} />}
+                label={t('admin.orderMattersCheck')}
+              />
+              {schema.dbms.length === 0 ? (
+                <Alert severity="warning">{t('task.noDbms')}</Alert>
+              ) : (
+                <>
+                  <Tabs value={schema.dbms.includes(tab) ? tab : schema.dbms[0]} onChange={(_, v) => setTab(v)} sx={{ borderBottom: 1, borderColor: 'divider' }}>
+                    {schema.dbms.map((d) => (
+                      <Tab key={d} value={d} label={t(`dbms.${d}`) + (solutions[d]?.trim() ? ' •' : '')} />
+                    ))}
+                  </Tabs>
+                  {schema.dbms
+                    .filter((d) => d === (schema.dbms.includes(tab) ? tab : schema.dbms[0]))
+                    .map((d) => (
+                      <ScriptEditor
+                        key={d}
+                        dbms={d}
+                        schemaId={schema.id}
+                        solutions={solutions}
+                        checks={checks}
+                        onSolution={(v) => setSolutions((prev) => ({ ...prev, [d]: v }))}
+                        onCheck={(v) => setChecks((prev) => ({ ...prev, [d]: v }))}
+                      />
+                    ))}
+                </>
+              )}
+            </>
+          )}
           {kind === 'sql' && schema && (
             <>
               <FormControlLabel
@@ -120,7 +228,10 @@ function TaskDialog({ contestId, task, schema, onClose }: { contestId: number; t
       </DialogContent>
       <DialogActions>
         <Button onClick={onClose}>{t('common.cancel')}</Button>
-        <Button variant="contained" disabled={save.isPending || !valid || (kind === 'sql' && !hasSolution)} onClick={() => save.mutate()}>
+        <Typography variant="body2" color="text.secondary" sx={{ flexGrow: 1, pl: 2 }}>
+          {save.isPending && kind === 'script' && t('admin.computingExpected')}
+        </Typography>
+        <Button variant="contained" disabled={save.isPending || !valid || !ready} onClick={() => save.mutate()}>
           {t('common.save')}
         </Button>
       </DialogActions>
@@ -154,24 +265,26 @@ export default function ContestTasks() {
         <Box sx={{ flexGrow: 1 }}>
           <Stack direction="row" spacing={1} sx={{ alignItems: 'center', flexWrap: 'wrap' }}>
             <Typography variant="h4">{contest.title}</Typography>
+            {contest.kind === 'exam' && <Chip size="small" color="secondary" variant="outlined" label={t('contest.kind.exam')} />}
             {!contest.isPublished && <Chip size="small" label={t('contest.draft')} />}
           </Stack>
           <Typography color="text.secondary">
             {fmt.dateTime(contest.startsAt)} — {fmt.dateTime(contest.endsAt)}
             {schema ? ` · ${t('schema.title', { name: schema.name })}` : ` · ${t('admin.withoutSchema')}`}
+            {contest.maxAttempts !== null && ` · ${t('contest.attemptsLimit', { count: contest.maxAttempts })}`}
           </Typography>
         </Box>
         <Button component={RouterLink} to={`/contests/${contest.id}`} startIcon={<VisibilityIcon />}>
-          {t('admin.openContest')}
+          {t('admin.openContest', { context: contest.kind })}
         </Button>
         <Button variant="outlined" startIcon={<EditIcon />} onClick={() => setEditContest(true)}>
-          {t('admin.editContest')}
+          {t('admin.editContest', { context: contest.kind })}
         </Button>
         <Button variant="contained" startIcon={<AddIcon />} onClick={() => setEditing(null)}>
           {t('admin.createTask')}
         </Button>
       </Stack>
-      {!contest.isPublished && <Alert severity="info">{t('admin.draftHint')}</Alert>}
+      {!contest.isPublished && <Alert severity="info">{t('admin.draftHint', { context: contest.kind })}</Alert>}
       <TableContainer component={Paper} variant="outlined">
         <Table>
           <TableHead>
@@ -194,12 +307,13 @@ export default function ContestTasks() {
                   </Typography>
                 </TableCell>
                 <TableCell>
-                  {t(`task.kind.${task.kind}`)}
-                  {task.kind === 'sql' && (
+                  {t(`task.kindShort.${task.kind}`)}
+                  {task.kind !== 'text' && (
                     <Typography variant="body2" color="text.secondary">
-                      {Object.keys(task.solutions ?? {})
-                        .map((d) => t(`dbms.${d}`))
-                        .join(', ')}
+                      {[
+                        ...(task.kind === 'script' ? [t(task.manual ? 'admin.checkedByJury' : 'admin.checkedAuto')] : []),
+                        ...Object.keys(task.solutions ?? {}).map((d) => t(`dbms.${d}`)),
+                      ].join(', ')}
                     </Typography>
                   )}
                 </TableCell>
@@ -221,7 +335,7 @@ export default function ContestTasks() {
             {tasks.length === 0 ? (
               <TableRow>
                 <TableCell colSpan={5} align="center" sx={{ color: 'text.secondary', py: 4 }}>
-                  {t('task.none')}
+                  {t('task.none', { context: contest.kind })}
                 </TableCell>
               </TableRow>
             ) : (
@@ -238,7 +352,7 @@ export default function ContestTasks() {
           </TableBody>
         </Table>
       </TableContainer>
-      {editing !== undefined && <TaskDialog contestId={contest.id} task={editing} schema={schema} onClose={() => setEditing(undefined)} />}
+      {editing !== undefined && <TaskDialog contest={contest} task={editing} schema={schema} onClose={() => setEditing(undefined)} />}
       {editContest && <ContestDialog contest={contest} onClose={() => setEditContest(false)} />}
     </Stack>
   )

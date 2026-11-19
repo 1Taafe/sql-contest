@@ -73,17 +73,26 @@ export interface Me {
   googleEnabled: boolean
 }
 
+/** An exam (control work) may contain script tasks and limit the attempts per task. */
+export type ContestKind = 'olympiad' | 'exam'
+
 export interface Contest {
   id: number
+  kind: ContestKind
   title: string
   description: string
   schemaId: number | null
   startsAt: string
   endsAt: string
   isPublished: boolean
+  /** Submissions allowed per task; null is unlimited. */
+  maxAttempts: number | null
   taskCount: number
   participants: number
 }
+
+/** sql: a SELECT query; script: any statements, run on a clean copy of the schema; text: graded by hand. */
+export type TaskKind = 'sql' | 'script' | 'text'
 
 export interface Task {
   id: number
@@ -91,9 +100,17 @@ export interface Task {
   title: string
   statement: string
   points: number
-  kind: 'sql' | 'text'
+  kind: TaskKind
   orderMatters: boolean
+  /** Graded by the jury. */
+  manual: boolean
+  /** The DBMS the task may be solved in. */
+  dbms: Dbms[]
   solutions?: Partial<Record<Dbms, string>>
+  /** Check scripts of a script task (staff only). */
+  checks?: Partial<Record<Dbms, string>>
+  /** Submissions the user has made. */
+  attempts: number
   my?: { score: number; pending: boolean; comment?: string }
 }
 
@@ -126,12 +143,38 @@ export interface RunOutcome {
   durationMs: number
 }
 
+/** Outcome of one statement of a script. */
+export interface ScriptOutput {
+  sql: string
+  tag?: string
+  result?: QueryResult
+  messages?: string[]
+  durationMs: number
+}
+
+/** What a script did on a clean copy of the schema. */
+export interface ScriptOutcome {
+  outputs: ScriptOutput[]
+  /** Results of the check script (staff only). */
+  check?: QueryResult[]
+  dbError?: string
+  errorCode?: string
+  /** Number of the failed statement, from 1. */
+  errorAt?: number
+  /** The failed statement belongs to the check script. */
+  errorInCheck?: boolean
+  durationMs: number
+}
+
 export type SubmissionStatus = 'accepted' | 'wrong' | 'error' | 'pending'
 
 export interface SubmitOutcome extends RunOutcome {
   id: number
   status: SubmissionStatus
   score: number
+  /** Submissions made for the task, when they are limited. */
+  attempts?: number
+  script?: ScriptOutcome
 }
 
 export interface MySubmission {
@@ -196,11 +239,13 @@ export interface SubmissionDetail {
   submission: SubmissionRow
   answer: string
   error: string
-  result: QueryResult | null
+  /** The query result of an sql task, what the script did for a script task. */
+  result: QueryResult | ScriptOutcome | null
   telemetry?: TelemetryInfo | null
-  task: { statement: string; kind: 'sql' | 'text'; points: number; orderMatters: boolean }
+  task: { statement: string; kind: TaskKind; points: number; orderMatters: boolean; manual: boolean }
   grade: { autoScore: number; manualScore: number | null; comment: string }
-  reference?: { dbms: Dbms; sql: string; result: QueryResult | null }
+  /** sql: the reference query and its result; script: the reference script, the check and its results after the reference. */
+  reference?: { dbms: Dbms; sql: string; result?: QueryResult | null; check?: string; results?: QueryResult[] }
 }
 
 export interface PlagSide {
@@ -285,6 +330,9 @@ export interface DbmsStatus {
   failed: number
   timeouts: number
   avgMs: number
+  /** Copies of the schemas for scripts: slots and how many are busy. */
+  copies: number
+  copiesBusy: number
 }
 
 export interface SystemStatus {

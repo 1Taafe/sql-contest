@@ -4,9 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -25,18 +28,22 @@ func itoa(v int64) string { return strconv.FormatInt(v, 10) }
 // taskInfo is everything needed to check a submission, cached in memory so
 // that a submission costs no reads from the application database.
 type taskInfo struct {
-	ID, ContestID int64
-	SchemaID      *int64
-	Kind          string
-	Points        int
-	OrderMatters  bool
-	Solutions     map[string]string
-	Expected      map[string]*sandbox.Result
-	StartsAt      time.Time
-	EndsAt        time.Time
-	Published     bool
-	DBMS          []string
-	until         time.Time
+	ID, ContestID  int64
+	SchemaID       *int64
+	Kind           string
+	Points         int
+	OrderMatters   bool
+	Solutions      map[string]string
+	Checks         map[string]string            // script tasks: check scripts by DBMS
+	Expected       map[string]*sandbox.Result   // sql tasks
+	ScriptExpected map[string][]*sandbox.Result // script tasks: results of the check after the reference
+	StartsAt       time.Time
+	EndsAt         time.Time
+	Published      bool
+	MaxAttempts    *int
+	DBMS           []string          // where the schema is deployed
+	Hashes         map[string]string // MD5 of the deployed schema script by DBMS
+	until          time.Time
 }
 
 func (s *Server) loadTask(r *http.Request, id int64) (*taskInfo, error) {
@@ -44,27 +51,85 @@ func (s *Server) loadTask(r *http.Request, id int64) (*taskInfo, error) {
 		return v.(*taskInfo), nil
 	}
 	t := &taskInfo{ID: id, until: time.Now().Add(taskCacheTTL)}
-	var solutions, expected []byte
+	var solutions, checks, expected []byte
 	err := s.db.QueryRow(r.Context(),
-		`SELECT t.contest_id, c.schema_id, t.kind, t.points, t.order_matters, t.solutions, t.expected, c.starts_at, c.ends_at, c.is_published
+		`SELECT t.contest_id, c.schema_id, t.kind, t.points, t.order_matters, t.solutions, t.checks, t.expected, c.starts_at, c.ends_at,
+		        c.is_published, c.max_attempts
 		 FROM tasks t JOIN contests c ON c.id = t.contest_id WHERE t.id = $1`, id).
-		Scan(&t.ContestID, &t.SchemaID, &t.Kind, &t.Points, &t.OrderMatters, &solutions, &expected, &t.StartsAt, &t.EndsAt, &t.Published)
+		Scan(&t.ContestID, &t.SchemaID, &t.Kind, &t.Points, &t.OrderMatters, &solutions, &checks, &expected, &t.StartsAt, &t.EndsAt,
+			&t.Published, &t.MaxAttempts)
 	if err != nil {
 		return nil, err
 	}
 	if err := json.Unmarshal(solutions, &t.Solutions); err != nil {
 		return nil, err
 	}
-	if err := json.Unmarshal(expected, &t.Expected); err != nil {
+	if err := json.Unmarshal(checks, &t.Checks); err != nil {
+		return nil, err
+	}
+	if t.Kind == "script" {
+		err = json.Unmarshal(expected, &t.ScriptExpected)
+	} else {
+		err = json.Unmarshal(expected, &t.Expected)
+	}
+	if err != nil {
 		return nil, err
 	}
 	if t.SchemaID != nil {
-		if t.DBMS, err = s.deployedDBMS(r, *t.SchemaID); err != nil {
+		if t.Hashes, err = s.schemaHashes(r.Context(), *t.SchemaID); err != nil {
 			return nil, err
 		}
+		t.DBMS = hashDBMS(t.Hashes)
 	}
 	s.taskCache.Store(id, t)
 	return t, nil
+}
+
+// manual reports whether the jury grades the task by hand.
+func (t *taskInfo) manual() bool {
+	return t.Kind == "text" || (t.Kind == "script" && len(t.Checks) == 0)
+}
+
+// taskDBMS lists the DBMS a participant may use for a task. An automatically
+// checked script task offers the DBMS it has a reference script for: the
+// expected results come from it.
+func taskDBMS(kind string, deployed []string, solutions, checks map[string]string) []string {
+	if kind != "script" || len(checks) == 0 {
+		return deployed
+	}
+	out := []string{}
+	for _, d := range deployed {
+		if solutions[d] != "" {
+			out = append(out, d)
+		}
+	}
+	return out
+}
+
+func (t *taskInfo) usableDBMS() []string { return taskDBMS(t.Kind, t.DBMS, t.Solutions, t.Checks) }
+
+// checkFor returns the check script for the DBMS, or the one written for
+// another DBMS when there is none: simple checks work in both.
+func checkFor(checks map[string]string, dbms string) string {
+	if c := checks[dbms]; c != "" {
+		return c
+	}
+	for _, d := range []string{sandbox.Postgres, sandbox.Oracle} {
+		if c := checks[d]; c != "" {
+			return c
+		}
+	}
+	return ""
+}
+
+// template is the deployed script of the schema the copies for scripts are built from.
+func (s *Server) template(schemaID int64, dbms, hash string) sandbox.Template {
+	return sandbox.Template{SchemaID: schemaID, Hash: hash, Load: func(ctx context.Context) (string, error) {
+		var script string
+		err := s.db.QueryRow(ctx, "SELECT script FROM db_schema_deployments WHERE schema_id = $1 AND dbms = $2 AND status = 'ok'",
+			schemaID, dbms).Scan(&script)
+		return script, err
+	}}
 }
 
 // expectedFor returns the reference result for the DBMS the participant chose,
@@ -79,15 +144,6 @@ func (t *taskInfo) expectedFor(dbms string) *sandbox.Result {
 		}
 	}
 	return nil
-}
-
-func (t *taskInfo) hasDBMS(dbms string) bool {
-	for _, d := range t.DBMS {
-		if d == dbms {
-			return true
-		}
-	}
-	return false
 }
 
 // taskForUser loads the task and checks that the user may work with it now.
@@ -157,9 +213,93 @@ func (s *Server) execute(w http.ResponseWriter, r *http.Request, dbms string, sc
 	return out, res, true
 }
 
+// scriptOutcome is what a script did, as sent to the browser and stored with
+// a submission.
+type scriptOutcome struct {
+	Outputs      []sandbox.Output  `json:"outputs"`
+	Check        []*sandbox.Result `json:"check,omitempty"` // results of the check script: staff only
+	DBError      string            `json:"dbError,omitempty"`
+	ErrorCode    string            `json:"errorCode,omitempty"`
+	ErrorAt      int               `json:"errorAt,omitempty"`      // number of the failed statement, from 1
+	ErrorInCheck bool              `json:"errorInCheck,omitempty"` // the failed statement belongs to the check script
+	DurationMs   int64             `json:"durationMs"`
+}
+
+func newScriptOutcome(run *sandbox.ScriptRun) *scriptOutcome {
+	out := &scriptOutcome{Outputs: run.Outputs, DurationMs: run.DurationMs}
+	for _, res := range run.Check {
+		out.Check = append(out.Check, res.Head(storedRows))
+	}
+	if run.Err == nil {
+		return out
+	}
+	out.ErrorAt, out.ErrorInCheck = run.FailedAt+1, run.InCheck
+	var qe *sandbox.QueryError
+	var ve *sandbox.ValidationError
+	switch {
+	case errors.As(run.Err, &qe):
+		out.DBError = qe.Msg
+	case errors.As(run.Err, &ve):
+		out.ErrorCode = ve.Code
+	case errors.Is(run.Err, sandbox.ErrTimeout):
+		out.ErrorCode = "query_timeout"
+	case errors.Is(run.Err, sandbox.ErrTooLarge):
+		out.ErrorCode = "result_too_large"
+	default:
+		out.ErrorCode = "internal"
+	}
+	return out
+}
+
+// runScript runs a script on a clean copy of the schema; ok is false when the
+// request has already been answered.
+func (s *Server) runScript(w http.ResponseWriter, r *http.Request, dbms string, schemaID int64, hash, script, check string) (*sandbox.ScriptRun, bool) {
+	run, err := s.sb.RunScript(r.Context(), dbms, s.template(schemaID, dbms, hash), script, check)
+	var ve *sandbox.ValidationError
+	var ce *sandbox.CopyError
+	switch {
+	case err == nil:
+		return run, true
+	case errors.As(err, &ve):
+		fail(w, http.StatusBadRequest, ve.Code)
+	case errors.As(err, &ce):
+		fail(w, http.StatusConflict, "copy_failed", ce.Msg)
+	case errors.Is(err, sandbox.ErrBusy):
+		fail(w, http.StatusServiceUnavailable, "dbms_busy")
+	case errors.Is(err, sandbox.ErrUnavailable):
+		fail(w, http.StatusServiceUnavailable, "dbms_unavailable")
+	default:
+		internal(w, r, err)
+	}
+	return nil, false
+}
+
+// busySet holds the users whose submission is being checked. One submission
+// at a time per user keeps the limit of attempts exact.
+type busySet struct {
+	mu sync.Mutex
+	m  map[int64]bool
+}
+
+func (b *busySet) begin(id int64) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.m[id] {
+		return false
+	}
+	b.m[id] = true
+	return true
+}
+
+func (b *busySet) end(id int64) {
+	b.mu.Lock()
+	delete(b.m, id)
+	b.mu.Unlock()
+}
+
 type answerReq struct {
-	DBMS      string            `json:"dbms"`
-	Answer    string            `json:"answer"`
+	DBMS      string           `json:"dbms"`
+	Answer    string           `json:"answer"`
 	Telemetry *editorTelemetry `json:"telemetry,omitempty"` // how the query got into the editor
 }
 
@@ -172,17 +312,37 @@ func (s *Server) handleRun(w http.ResponseWriter, r *http.Request, u *User) {
 	if t == nil {
 		return
 	}
-	if t.Kind != "sql" || t.SchemaID == nil || !t.hasDBMS(q.DBMS) {
+	if t.Kind == "text" || t.SchemaID == nil || !slices.Contains(t.usableDBMS(), q.DBMS) {
 		fail(w, http.StatusBadRequest, "dbms_unavailable")
+		return
+	}
+	if len(q.Answer) > maxAnswerLen {
+		fail(w, http.StatusBadRequest, "query_too_long")
 		return
 	}
 	if !s.limiter.allow("run:"+itoa(u.ID), s.cfg.RunInterval) {
 		fail(w, http.StatusTooManyRequests, "rate_limited")
 		return
 	}
+	if t.Kind == "script" {
+		// A trial run executes the script alone: the check is not disclosed.
+		if run, ok := s.runScript(w, r, q.DBMS, *t.SchemaID, t.Hashes[q.DBMS], q.Answer, ""); ok {
+			writeJSON(w, http.StatusOK, newScriptOutcome(run))
+		}
+		return
+	}
 	if out, _, ok := s.execute(w, r, q.DBMS, *t.SchemaID, q.Answer); ok {
 		writeJSON(w, http.StatusOK, out)
 	}
+}
+
+// countAttempts returns how many submissions the participant has made for the task.
+func countAttempts(ctx context.Context, q interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}, taskID, userID int64) (int, error) {
+	var n int
+	err := q.QueryRow(ctx, "SELECT count(*) FROM submissions WHERE task_id = $1 AND user_id = $2", taskID, userID).Scan(&n)
+	return n, err
 }
 
 func (s *Server) handleSubmit(w http.ResponseWriter, r *http.Request, u *User) {
@@ -202,7 +362,7 @@ func (s *Server) handleSubmit(w http.ResponseWriter, r *http.Request, u *User) {
 		fail(w, http.StatusBadRequest, "query_too_long")
 		return
 	}
-	if t.Kind == "sql" && (t.SchemaID == nil || !t.hasDBMS(q.DBMS)) {
+	if t.Kind != "text" && (t.SchemaID == nil || !slices.Contains(t.usableDBMS(), q.DBMS)) {
 		fail(w, http.StatusBadRequest, "dbms_unavailable")
 		return
 	}
@@ -210,11 +370,63 @@ func (s *Server) handleSubmit(w http.ResponseWriter, r *http.Request, u *User) {
 		fail(w, http.StatusTooManyRequests, "rate_limited")
 		return
 	}
+	if !s.submitting.begin(u.ID) {
+		fail(w, http.StatusTooManyRequests, "submission_in_progress")
+		return
+	}
+	defer s.submitting.end(u.ID)
+	attempts := 0
+	if t.MaxAttempts != nil {
+		var err error
+		if attempts, err = countAttempts(r.Context(), s.db, t.ID, u.ID); err != nil {
+			internal(w, r, err)
+			return
+		}
+		if attempts >= *t.MaxAttempts {
+			fail(w, http.StatusForbidden, "attempts_exhausted")
+			return
+		}
+	}
 
 	status, score, errText := "pending", 0, ""
 	var out runOutcome
+	var script *scriptOutcome
 	var stored []byte
-	if t.Kind == "sql" {
+	switch t.Kind {
+	case "script":
+		check := ""
+		if !t.manual() {
+			check = checkFor(t.Checks, q.DBMS)
+		}
+		run, ok := s.runScript(w, r, q.DBMS, *t.SchemaID, t.Hashes[q.DBMS], q.Answer, check)
+		if !ok {
+			return
+		}
+		script = newScriptOutcome(run)
+		out.DurationMs = run.DurationMs
+		switch {
+		case t.manual():
+			errText = script.DBError + script.ErrorCode
+		case run.Err != nil && !run.InCheck:
+			status, errText = "error", script.DBError+script.ErrorCode
+		case run.Err != nil:
+			// The answer ran, but the check could not: e.g. the function it
+			// calls has another name or signature.
+			status, errText = "wrong", "check_failed"
+		default:
+			expected := t.ScriptExpected[q.DBMS]
+			if expected == nil {
+				fail(w, http.StatusConflict, "task_not_ready")
+				return
+			}
+			if same, reason := sandbox.CompareAll(expected, run.Check, t.OrderMatters); same {
+				status, score = "accepted", t.Points
+			} else {
+				status, errText = "wrong", reason
+			}
+		}
+		stored, _ = json.Marshal(script)
+	case "sql":
 		var full *sandbox.Result
 		var ok bool
 		if out, full, ok = s.execute(w, r, q.DBMS, *t.SchemaID, q.Answer); !ok {
@@ -236,14 +448,14 @@ func (s *Server) handleSubmit(w http.ResponseWriter, r *http.Request, u *User) {
 			}
 			stored, _ = json.Marshal(out.Result)
 		}
-	} else {
+	default:
 		q.DBMS = ""
 	}
 
 	// Editing telemetry of the SQL editor: stored with the submission and
 	// turned into suspicion flags for the jury. Never shown to participants.
 	var telemetry, suspicion []byte
-	if q.Telemetry != nil && t.Kind == "sql" {
+	if q.Telemetry != nil && t.Kind != "text" {
 		q.Telemetry.sane()
 		telemetry = marshalJSON(q.Telemetry)
 		if sus := computeSuspicion(q.Telemetry, len([]rune(q.Answer))); sus != nil {
@@ -260,6 +472,21 @@ func (s *Server) handleSubmit(w http.ResponseWriter, r *http.Request, u *User) {
 		return
 	}
 	defer tx.Rollback(ctx)
+	if t.MaxAttempts != nil {
+		// Recount under a lock: the attempts must not be exceeded whatever happens.
+		if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", fmt.Sprintf("attempts:%d:%d", t.ID, u.ID)); err != nil {
+			internal(w, r, err)
+			return
+		}
+		if attempts, err = countAttempts(ctx, tx, t.ID, u.ID); err != nil {
+			internal(w, r, err)
+			return
+		}
+		if attempts >= *t.MaxAttempts {
+			fail(w, http.StatusForbidden, "attempts_exhausted")
+			return
+		}
+	}
 	var id int64
 	var created time.Time
 	err = tx.QueryRow(ctx,
@@ -287,6 +514,14 @@ func (s *Server) handleSubmit(w http.ResponseWriter, r *http.Request, u *User) {
 	s.lbCache.Delete(t.ContestID)
 
 	resp := map[string]any{"id": id, "status": status, "score": score, "createdAt": created, "durationMs": out.DurationMs}
+	if t.MaxAttempts != nil {
+		resp["attempts"] = attempts + 1
+	}
+	if script != nil {
+		// What the participant's own statements did; the results of the check stay hidden.
+		script.Check = nil
+		resp["script"] = script
+	}
 	// Participants see their own result and DBMS errors, but not why an answer is wrong.
 	if out.Result != nil {
 		resp["result"] = out.Result

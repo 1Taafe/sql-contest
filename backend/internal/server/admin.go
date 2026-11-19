@@ -308,6 +308,33 @@ func (s *Server) handleSchemaQuery(w http.ResponseWriter, r *http.Request, _ *Us
 	}
 }
 
+// handleSchemaScript lets the administrator try the reference script of a
+// script task together with its check, as a submission would be checked.
+func (s *Server) handleSchemaScript(w http.ResponseWriter, r *http.Request, _ *User) {
+	var q struct {
+		DBMS   string `json:"dbms"`
+		Script string `json:"script"`
+		Check  string `json:"check"`
+	}
+	if !decode(w, r, &q) {
+		return
+	}
+	id := pathID(r, "id")
+	hashes, err := s.schemaHashes(r.Context(), id)
+	if err != nil {
+		internal(w, r, err)
+		return
+	}
+	hash, ok := hashes[q.DBMS]
+	if !ok {
+		fail(w, http.StatusBadRequest, "dbms_unavailable")
+		return
+	}
+	if run, ok := s.runScript(w, r, q.DBMS, id, hash, q.Script, q.Check); ok {
+		writeJSON(w, http.StatusOK, newScriptOutcome(run))
+	}
+}
+
 // --- tasks ---
 
 // solutionError describes why a reference solution cannot be used.
@@ -335,35 +362,105 @@ func (s *Server) computeExpected(ctx context.Context, schemaID int64, solutions 
 	return expected, nil
 }
 
+// scriptErrorText describes the failure of a statement of a script for the administrator.
+func scriptErrorText(run *sandbox.ScriptRun) string {
+	part := "решение"
+	if run.InCheck {
+		part = "проверочный скрипт"
+	}
+	out := newScriptOutcome(run)
+	return fmt.Sprintf("%s, команда №%d: %s", part, run.FailedAt+1, out.DBError+out.ErrorCode)
+}
+
+// computeScriptExpected runs the reference script of a script task for each
+// DBMS followed by the check script and returns the results of the check:
+// a submission passes when the check gives the same after the participant's
+// script. A task without check scripts is graded by hand; its reference
+// scripts are only verified to run.
+func (s *Server) computeScriptExpected(ctx context.Context, schemaID int64, solutions, checks map[string]string) (map[string][]*sandbox.Result, *solutionError) {
+	hashes, err := s.schemaHashes(ctx, schemaID)
+	if err != nil {
+		return nil, &solutionError{"internal", err.Error()}
+	}
+	expected := map[string][]*sandbox.Result{}
+	for _, dbms := range []string{sandbox.Postgres, sandbox.Oracle} {
+		script := solutions[dbms]
+		if script == "" {
+			continue
+		}
+		hash, ok := hashes[dbms]
+		if !ok {
+			return nil, &solutionError{"dbms_unavailable", dbms}
+		}
+		check := checkFor(checks, dbms)
+		tpl := s.template(schemaID, dbms, hash)
+		run, err := s.sb.RunScript(ctx, dbms, tpl, script, check)
+		var ve *sandbox.ValidationError
+		var ce *sandbox.CopyError
+		switch {
+		case errors.As(err, &ve):
+			return nil, &solutionError{ve.Code, dbms}
+		case errors.As(err, &ce):
+			return nil, &solutionError{"copy_failed", dbms + ": " + ce.Msg}
+		case errors.Is(err, sandbox.ErrUnavailable), errors.Is(err, sandbox.ErrBusy):
+			return nil, &solutionError{"dbms_unavailable", dbms}
+		case err != nil:
+			return nil, &solutionError{"solution_failed", dbms + ": " + err.Error()}
+		case run.Err != nil:
+			return nil, &solutionError{"solution_failed", dbms + ", " + scriptErrorText(run)}
+		case check != "" && len(run.Check) == 0:
+			return nil, &solutionError{"check_no_results", dbms}
+		}
+		for _, res := range run.Check {
+			if res.Truncated {
+				return nil, &solutionError{"solution_too_many_rows", dbms}
+			}
+		}
+		if check != "" {
+			expected[dbms] = run.Check
+		}
+		// The task is ready: let the first participants find the copies built.
+		s.sb.WarmCopies(dbms, tpl)
+	}
+	return expected, nil
+}
+
 // recomputeExpected rebuilds the reference results of all tasks that use the
 // schema after its data may have changed. Returns human-readable warnings.
 func (s *Server) recomputeExpected(ctx context.Context, schemaID int64) []string {
 	rows, err := s.db.Query(ctx,
-		`SELECT t.id, t.title, c.title, t.solutions FROM tasks t JOIN contests c ON c.id = t.contest_id
-		 WHERE c.schema_id = $1 AND t.kind = 'sql' ORDER BY c.id, t.position`, schemaID)
+		`SELECT t.id, t.title, c.title, t.kind, t.solutions, t.checks FROM tasks t JOIN contests c ON c.id = t.contest_id
+		 WHERE c.schema_id = $1 AND t.kind IN ('sql', 'script') ORDER BY c.id, t.position`, schemaID)
 	if err != nil {
 		return []string{err.Error()}
 	}
 	type item struct {
-		id             int64
-		title, contest string
-		solutions      map[string]string
+		id                   int64
+		title, contest, kind string
+		solutions, checks    map[string]string
 	}
 	var items []item
 	for rows.Next() {
 		var it item
-		var raw []byte
-		if err := rows.Scan(&it.id, &it.title, &it.contest, &raw); err == nil && json.Unmarshal(raw, &it.solutions) == nil {
+		var sols, checks []byte
+		if err := rows.Scan(&it.id, &it.title, &it.contest, &it.kind, &sols, &checks); err == nil &&
+			json.Unmarshal(sols, &it.solutions) == nil && json.Unmarshal(checks, &it.checks) == nil {
 			items = append(items, it)
 		}
 	}
 	rows.Close()
 	var warnings []string
 	for _, it := range items {
-		expected, serr := s.computeExpected(ctx, schemaID, it.solutions)
+		var expected any
+		var serr *solutionError
+		if it.kind == "script" {
+			expected, serr = s.computeScriptExpected(ctx, schemaID, it.solutions, it.checks)
+		} else {
+			expected, serr = s.computeExpected(ctx, schemaID, it.solutions)
+		}
 		if serr != nil {
 			// Keep nothing stale: the task rejects submissions until it is fixed.
-			expected = map[string]*sandbox.Result{}
+			expected = map[string]any{}
 			warnings = append(warnings, fmt.Sprintf("«%s» / «%s»: %s %s", it.contest, it.title, serr.code, serr.detail))
 		}
 		body, _ := json.Marshal(expected)
@@ -383,6 +480,7 @@ func (s *Server) handleTaskSave(w http.ResponseWriter, r *http.Request, _ *User)
 		OrderMatters bool              `json:"orderMatters"`
 		Position     *int              `json:"position"`
 		Solutions    map[string]string `json:"solutions"`
+		Checks       map[string]string `json:"checks"` // script tasks
 	}
 	if !decode(w, r, &q) {
 		return
@@ -392,7 +490,7 @@ func (s *Server) handleTaskSave(w http.ResponseWriter, r *http.Request, _ *User)
 	case q.Title == "":
 		fail(w, http.StatusBadRequest, "title_required")
 		return
-	case q.Kind != "sql" && q.Kind != "text":
+	case q.Kind != "sql" && q.Kind != "script" && q.Kind != "text":
 		fail(w, http.StatusBadRequest, "bad_request")
 		return
 	case q.Points < 0 || q.Points > 100000:
@@ -410,14 +508,43 @@ func (s *Server) handleTaskSave(w http.ResponseWriter, r *http.Request, _ *User)
 		}
 	}
 	var schemaID *int64
-	if err := s.db.QueryRow(ctx, "SELECT schema_id FROM contests WHERE id = $1", contestID).Scan(&schemaID); err != nil {
+	var contestKind string
+	if err := s.db.QueryRow(ctx, "SELECT schema_id, kind FROM contests WHERE id = $1", contestID).Scan(&schemaID, &contestKind); err != nil {
 		fail(w, http.StatusNotFound, "not_found")
 		return
 	}
 
 	solutions := map[string]string{}
-	expected := map[string]*sandbox.Result{}
-	if q.Kind == "sql" {
+	checks := map[string]string{}
+	var expected any = map[string]*sandbox.Result{}
+	switch q.Kind {
+	case "script":
+		if contestKind != KindExam {
+			fail(w, http.StatusBadRequest, "script_exam_only")
+			return
+		}
+		if schemaID == nil {
+			fail(w, http.StatusBadRequest, "no_schema")
+			return
+		}
+		for _, dbms := range []string{sandbox.Postgres, sandbox.Oracle} {
+			if v := q.Solutions[dbms]; strings.TrimSpace(v) != "" {
+				solutions[dbms] = v
+			}
+			if v := q.Checks[dbms]; strings.TrimSpace(v) != "" {
+				checks[dbms] = v
+			}
+		}
+		if len(checks) > 0 && len(solutions) == 0 {
+			fail(w, http.StatusBadRequest, "solution_required")
+			return
+		}
+		var serr *solutionError
+		if expected, serr = s.computeScriptExpected(ctx, *schemaID, solutions, checks); serr != nil {
+			fail(w, http.StatusBadRequest, serr.code, serr.detail)
+			return
+		}
+	case "sql":
 		for dbms, query := range q.Solutions {
 			if strings.TrimSpace(query) != "" {
 				solutions[dbms] = query
@@ -438,18 +565,20 @@ func (s *Server) handleTaskSave(w http.ResponseWriter, r *http.Request, _ *User)
 		}
 	}
 	sol, _ := json.Marshal(solutions)
+	chk, _ := json.Marshal(checks)
 	exp, _ := json.Marshal(expected)
 	var err error
 	if creating {
 		err = s.db.QueryRow(ctx,
-			`INSERT INTO tasks (contest_id, position, title, statement, points, kind, order_matters, solutions, expected)
-			 VALUES ($1, COALESCE($2, (SELECT COALESCE(max(position), 0) + 1 FROM tasks WHERE contest_id = $1)), $3, $4, $5, $6, $7, $8::jsonb, $9::jsonb)
-			 RETURNING id`, contestID, q.Position, q.Title, q.Statement, q.Points, q.Kind, q.OrderMatters, string(sol), string(exp)).Scan(&id)
+			`INSERT INTO tasks (contest_id, position, title, statement, points, kind, order_matters, solutions, checks, expected)
+			 VALUES ($1, COALESCE($2, (SELECT COALESCE(max(position), 0) + 1 FROM tasks WHERE contest_id = $1)), $3, $4, $5, $6, $7,
+			         $8::jsonb, $9::jsonb, $10::jsonb)
+			 RETURNING id`, contestID, q.Position, q.Title, q.Statement, q.Points, q.Kind, q.OrderMatters, string(sol), string(chk), string(exp)).Scan(&id)
 	} else {
 		_, err = s.db.Exec(ctx,
 			`UPDATE tasks SET position = COALESCE($2, position), title = $3, statement = $4, points = $5, kind = $6, order_matters = $7,
-			        solutions = $8::jsonb, expected = $9::jsonb WHERE id = $1`,
-			id, q.Position, q.Title, q.Statement, q.Points, q.Kind, q.OrderMatters, string(sol), string(exp))
+			        solutions = $8::jsonb, checks = $9::jsonb, expected = $10::jsonb WHERE id = $1`,
+			id, q.Position, q.Title, q.Statement, q.Points, q.Kind, q.OrderMatters, string(sol), string(chk), string(exp))
 	}
 	if err != nil {
 		internal(w, r, err)
