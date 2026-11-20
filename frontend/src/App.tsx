@@ -78,69 +78,73 @@ function Header() {
 
   return (
     <AppBar position="sticky" elevation={0} sx={{ borderBottom: 1, borderColor: 'divider' }}>
-      <Toolbar sx={{ gap: 1 }}>
-        <StorageIcon />
-        <Typography
-          variant="h6"
-          component={RouterLink}
-          to="/"
-          sx={{ color: 'inherit', textDecoration: 'none', flexGrow: 1, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}
-        >
-          {t('app.title')}
-        </Typography>
-        {isAdmin && (
-          <>
-            <Button color="inherit" startIcon={<SettingsIcon />} onClick={(e) => setAdminMenu(e.currentTarget)}>
-              {t('nav.admin')}
-            </Button>
-            <Menu anchorEl={adminMenu} open={!!adminMenu} onClose={() => setAdminMenu(null)}>
-              {adminLinks.map(([to, key]) => (
-                <MenuItem key={to} component={RouterLink} to={to} onClick={() => setAdminMenu(null)}>
-                  {t(key)}
+      {/* The bar spans the window; its content lines up with the page content
+          (the same container as in AppLayout: width and side gutters). */}
+      <Container maxWidth="xl">
+        <Toolbar disableGutters sx={{ gap: 1 }}>
+          <StorageIcon />
+          <Typography
+            variant="h6"
+            component={RouterLink}
+            to="/"
+            sx={{ color: 'inherit', textDecoration: 'none', flexGrow: 1, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}
+          >
+            {t('app.title')}
+          </Typography>
+          {isAdmin && (
+            <>
+              <Button color="inherit" startIcon={<SettingsIcon />} onClick={(e) => setAdminMenu(e.currentTarget)}>
+                {t('nav.admin')}
+              </Button>
+              <Menu anchorEl={adminMenu} open={!!adminMenu} onClose={() => setAdminMenu(null)}>
+                {adminLinks.map(([to, key]) => (
+                  <MenuItem key={to} component={RouterLink} to={to} onClick={() => setAdminMenu(null)}>
+                    {t(key)}
+                  </MenuItem>
+                ))}
+              </Menu>
+            </>
+          )}
+          <ThemeToggle />
+          {user ? (
+            <>
+              <Button color="inherit" startIcon={<AccountCircleIcon />} onClick={(e) => setUserMenu(e.currentTarget)}>
+                <Box component="span" sx={{ display: { xs: 'none', sm: 'inline' } }}>
+                  {user.lastName} {user.firstName}
+                </Box>
+              </Button>
+              <Menu anchorEl={userMenu} open={!!userMenu} onClose={() => setUserMenu(null)}>
+                <Box sx={{ px: 2, py: 1 }}>
+                  <Typography variant="subtitle2">{userName(user)}</Typography>
+                  <Typography variant="body2" color="text.secondary">
+                    {user.email}
+                  </Typography>
+                  <Typography variant="body2" color="text.secondary">
+                    {t(`roles.${user.role}`)}
+                    {user.role === 'participant' && ` · ${t('auth.courseGroup', { course: user.course, group: user.group })}`}
+                  </Typography>
+                </Box>
+                <Divider />
+                <MenuItem onClick={logout}>
+                  <ListItemIcon>
+                    <LogoutIcon fontSize="small" />
+                  </ListItemIcon>
+                  <ListItemText>{t('auth.logout')}</ListItemText>
                 </MenuItem>
-              ))}
-            </Menu>
-          </>
-        )}
-        <ThemeToggle />
-        {user ? (
-          <>
-            <Button color="inherit" startIcon={<AccountCircleIcon />} onClick={(e) => setUserMenu(e.currentTarget)}>
-              <Box component="span" sx={{ display: { xs: 'none', sm: 'inline' } }}>
-                {user.lastName} {user.firstName}
-              </Box>
-            </Button>
-            <Menu anchorEl={userMenu} open={!!userMenu} onClose={() => setUserMenu(null)}>
-              <Box sx={{ px: 2, py: 1 }}>
-                <Typography variant="subtitle2">{userName(user)}</Typography>
-                <Typography variant="body2" color="text.secondary">
-                  {user.email}
-                </Typography>
-                <Typography variant="body2" color="text.secondary">
-                  {t(`roles.${user.role}`)}
-                  {user.role === 'participant' && ` · ${t('auth.courseGroup', { course: user.course, group: user.group })}`}
-                </Typography>
-              </Box>
-              <Divider />
-              <MenuItem onClick={logout}>
-                <ListItemIcon>
-                  <LogoutIcon fontSize="small" />
-                </ListItemIcon>
-                <ListItemText>{t('auth.logout')}</ListItemText>
-              </MenuItem>
-            </Menu>
-          </>
-        ) : (
-          <>
-            <Button color="inherit" component={RouterLink} to="/login">
-              {t('auth.login')}
-            </Button>
-            <Button color="inherit" variant="outlined" component={RouterLink} to="/register" sx={{ display: { xs: 'none', sm: 'inline-flex' } }}>
-              {t('auth.register')}
-            </Button>
-          </>
-        )}
-      </Toolbar>
+              </Menu>
+            </>
+          ) : (
+            <>
+              <Button color="inherit" component={RouterLink} to="/login">
+                {t('auth.login')}
+              </Button>
+              <Button color="inherit" variant="outlined" component={RouterLink} to="/register" sx={{ display: { xs: 'none', sm: 'inline-flex' } }}>
+                {t('auth.register')}
+              </Button>
+            </>
+          )}
+        </Toolbar>
+      </Container>
     </AppBar>
   )
 }
