@@ -16,6 +16,8 @@ export function useMe() {
     user,
     dbms: q.data?.dbms ?? [],
     googleEnabled: q.data?.googleEnabled ?? false,
+    runIntervalMs: q.data?.runIntervalMs ?? 0,
+    submitIntervalMs: q.data?.submitIntervalMs ?? 0,
     isStaff: user?.role === 'admin' || user?.role === 'observer',
     isAdmin: user?.role === 'admin',
   }
@@ -92,6 +94,46 @@ export function useNow(): number {
     return () => clearInterval(id)
   }, [])
   return now
+}
+
+// --- pauses between runs and between submissions ---
+
+// The server lets a user run a query once per RUN_INTERVAL and submit once per
+// SUBMIT_INTERVAL, whatever the task, so all the tasks on the page wait out the
+// same pause. It is kept by the local clock: a duration, not a moment of server time.
+export type PausedAction = 'run' | 'submit'
+const pausedUntil: Record<PausedAction, number> = { run: 0, submit: 0 }
+const pauseListeners = new Set<() => void>()
+const pauseLeft = (action: PausedAction) => Math.max(0, Math.ceil((pausedUntil[action] - Date.now()) / 1000))
+
+/** Starts the pause when a request is sent: the server books the next slot when it receives one. */
+export function startPause(action: PausedAction, ms: number) {
+  pausedUntil[action] = Date.now() + ms
+  pauseListeners.forEach((l) => l())
+}
+
+/** Whole seconds until the action is allowed again; 0 when it is allowed now. */
+export function usePause(action: PausedAction): number {
+  const [left, setLeft] = useState(() => pauseLeft(action))
+  useEffect(() => {
+    let timer: ReturnType<typeof setInterval> | undefined
+    const update = () => {
+      const s = pauseLeft(action)
+      setLeft(s)
+      if (s > 0 && timer === undefined) timer = setInterval(update, 250)
+      else if (s === 0 && timer !== undefined) {
+        clearInterval(timer)
+        timer = undefined
+      }
+    }
+    update()
+    pauseListeners.add(update)
+    return () => {
+      pauseListeners.delete(update)
+      clearInterval(timer)
+    }
+  }, [action])
+  return left
 }
 
 export function useFormat() {

@@ -32,7 +32,7 @@ const oraWriterPrivileges = "CREATE SESSION, CREATE TABLE, CREATE VIEW, CREATE S
 func (e *oraEngine) bootstrapWriters(ctx context.Context) error {
 	// CPU_PER_CALL backs up the timeout of the application; a call waiting
 	// rather than computing is stopped by killing the session (killSessions).
-	limits := fmt.Sprintf("LIMIT CPU_PER_CALL %d SESSIONS_PER_USER 4 IDLE_TIME 15 PASSWORD_LIFE_TIME UNLIMITED", int(e.timeout.Seconds()*100)+100)
+	limits := fmt.Sprintf("LIMIT CPU_PER_CALL %d SESSIONS_PER_USER 4 IDLE_TIME 15 PASSWORD_LIFE_TIME UNLIMITED", e.cpuPerCall())
 	_, err := e.admin.ExecContext(ctx, "CREATE PROFILE "+oraWriterProfile+" "+limits)
 	if oraHas(err, "ORA-02379") {
 		_, err = e.admin.ExecContext(ctx, "ALTER PROFILE "+oraWriterProfile+" "+limits)

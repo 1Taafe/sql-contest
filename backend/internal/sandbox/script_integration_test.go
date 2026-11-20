@@ -136,6 +136,113 @@ func TestPostgresRefusesTransactionControl(t *testing.T) {
 	}
 }
 
+// A new timeout reaches the backstops inside the DBMS, and queries obey it at
+// once, without reconnecting.
+func TestLimitsReachTheDBMS(t *testing.T) {
+	m, names := testManager(t)
+	ctx := context.Background()
+	old := m.Limits()
+	t.Cleanup(func() { m.SetLimits(context.Background(), old) })
+	l := old
+	l.Timeout = 3 * time.Second
+	if errs := m.SetLimits(ctx, l); len(errs) != 0 {
+		t.Fatalf("set limits: %v", errs)
+	}
+	for _, dbms := range names {
+		t.Run(dbms, func(t *testing.T) {
+			switch e := m.slot(dbms).eng.(type) {
+			case *pgEngine:
+				conn, err := e.adminConn(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer conn.Close(ctx)
+				for _, role := range []string{e.readerUser, e.writerRole(1)} {
+					var settings []string
+					if err := conn.QueryRow(ctx, "SELECT rolconfig FROM pg_roles WHERE rolname = $1", role).Scan(&settings); err != nil {
+						t.Fatal(err)
+					}
+					if !strings.Contains(strings.Join(settings, ","), "statement_timeout=3000") {
+						t.Errorf("%s: %v", role, settings)
+					}
+				}
+				start := time.Now()
+				if _, _, err := m.Run(ctx, Postgres, testSchemaID, "SELECT pg_sleep(4)"); !errors.Is(err, ErrTimeout) || time.Since(start) > 4*time.Second {
+					t.Errorf("a 4 s query with a 3 s timeout: %v after %v", err, time.Since(start))
+				}
+				l.Timeout = 5 * time.Second
+				m.SetLimits(ctx, l)
+				if _, _, err := m.Run(ctx, Postgres, testSchemaID, "SELECT pg_sleep(4)"); err != nil {
+					t.Errorf("a 4 s query with a 5 s timeout: %v", err)
+				}
+				l.Timeout = 3 * time.Second
+				m.SetLimits(ctx, l)
+			case *oraEngine:
+				for _, profile := range []string{oraProfile, oraWriterProfile} {
+					var limit string
+					if err := e.admin.QueryRowContext(ctx,
+						"SELECT limit FROM dba_profiles WHERE profile = :1 AND resource_name = 'CPU_PER_CALL'", profile).Scan(&limit); err != nil {
+						t.Fatal(err)
+					}
+					if limit != "400" {
+						t.Errorf("%s: CPU_PER_CALL %s, want 400", profile, limit)
+					}
+				}
+			}
+		})
+	}
+}
+
+// The number of queries at once changes while the server runs.
+func TestMaxConnsChange(t *testing.T) {
+	m, names := testManager(t)
+	ctx := context.Background()
+	for _, dbms := range names {
+		t.Run(dbms, func(t *testing.T) {
+			room, err := m.SetMaxConns(ctx, dbms, 2)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { m.SetMaxConns(context.Background(), dbms, 4) })
+			for _, st := range m.Status() {
+				if st.Name == dbms && st.MaxConns != 2 {
+					t.Errorf("status shows %d queries at once", st.MaxConns)
+				}
+			}
+			switch e := m.slot(dbms).eng.(type) {
+			case *pgEngine:
+				if room < 2 {
+					t.Errorf("room for the reader: %d", room)
+				}
+				// Three one-second queries with two places: the third waits for one of the first two.
+				start := time.Now()
+				errs := make(chan error, 3)
+				for i := 0; i < 3; i++ {
+					go func() {
+						_, _, err := m.Run(ctx, Postgres, testSchemaID, "SELECT pg_sleep(1)")
+						errs <- err
+					}()
+				}
+				for i := 0; i < 3; i++ {
+					if err := <-errs; err != nil {
+						t.Fatal(err)
+					}
+				}
+				if el := time.Since(start); el < 1900*time.Millisecond || el > 3*time.Second {
+					t.Errorf("three queries with two places took %v", el)
+				}
+			case *oraEngine:
+				if room != -1 {
+					t.Errorf("room %d, Oracle does not tell", room)
+				}
+				if got := e.reader.Stats().MaxOpenConnections; got != 2 {
+					t.Errorf("the reader pool keeps %d connections", got)
+				}
+			}
+		})
+	}
+}
+
 func TestRunawayScriptsAreStopped(t *testing.T) {
 	m, names := testManager(t)
 	scripts := map[string]string{

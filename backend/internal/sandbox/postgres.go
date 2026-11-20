@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -18,8 +19,8 @@ import (
 // can only read those schemas; scripts run on copies of them (pgscript.go).
 type pgEngine struct {
 	adminURL, readerUser, readerPass string
-	timeout                          time.Duration
-	maxConns                         int
+	lim                              *limitsRef
+	maxConns                         atomic.Int32 // queries at once (the gate of the manager)
 	reader                           *pgxpool.Pool
 
 	writerUser string   // prefix of the writer roles, one per copy slot
@@ -35,6 +36,54 @@ type pgEngine struct {
 const pgSeed = "0.5"
 
 func (e *pgEngine) namespace(schemaID int64) string { return fmt.Sprintf("s%d", schemaID) }
+
+func (e *pgEngine) timeout() time.Duration { return e.lim.get().Timeout }
+
+func (e *pgEngine) setMaxConns(n int) { e.maxConns.Store(int32(n)) }
+
+// applyMaxConns needs nothing from the pool (see bootstrap). It tells how many
+// more connections the reader may open: the server keeps some for superusers,
+// and the other clients (the application itself, scripts) hold their own.
+func (e *pgEngine) applyMaxConns(ctx context.Context) (int, error) {
+	conn, err := e.adminConn(ctx)
+	if err != nil {
+		return -1, err
+	}
+	defer conn.Close(context.WithoutCancel(ctx))
+	var room int
+	err = conn.QueryRow(ctx, `
+		SELECT current_setting('max_connections')::int - current_setting('superuser_reserved_connections')::int
+		     - COALESCE(current_setting('reserved_connections', true), '0')::int
+		     - (SELECT count(*) FROM pg_stat_activity WHERE backend_type = 'client backend' AND usename IS DISTINCT FROM $1)`,
+		e.readerUser).Scan(&room)
+	if err != nil {
+		return -1, err
+	}
+	return room, nil
+}
+
+// applyLimits sets the default timeouts of the sandbox roles to the current
+// limit. Queries and scripts set them for themselves (SET LOCAL); the role
+// settings are a backstop.
+func (e *pgEngine) applyLimits(ctx context.Context) error {
+	conn, err := e.adminConn(ctx)
+	if err != nil {
+		return err
+	}
+	defer conn.Close(context.WithoutCancel(ctx))
+	ms := e.timeout().Milliseconds()
+	stmts := []string{fmt.Sprintf("ALTER ROLE %s SET statement_timeout = %d", pgx.Identifier{e.readerUser}.Sanitize(), ms)}
+	for i := 1; i <= e.slots; i++ {
+		role := pgx.Identifier{e.writerRole(i)}.Sanitize()
+		stmts = append(stmts, fmt.Sprintf("ALTER ROLE %s SET statement_timeout = %d", role, ms), fmt.Sprintf("ALTER ROLE %s SET lock_timeout = %d", role, ms))
+	}
+	for _, q := range stmts {
+		if _, err := conn.Exec(ctx, q); err != nil {
+			return fmt.Errorf("%s: %w", q, err)
+		}
+	}
+	return nil
+}
 
 func quoteLiteral(s string) string { return "'" + strings.ReplaceAll(s, "'", "''") + "'" }
 
@@ -87,7 +136,7 @@ func (e *pgEngine) bootstrap(ctx context.Context) error {
 	dbIdent := pgx.Identifier{db}.Sanitize()
 	stmts := []string{
 		fmt.Sprintf("%s ROLE %s LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE PASSWORD %s", verb, role, quoteLiteral(e.readerPass)),
-		fmt.Sprintf("ALTER ROLE %s SET statement_timeout = %d", role, e.timeout.Milliseconds()),
+		fmt.Sprintf("ALTER ROLE %s SET statement_timeout = %d", role, e.timeout().Milliseconds()),
 		fmt.Sprintf("ALTER ROLE %s SET idle_in_transaction_session_timeout = 60000", role),
 		fmt.Sprintf("ALTER ROLE %s SET work_mem = '8MB'", role),
 		fmt.Sprintf("ALTER ROLE %s SET temp_file_limit = '256MB'", role),
@@ -110,7 +159,10 @@ func (e *pgEngine) bootstrap(ctx context.Context) error {
 			return err
 		}
 		cfg.ConnConfig.User, cfg.ConnConfig.Password = e.readerUser, e.readerPass
-		cfg.MaxConns = int32(e.maxConns)
+		// The pool cannot grow later: it is sized for the largest setting, the
+		// gate of the manager keeps the queries at once, and connections open
+		// only when queries need them.
+		cfg.MaxConns = max(e.maxConns.Load(), MaxConnsLimit)
 		cfg.MinConns = 0
 		cfg.MaxConnIdleTime = 5 * time.Minute
 		pool, err := pgxpool.NewWithConfig(ctx, cfg)
@@ -217,7 +269,7 @@ func (e *pgEngine) run(ctx context.Context, ns, query string, maxRows int) (*Res
 	pc := c.Conn().PgConn()
 
 	setup := fmt.Sprintf("BEGIN READ ONLY; SET LOCAL search_path = %s; SET LOCAL statement_timeout = %d; SET LOCAL cursor_tuple_fraction = 1",
-		ns, e.timeout.Milliseconds())
+		ns, e.timeout().Milliseconds())
 	if _, err := pc.Exec(ctx, setup).ReadAll(); err != nil {
 		return nil, err
 	}

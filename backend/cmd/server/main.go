@@ -73,12 +73,14 @@ func run() error {
 		MaxConns: cfg.SandboxMaxConns, Timeout: cfg.QueryTimeout, MaxRows: cfg.MaxRows,
 		ScriptSlots: cfg.ScriptSlots, ScriptTimeout: cfg.ScriptTimeout,
 	})
-	sb.Start(ctx)
 
 	srv := server.New(cfg, db, sb, mail.LogMailer{})
+	// Bootstrap applies the limits saved by administrators, so the sandbox
+	// connects to the DBMS after it, with the limits in force.
 	if err := srv.Bootstrap(ctx); err != nil {
 		return err
 	}
+	sb.Start(ctx)
 
 	httpSrv := &http.Server{
 		Addr:              cfg.ListenAddr,

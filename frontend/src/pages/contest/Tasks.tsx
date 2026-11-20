@@ -15,7 +15,7 @@ import { useTranslation } from 'react-i18next'
 import {
   api, get, type Contest, type Dbms, type MySubmission, type RunOutcome, type SchemaInfo, type ScriptOutcome, type SubmitOutcome, type Task,
 } from '../../api'
-import { readStored, useFormat, useMe, useNotify, writeStored, type ContestState } from '../../util'
+import { readStored, startPause, useFormat, useMe, useNotify, usePause, writeStored, type ContestState } from '../../util'
 import SqlEditor from '../../components/SqlEditor'
 import ResultTable from '../../components/ResultTable'
 import ScriptOutput from '../../components/ScriptOutput'
@@ -76,8 +76,10 @@ function Solve({ contest, task, canSubmit, state }: { contest: Contest; task: Ta
   const { t } = useTranslation()
   const fmt = useFormat()
   const qc = useQueryClient()
-  const { user, isStaff } = useMe()
+  const { user, isStaff, runIntervalMs, submitIntervalMs } = useMe()
   const { fail } = useNotify()
+  const runPause = usePause('run')
+  const submitPause = usePause('submit')
   const available = task.dbms
   const draftKey = `draft:${user?.id}:${task.id}`
   const [text, setText] = useState(() => readStored(draftKey))
@@ -114,12 +116,14 @@ function Solve({ contest, task, canSubmit, state }: { contest: Contest; task: Ta
 
   const run = useMutation({
     mutationFn: () => api<RunOutcome | ScriptOutcome>('POST', `/tasks/${task.id}/run`, { dbms, answer: text }),
+    onMutate: () => startPause('run', runIntervalMs),
     onSuccess: setOut,
     onError: fail,
   })
   const submit = useMutation({
     // Telemetry goes with the submission: the jury sees how the query was written.
     mutationFn: () => api<SubmitOutcome>('POST', `/tasks/${task.id}/submit`, { dbms, answer: text, ...(isSql ? { telemetry: tracker.snapshot() } : {}) }),
+    onMutate: () => startPause('submit', submitIntervalMs),
     onSuccess: (res) => {
       setOut(res)
       void qc.invalidateQueries({ queryKey: ['contest', String(contest.id)] })
@@ -130,6 +134,11 @@ function Solve({ contest, task, canSubmit, state }: { contest: Contest; task: Ta
   })
   const busy = run.isPending || submit.isPending
   const ready = text.trim() !== '' && (!isSql || dbms !== '')
+  const submitButton = (
+    <Button variant="contained" startIcon={<SendIcon />} disabled={!canSubmit || !ready || busy || exhausted || submitPause > 0} onClick={() => submit.mutate()}>
+      {submitPause > 0 ? t('task.submitIn', { seconds: submitPause }) : t('task.submit')}
+    </Button>
+  )
   const attemptsNote = limit !== null && (
     <Typography variant="body2" color={exhausted ? 'error' : 'text.secondary'}>
       {exhausted ? t('task.attemptsExhausted', { count: limit }) : t('task.attemptsLeft', { used: task.attempts, count: limit })}
@@ -168,7 +177,7 @@ function Solve({ contest, task, canSubmit, state }: { contest: Contest; task: Ta
             dialect={dbms || undefined}
             minHeight={isScript ? 240 : undefined}
             maxHeight={isScript ? 560 : undefined}
-            onRun={() => canRun && ready && !busy && run.mutate()}
+            onRun={() => canRun && ready && !busy && runPause === 0 && run.mutate()}
             onInput={(chars, pasted) => tracker.record(chars, pasted)}
             placeholder={t(isScript ? 'task.scriptPlaceholder' : 'task.sqlPlaceholder')}
           />
@@ -192,14 +201,12 @@ function Solve({ contest, task, canSubmit, state }: { contest: Contest; task: Ta
             </TextField>
             <Tooltip title={t('task.runHint')}>
               <span>
-                <Button variant="outlined" startIcon={<PlayArrowIcon />} disabled={!canRun || !ready || busy} onClick={() => run.mutate()}>
-                  {t('task.run')}
+                <Button variant="outlined" startIcon={<PlayArrowIcon />} disabled={!canRun || !ready || busy || runPause > 0} onClick={() => run.mutate()}>
+                  {runPause > 0 ? t('task.runIn', { seconds: runPause }) : t('task.run')}
                 </Button>
               </span>
             </Tooltip>
-            <Button variant="contained" startIcon={<SendIcon />} disabled={!canSubmit || !ready || busy || exhausted} onClick={() => submit.mutate()}>
-              {t('task.submit')}
-            </Button>
+            {submitButton}
             {attemptsNote}
           </Stack>
         </>
@@ -215,9 +222,7 @@ function Solve({ contest, task, canSubmit, state }: { contest: Contest; task: Ta
             helperText={t('task.textHint')}
           />
           <Stack direction="row" spacing={1} sx={{ alignItems: 'center', flexWrap: 'wrap', rowGap: 1 }}>
-            <Button variant="contained" startIcon={<SendIcon />} disabled={!canSubmit || !ready || busy || exhausted} onClick={() => submit.mutate()}>
-              {t('task.submit')}
-            </Button>
+            {submitButton}
             {attemptsNote}
           </Stack>
         </>

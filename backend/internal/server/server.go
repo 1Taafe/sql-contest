@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -40,16 +41,24 @@ type Server struct {
 	lbCache    sync.Map // contest id -> *lbEntry
 	taskCache  sync.Map // task id -> *taskInfo
 	submitting busySet
+
+	defaultLimits limits                 // from the environment
+	lim           atomic.Pointer[limits] // in force: the defaults or the ones saved by an administrator
+	limitsSaved   atomic.Bool            // an administrator saved limits (settings table)
 }
 
 func New(cfg *config.Config, db *pgxpool.Pool, sb *sandbox.Manager, mailer mail.Mailer) *Server {
-	return &Server{
+	s := &Server{
 		cfg: cfg, db: db, sb: sb, mailer: mailer,
-		sessions:   sessionCache{m: map[[32]byte]cachedSession{}},
-		limiter:    limiter{m: map[string]time.Time{}},
-		bcryptSem:  make(chan struct{}, max(2, runtime.NumCPU())),
-		submitting: busySet{m: map[int64]bool{}},
+		sessions:      sessionCache{m: map[[32]byte]cachedSession{}},
+		limiter:       limiter{m: map[string]time.Time{}},
+		bcryptSem:     make(chan struct{}, max(2, runtime.NumCPU())),
+		submitting:    busySet{m: map[int64]bool{}},
+		defaultLimits: defaultLimits(cfg, sb.Names()),
 	}
+	l := s.defaultLimits.clone()
+	s.lim.Store(&l)
+	return s
 }
 
 // Migrate applies the embedded SQL migrations that have not been applied yet.
@@ -99,8 +108,13 @@ func Migrate(ctx context.Context, db *pgxpool.Pool) error {
 	return nil
 }
 
-// Bootstrap prepares a fresh installation and starts background jobs.
+// Bootstrap prepares a fresh installation and starts background jobs. It
+// applies the limits saved by administrators, so it runs before the sandbox
+// connects to the DBMS.
 func (s *Server) Bootstrap(ctx context.Context) error {
+	if err := s.loadLimits(ctx); err != nil {
+		return err
+	}
 	// Sandbox accounts must not be able to connect to the application database.
 	var db string
 	if err := s.db.QueryRow(ctx, "SELECT current_database()").Scan(&db); err == nil {
@@ -215,6 +229,8 @@ func (s *Server) Handler() http.Handler {
 	api("POST /admin/invites", accAdmin, s.handleInviteCreate)
 	api("DELETE /admin/invites/{id}", accAdmin, s.handleInviteDelete)
 	api("GET /admin/status", accAdmin, s.handleStatus)
+	api("PUT /admin/limits", accAdmin, s.handleLimitsSave)
+	api("DELETE /admin/limits", accAdmin, s.handleLimitsReset)
 
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) { fail(w, http.StatusNotFound, "not_found") })
 	mux.Handle("/", newStaticHandler())

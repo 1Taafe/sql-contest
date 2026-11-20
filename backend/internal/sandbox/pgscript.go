@@ -54,7 +54,7 @@ func (e *pgEngine) bootstrapWriters(ctx context.Context, conn *pgx.Conn, dbIdent
 			verb = "ALTER"
 		}
 		role := pgx.Identifier{name}.Sanitize()
-		ms := e.timeout.Milliseconds()
+		ms := e.timeout().Milliseconds()
 		stmts := []string{
 			fmt.Sprintf("%s ROLE %s LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION CONNECTION LIMIT 4 PASSWORD %s",
 				verb, role, quoteLiteral(e.writerPass[i])),
@@ -359,7 +359,7 @@ func (e *pgEngine) runOnce(ctx context.Context, tpl Template, slot int, script, 
 	// The check fails with division by zero if the copy has vanished. The
 	// savepoint taken before the script survives only if nothing ended the
 	// transaction in between: that is verified at the end.
-	ms := e.timeout.Milliseconds()
+	ms := e.timeout().Milliseconds()
 	ns := pgCopyNS(tpl.SchemaID, slot)
 	setup := fmt.Sprintf("BEGIN; SET LOCAL search_path = %[1]s; SET LOCAL statement_timeout = %[2]d; SET LOCAL lock_timeout = %[2]d; "+
 		"SELECT 1 / count(*) FROM pg_namespace WHERE nspname = '%[1]s'", ns, ms)

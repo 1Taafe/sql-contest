@@ -71,6 +71,10 @@ export interface Me {
   user: User | null
   dbms: Dbms[]
   googleEnabled: boolean
+  /** RUN_INTERVAL: the minimum pause between two trial runs of a user. */
+  runIntervalMs: number
+  /** SUBMIT_INTERVAL: the minimum pause between two submissions of a participant. */
+  submitIntervalMs: number
 }
 
 /** An exam (control work) may contain script tasks and limit the attempts per task. */
@@ -335,9 +339,39 @@ export interface DbmsStatus {
   copiesBusy: number
 }
 
-export interface SystemStatus {
+/** Limits of participant requests: the environment gives the defaults, an administrator can change them. */
+export interface Limits {
+  queryTimeoutMs: number
+  scriptTimeoutMs: number
+  maxRows: number
+  runIntervalMs: number
+  submitIntervalMs: number
+  /** Queries running at once, by DBMS in use. */
+  maxConns: Partial<Record<Dbms, number>>
+}
+
+/** A DBMS that may not follow new limits. */
+export interface LimitWarning {
+  dbms: Dbms
+  /** apply_failed: the new timeout applies when the DBMS reconnects; too_many_conns: PostgreSQL gives the queries only `room` connections. */
+  code: 'apply_failed' | 'too_many_conns'
+  detail?: string
+  room?: number
+}
+
+export interface LimitsState {
+  limits: Limits
+  limitDefaults: Limits
+  /** The limits were changed on the status page and take precedence over the environment. */
+  limitsSaved: boolean
+  /** [min, max] of each limit an administrator may set; maxConns: of each DBMS. */
+  limitBounds: Record<keyof Limits, [number, number]>
+  /** After a change. */
+  warnings?: LimitWarning[] | null
+}
+
+export interface SystemStatus extends LimitsState {
   dbms: DbmsStatus[]
-  limits: { queryTimeoutMs: number; maxRows: number; runIntervalMs: number; submitIntervalMs: number }
   app: {
     goroutines: number
     memoryMb: number

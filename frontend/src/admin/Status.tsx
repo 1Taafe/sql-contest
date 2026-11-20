@@ -1,9 +1,14 @@
-import type { ReactNode } from 'react'
-import { Alert, Box, Chip, LinearProgress, Paper, Stack, Typography } from '@mui/material'
-import { useQuery } from '@tanstack/react-query'
+import { useState, type ReactNode } from 'react'
+import {
+  Alert, Box, Button, Chip, Dialog, DialogActions, DialogContent, DialogTitle, IconButton, InputAdornment, LinearProgress, Paper, Stack, TextField,
+  Tooltip, Typography,
+} from '@mui/material'
+import EditIcon from '@mui/icons-material/Edit'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
-import { get, type DbmsStatus, type SystemStatus } from '../api'
-import { errorText } from '../util'
+import type { TFunction } from 'i18next'
+import { api, ApiError, get, type Dbms, type DbmsStatus, type Limits, type LimitsState, type SystemStatus } from '../api'
+import { errorText, useNotify } from '../util'
 import { Loading } from '../App'
 
 function Metric({ label, value }: { label: string; value: ReactNode }) {
@@ -21,7 +26,7 @@ function Metric({ label, value }: { label: string; value: ReactNode }) {
 
 const metricGrid = { display: 'grid', gap: 2, gridTemplateColumns: 'repeat(auto-fill, minmax(150px, 1fr))' }
 
-function DbmsCard({ s }: { s: DbmsStatus }) {
+function DbmsCard({ s, onEditConns }: { s: DbmsStatus; onEditConns: () => void }) {
   const { t } = useTranslation()
   const load = s.maxConns > 0 ? Math.min(100, (s.active / s.maxConns) * 100) : 0
   return (
@@ -40,9 +45,16 @@ function DbmsCard({ s }: { s: DbmsStatus }) {
           {s.error}
         </Alert>
       )}
-      <Typography variant="body2" color="text.secondary">
-        {t('status.load', { active: s.active, max: s.maxConns })}
-      </Typography>
+      <Stack direction="row" sx={{ alignItems: 'center' }}>
+        <Typography variant="body2" color="text.secondary">
+          {t('status.load', { active: s.active, max: s.maxConns })}
+        </Typography>
+        <Tooltip title={t('status.editConns')}>
+          <IconButton size="small" onClick={onEditConns} aria-label={t('status.editConns')} sx={{ ml: 0.5 }}>
+            <EditIcon fontSize="inherit" />
+          </IconButton>
+        </Tooltip>
+      </Stack>
       <LinearProgress variant="determinate" value={load} color={load >= 100 ? 'warning' : 'primary'} sx={{ height: 8, borderRadius: 4, mb: 2 }} />
       <Box sx={metricGrid}>
         <Metric label={t('status.queued')} value={s.queued} />
@@ -58,12 +70,175 @@ function DbmsCard({ s }: { s: DbmsStatus }) {
   )
 }
 
+type ScalarLimit = Exclude<keyof Limits, 'maxConns'>
+
+/** A field of the limits dialog; durations are edited in seconds. */
+interface LimitField {
+  id: string // ScalarLimit, or "maxConns.<dbms>"
+  dbms?: Dbms // for the queries at once of a DBMS
+  label: string
+  bounds: [number, number]
+  current: number
+  def: number
+  env: string
+  unit?: 'seconds' | 'rows'
+  pause?: boolean
+}
+
+const scalarLimits: { key: ScalarLimit; env: string; unit?: LimitField['unit']; pause?: boolean }[] = [
+  { key: 'queryTimeoutMs', env: 'QUERY_TIMEOUT', unit: 'seconds' },
+  { key: 'scriptTimeoutMs', env: 'SCRIPT_TIMEOUT', unit: 'seconds' },
+  { key: 'maxRows', env: 'MAX_ROWS', unit: 'rows' },
+  { key: 'runIntervalMs', env: 'RUN_INTERVAL', unit: 'seconds', pause: true },
+  { key: 'submitIntervalMs', env: 'SUBMIT_INTERVAL', unit: 'seconds', pause: true },
+]
+
+function limitFields(state: LimitsState, dbmsOrder: Dbms[], t: TFunction): LimitField[] {
+  const fields: LimitField[] = scalarLimits.map((f) => ({
+    id: f.key,
+    label: t(`status.limit.${f.key}`),
+    bounds: state.limitBounds[f.key],
+    current: state.limits[f.key],
+    def: state.limitDefaults[f.key],
+    env: f.env,
+    unit: f.unit,
+    pause: f.pause,
+  }))
+  for (const d of dbmsOrder) {
+    const current = state.limits.maxConns[d]
+    if (current === undefined) continue
+    fields.push({
+      id: `maxConns.${d}`,
+      dbms: d,
+      label: t('status.limit.maxConns', { dbms: t(`dbms.${d}`) }),
+      bounds: state.limitBounds.maxConns,
+      current,
+      def: state.limitDefaults.maxConns[d] ?? current,
+      env: 'SANDBOX_MAX_CONNS',
+    })
+  }
+  return fields
+}
+
+const shown = (f: LimitField, v: number) => (f.unit === 'seconds' ? v / 1000 : v)
+
+function parsed(f: LimitField, s: string): number {
+  const n = Number(s.trim().replace(',', '.'))
+  if (s.trim() === '' || !Number.isFinite(n)) return NaN
+  return f.unit === 'seconds' ? Math.round(n * 1000) : n
+}
+
+/** Changes the limits of participant requests; they apply at once and override the environment. */
+function LimitsDialog({ state, dbmsOrder, focus, onClose }: { state: LimitsState; dbmsOrder: Dbms[]; focus: string; onClose: () => void }) {
+  const { t } = useTranslation()
+  const qc = useQueryClient()
+  const { notify } = useNotify()
+  // The fields are fixed when the dialog opens: the status keeps refreshing behind it.
+  const [fields] = useState(() => limitFields(state, dbmsOrder, t))
+  const [text, setText] = useState(() => Object.fromEntries(fields.map((f) => [f.id, String(shown(f, f.current))])))
+  // Errors stay in the dialog: a notification at the bottom of the screen may cover its buttons.
+  const [error, setError] = useState('')
+  const values = Object.fromEntries(fields.map((f) => [f.id, parsed(f, text[f.id])]))
+  const invalid = (f: LimitField) => {
+    const v = values[f.id]
+    return !Number.isInteger(v) || v < f.bounds[0] || v > f.bounds[1]
+  }
+  const limits = (): Limits => {
+    const out: Record<string, unknown> = { maxConns: {} }
+    for (const f of fields) {
+      if (f.dbms) (out.maxConns as Record<string, number>)[f.dbms] = values[f.id]
+      else out[f.id] = values[f.id]
+    }
+    return out as unknown as Limits
+  }
+
+  const done = (res: LimitsState, message: string) => {
+    void qc.invalidateQueries({ queryKey: ['status'] })
+    // The pauses of the run and submit buttons come with the current user.
+    void qc.invalidateQueries({ queryKey: ['me'] })
+    const warnings = (res.warnings ?? []).map((w) => t(`status.limitWarning.${w.code}`, { dbms: t(`dbms.${w.dbms}`), detail: w.detail, room: w.room }))
+    if (warnings.length) notify(warnings.join('\n'), 'warning')
+    else notify(message)
+    onClose()
+  }
+  const onError = (e: unknown) => {
+    if (e instanceof ApiError && e.code === 'invalid_limits' && e.detail) {
+      setError(`${t('errors.invalid_limits')}: ${t(e.detail === 'maxConns' ? 'status.limit.maxConnsAny' : `status.limit.${e.detail}`)}`)
+    } else setError(errorText(t, e))
+  }
+  const save = useMutation({
+    mutationFn: () => api<LimitsState>('PUT', '/admin/limits', limits()),
+    onMutate: () => setError(''),
+    onSuccess: (res) => done(res, t('status.limitsSavedNote')),
+    onError,
+  })
+  const reset = useMutation({
+    mutationFn: () => api<LimitsState>('DELETE', '/admin/limits'),
+    onMutate: () => setError(''),
+    onSuccess: (res) => done(res, t('status.limitsResetNote')),
+    onError,
+  })
+  const busy = save.isPending || reset.isPending
+
+  return (
+    <Dialog open onClose={busy ? undefined : onClose} maxWidth="sm" fullWidth>
+      <DialogTitle>{t('status.limitsTitle')}</DialogTitle>
+      <DialogContent dividers>
+        <Stack spacing={2}>
+          <Typography variant="body2" color="text.secondary">
+            {t('status.limitsHint')}
+          </Typography>
+          {error && <Alert severity="error">{error}</Alert>}
+          {fields.map((f) => {
+            const help = t('status.limitHelp', { min: shown(f, f.bounds[0]), max: shown(f, f.bounds[1]), env: f.env, def: shown(f, f.def) })
+            return (
+              <TextField
+                key={f.id}
+                label={f.label}
+                type="number"
+                value={text[f.id]}
+                onChange={(e) => setText({ ...text, [f.id]: e.target.value })}
+                error={invalid(f)}
+                autoFocus={f.id === focus}
+                helperText={f.pause ? `${help} ${t('status.limitNoPause')}` : f.dbms ? `${help} ${t('status.limitConnsHint')}` : help}
+                slotProps={{
+                  htmlInput: { min: shown(f, f.bounds[0]), max: shown(f, f.bounds[1]), step: f.unit === 'seconds' ? 0.1 : 1 },
+                  input: f.unit && {
+                    endAdornment: <InputAdornment position="end">{t(f.unit === 'seconds' ? 'status.unitSeconds' : 'status.unitRows')}</InputAdornment>,
+                  },
+                }}
+              />
+            )
+          })}
+        </Stack>
+      </DialogContent>
+      <DialogActions>
+        <Tooltip title={t('status.limitsResetHint')}>
+          <Box component="span" sx={{ mr: 'auto' }}>
+            <Button onClick={() => reset.mutate()} disabled={busy || !state.limitsSaved}>
+              {t('status.limitsReset')}
+            </Button>
+          </Box>
+        </Tooltip>
+        <Button onClick={onClose} disabled={busy}>
+          {t('common.cancel')}
+        </Button>
+        <Button variant="contained" onClick={() => save.mutate()} disabled={busy || fields.some(invalid)}>
+          {t('common.save')}
+        </Button>
+      </DialogActions>
+    </Dialog>
+  )
+}
+
 export default function Status() {
   const { t } = useTranslation()
+  // The limits dialog: closed (null), or open with the field to focus ('' for none).
+  const [editLimits, setEditLimits] = useState<string | null>(null)
   const q = useQuery({ queryKey: ['status'], queryFn: () => get<SystemStatus>('/admin/status'), refetchInterval: 5000, staleTime: 0 })
   if (q.isLoading) return <Loading />
   if (q.error || !q.data) return <Alert severity="error">{errorText(t, q.error)}</Alert>
-  const { dbms, app, limits } = q.data
+  const { dbms, app, limits, limitsSaved } = q.data
   return (
     <Stack spacing={2}>
       <Typography variant="h4">{t('nav.status')}</Typography>
@@ -71,17 +246,25 @@ export default function Status() {
       {dbms.length === 0 && <Alert severity="warning">{t('status.noDbms')}</Alert>}
       <Box sx={{ display: 'grid', gap: 2, gridTemplateColumns: { xs: 'minmax(0, 1fr)', lg: 'minmax(0, 1fr) minmax(0, 1fr)' } }}>
         {dbms.map((s) => (
-          <DbmsCard key={s.name} s={s} />
+          <DbmsCard key={s.name} s={s} onEditConns={() => setEditLimits(`maxConns.${s.name}`)} />
         ))}
       </Box>
-      <Typography variant="body2" color="text.secondary">
-        {t('status.limits', {
-          timeout: limits.queryTimeoutMs / 1000,
-          rows: limits.maxRows,
-          run: limits.runIntervalMs / 1000,
-          submit: limits.submitIntervalMs / 1000,
-        })}
-      </Typography>
+      <Stack direction="row" spacing={1} sx={{ alignItems: 'center', flexWrap: 'wrap', rowGap: 1 }}>
+        <Typography variant="body2" color="text.secondary">
+          {t('status.limits', {
+            timeout: limits.queryTimeoutMs / 1000,
+            script: limits.scriptTimeoutMs / 1000,
+            rows: limits.maxRows,
+            run: limits.runIntervalMs / 1000,
+            submit: limits.submitIntervalMs / 1000,
+          })}
+        </Typography>
+        {limitsSaved && <Chip size="small" variant="outlined" label={t('status.limitsChanged')} />}
+        <Button size="small" startIcon={<EditIcon />} onClick={() => setEditLimits('')}>
+          {t('status.limitsEdit')}
+        </Button>
+      </Stack>
+      {editLimits !== null && <LimitsDialog state={q.data} dbmsOrder={dbms.map((s) => s.name)} focus={editLimits} onClose={() => setEditLimits(null)} />}
       <Typography variant="h5">{t('status.app')}</Typography>
       <Paper variant="outlined" sx={{ p: 2 }}>
         <Box sx={metricGrid}>

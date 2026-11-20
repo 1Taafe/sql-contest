@@ -311,7 +311,12 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request, _ *User) {
 }
 
 func (s *Server) handleMe(w http.ResponseWriter, _ *http.Request, u *User) {
-	writeJSON(w, http.StatusOK, map[string]any{"user": u, "dbms": s.sb.Names(), "googleEnabled": s.googleEnabled(), "now": time.Now()})
+	lim := s.curLimits()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"user": u, "dbms": s.sb.Names(), "googleEnabled": s.googleEnabled(), "now": time.Now(),
+		// The interface pauses the run and submit buttons for as long as the server would refuse them.
+		"runIntervalMs": lim.RunIntervalMs, "submitIntervalMs": lim.SubmitIntervalMs,
+	})
 }
 
 // --- e-mail confirmation (off unless EMAIL_VERIFICATION=true) ---

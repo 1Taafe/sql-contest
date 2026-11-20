@@ -41,6 +41,26 @@ type CopyError struct{ Msg string }
 
 func (e *CopyError) Error() string { return e.Msg }
 
+// Limits of participant queries and scripts. An administrator may change them
+// while the server runs (SetLimits); every query reads the current ones.
+type Limits struct {
+	Timeout       time.Duration // one query or one statement of a script
+	ScriptTimeout time.Duration // a whole script
+	MaxRows       int
+}
+
+// limitsRef holds the current limits for the manager and the engines.
+type limitsRef struct{ p atomic.Pointer[Limits] }
+
+func newLimitsRef(l Limits) *limitsRef {
+	r := &limitsRef{}
+	r.p.Store(&l)
+	return r
+}
+
+func (r *limitsRef) get() Limits               { return *r.p.Load() }
+func (r *limitsRef) set(l Limits) (old Limits) { return *r.p.Swap(&l) }
+
 type scriptLimits struct {
 	timeout time.Duration // the whole run
 	maxRows int
@@ -63,12 +83,21 @@ type engine interface {
 	// prepareCopy builds the copy if it is missing, stale or dirty.
 	prepareCopy(ctx context.Context, tpl Template, slot int) error
 	dropCopies(ctx context.Context, schemaID int64) error
+
+	// applyLimits brings the backstops of the timeout kept inside the DBMS
+	// (set at bootstrap) in line with the current limits.
+	applyLimits(ctx context.Context) error
+	// setMaxConns keeps n, the queries at once, for sizing the reader pool at
+	// bootstrap; applyMaxConns resizes the pool of the ready engine. room is
+	// how many connections the DBMS would still give the reader, -1 if unknown.
+	setMaxConns(n int)
+	applyMaxConns(ctx context.Context) (room int, err error)
 }
 
 type slot struct {
 	name   string
 	eng    engine
-	sem    chan struct{}
+	gate   *gate    // queries running at once
 	copies chan int // free copy slots for scripts
 
 	ready   atomic.Bool
@@ -93,17 +122,18 @@ type Options struct {
 
 type Manager struct {
 	slots   []*slot
-	timeout time.Duration
-	maxRows int
-	script  scriptLimits
+	lim     *limitsRef
 	warming sync.Map // DBMS, schema and script hash of the copies being built by WarmCopies
 }
 
+// NewManager creates the manager; Options give the initial limits.
 func NewManager(o Options) *Manager {
 	o.ScriptSlots = max(o.ScriptSlots, 1)
-	m := &Manager{timeout: o.Timeout, maxRows: o.MaxRows, script: scriptLimits{timeout: o.ScriptTimeout, maxRows: o.MaxRows}}
+	lim := newLimitsRef(Limits{Timeout: o.Timeout, ScriptTimeout: o.ScriptTimeout, MaxRows: o.MaxRows})
+	m := &Manager{lim: lim}
 	add := func(name string, e engine) {
-		s := &slot{name: name, eng: e, sem: make(chan struct{}, o.MaxConns), copies: make(chan int, o.ScriptSlots)}
+		e.setMaxConns(o.MaxConns)
+		s := &slot{name: name, eng: e, gate: newGate(o.MaxConns), copies: make(chan int, o.ScriptSlots)}
 		for i := 1; i <= o.ScriptSlots; i++ {
 			s.copies <- i
 		}
@@ -112,14 +142,54 @@ func NewManager(o Options) *Manager {
 		m.slots = append(m.slots, s)
 	}
 	if o.PGAdminURL != "" {
-		add(Postgres, &pgEngine{adminURL: o.PGAdminURL, readerUser: o.PGReaderUser, readerPass: o.PGReaderPassword, timeout: o.Timeout, maxConns: o.MaxConns,
+		add(Postgres, &pgEngine{adminURL: o.PGAdminURL, readerUser: o.PGReaderUser, readerPass: o.PGReaderPassword, lim: lim,
 			writerUser: o.PGWriterUser, slots: o.ScriptSlots, pgCopies: map[copyKey]*pgCopy{}})
 	}
 	if o.OraAdminURL != "" {
-		add(Oracle, &oraEngine{adminURL: o.OraAdminURL, readerUser: o.OraReaderUser, readerPass: o.OraReaderPassword, timeout: o.Timeout, maxConns: o.MaxConns,
+		add(Oracle, &oraEngine{adminURL: o.OraAdminURL, readerUser: o.OraReaderUser, readerPass: o.OraReaderPassword, lim: lim,
 			slots: o.ScriptSlots, oraCopies: map[copyKey]*oraCopy{}})
 	}
 	return m
+}
+
+// SetMaxConns changes how many queries run at once in the DBMS. Running
+// queries finish; with fewer places, new ones wait until fewer run. room is
+// how many connections the ready DBMS would still give the queries, -1 if it
+// is not known: with less room than places, some queries would not connect.
+func (m *Manager) SetMaxConns(ctx context.Context, dbms string, n int) (room int, err error) {
+	s := m.slot(dbms)
+	if s == nil {
+		return -1, ErrUnavailable
+	}
+	s.gate.resize(n)
+	s.eng.setMaxConns(n)
+	if !s.ready.Load() {
+		return -1, nil // bootstrap sizes the pool
+	}
+	return s.eng.applyMaxConns(ctx)
+}
+
+// Limits returns the current limits.
+func (m *Manager) Limits() Limits { return m.lim.get() }
+
+// SetLimits changes the limits; queries and scripts already running keep the
+// old ones. When the timeout changes, its backstops inside the ready DBMS
+// follow (role settings in PostgreSQL, profiles in Oracle); a DBMS that is not
+// ready gets them when it connects. The result holds the DBMS that failed.
+func (m *Manager) SetLimits(ctx context.Context, l Limits) map[string]error {
+	if old := m.lim.set(l); old.Timeout == l.Timeout {
+		return nil
+	}
+	errs := map[string]error{}
+	for _, s := range m.slots {
+		if !s.ready.Load() {
+			continue
+		}
+		if err := s.eng.applyLimits(ctx); err != nil {
+			errs[s.name] = err
+		}
+	}
+	return errs
 }
 
 // Start keeps the engines connected in the background: a DBMS may come up
@@ -201,30 +271,23 @@ func (m *Manager) Run(ctx context.Context, dbms string, schemaID int64, query st
 	}
 
 	s.queued.Add(1)
-	wait := time.NewTimer(queueWait)
-	select {
-	case s.sem <- struct{}{}:
-		wait.Stop()
-		s.queued.Add(-1)
-	case <-wait.C:
-		s.queued.Add(-1)
-		return nil, 0, ErrBusy
-	case <-ctx.Done():
-		wait.Stop()
-		s.queued.Add(-1)
-		return nil, 0, ctx.Err()
+	err = s.gate.acquire(ctx, queueWait)
+	s.queued.Add(-1)
+	if err != nil {
+		return nil, 0, err
 	}
 	s.active.Add(1)
 	defer func() {
 		s.active.Add(-1)
-		<-s.sem
+		s.gate.release()
 	}()
 
 	// The DBMS enforces the timeout itself; the context is a backstop.
-	qctx, cancel := context.WithTimeout(ctx, m.timeout+2*time.Second)
+	lim := m.lim.get()
+	qctx, cancel := context.WithTimeout(ctx, lim.Timeout+2*time.Second)
 	defer cancel()
 	start := time.Now()
-	res, err := s.eng.run(qctx, s.eng.namespace(schemaID), query, m.maxRows)
+	res, err := s.eng.run(qctx, s.eng.namespace(schemaID), query, lim.MaxRows)
 	dur := time.Since(start)
 	if err != nil && errors.Is(qctx.Err(), context.DeadlineExceeded) {
 		err = ErrTimeout
@@ -319,7 +382,8 @@ func (m *Manager) RunScript(ctx context.Context, dbms string, tpl Template, scri
 		return nil, err
 	}
 	s.active.Add(1)
-	run, dirty, err := s.eng.runScript(ctx, tpl, c, stmts, checks, m.script)
+	lim := m.lim.get()
+	run, dirty, err := s.eng.runScript(ctx, tpl, c, stmts, checks, scriptLimits{timeout: lim.ScriptTimeout, maxRows: lim.MaxRows})
 	s.active.Add(-1)
 	m.giveCopy(s, tpl, c, dirty)
 
@@ -393,7 +457,7 @@ func (m *Manager) Status() []Status {
 	for _, s := range m.slots {
 		st := Status{
 			Name: s.name, Online: s.ready.Load(), Error: s.lastErr.Load().(string), Version: s.version.Load().(string),
-			PingMs: s.pingMs.Load(), MaxConns: cap(s.sem), Active: s.active.Load(), Queued: s.queued.Load(),
+			PingMs: s.pingMs.Load(), MaxConns: s.gate.capacity(), Active: s.active.Load(), Queued: s.queued.Load(),
 			Total: s.total.Load(), Failed: s.failed.Load(), Timeouts: s.timeouts.Load(),
 			Copies: cap(s.copies), CopiesBusy: cap(s.copies) - len(s.copies),
 		}

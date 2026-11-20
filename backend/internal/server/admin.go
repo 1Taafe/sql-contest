@@ -867,16 +867,12 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request, _ *User) {
 	st := s.db.Stat()
 	var users, sessions int
 	_ = s.db.QueryRow(r.Context(), "SELECT (SELECT count(*) FROM users), (SELECT count(*) FROM sessions WHERE expires_at > now())").Scan(&users, &sessions)
-	writeJSON(w, http.StatusOK, map[string]any{
-		"dbms": s.sb.Status(),
-		"limits": map[string]any{
-			"queryTimeoutMs": s.cfg.QueryTimeout.Milliseconds(), "maxRows": s.cfg.MaxRows,
-			"runIntervalMs": s.cfg.RunInterval.Milliseconds(), "submitIntervalMs": s.cfg.SubmitInterval.Milliseconds(),
-		},
-		"app": map[string]any{
-			"goroutines": runtime.NumGoroutine(), "memoryMb": float64(mem.Sys) / (1 << 20), "heapMb": float64(mem.HeapAlloc) / (1 << 20),
-			"cpus": runtime.NumCPU(), "dbConns": st.TotalConns(), "dbBusyConns": st.AcquiredConns(), "dbMaxConns": st.MaxConns(),
-			"users": users, "sessions": sessions,
-		},
-	})
+	out := s.limitsState()
+	out["dbms"] = s.sb.Status()
+	out["app"] = map[string]any{
+		"goroutines": runtime.NumGoroutine(), "memoryMb": float64(mem.Sys) / (1 << 20), "heapMb": float64(mem.HeapAlloc) / (1 << 20),
+		"cpus": runtime.NumCPU(), "dbConns": st.TotalConns(), "dbBusyConns": st.AcquiredConns(), "dbMaxConns": st.MaxConns(),
+		"users": users, "sessions": sessions,
+	}
+	writeJSON(w, http.StatusOK, out)
 }

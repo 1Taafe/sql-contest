@@ -320,7 +320,7 @@ func (s *Server) handleRun(w http.ResponseWriter, r *http.Request, u *User) {
 		fail(w, http.StatusBadRequest, "query_too_long")
 		return
 	}
-	if !s.limiter.allow("run:"+itoa(u.ID), s.cfg.RunInterval) {
+	if !s.limiter.allow("run:"+itoa(u.ID), s.curLimits().runInterval()) {
 		fail(w, http.StatusTooManyRequests, "rate_limited")
 		return
 	}
@@ -366,7 +366,7 @@ func (s *Server) handleSubmit(w http.ResponseWriter, r *http.Request, u *User) {
 		fail(w, http.StatusBadRequest, "dbms_unavailable")
 		return
 	}
-	if !s.limiter.allow("submit:"+itoa(u.ID), s.cfg.SubmitInterval) {
+	if !s.limiter.allow("submit:"+itoa(u.ID), s.curLimits().submitInterval()) {
 		fail(w, http.StatusTooManyRequests, "rate_limited")
 		return
 	}

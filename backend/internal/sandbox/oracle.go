@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	_ "github.com/sijms/go-ora/v2"
@@ -23,8 +24,8 @@ import (
 // Scripts run on copies of the schemas (orascript.go).
 type oraEngine struct {
 	adminURL, readerUser, readerPass string
-	timeout                          time.Duration
-	maxConns                         int
+	lim                              *limitsRef
+	maxConns                         atomic.Int32 // queries at once (the gate of the manager)
 	admin, reader                    *sql.DB
 
 	slots      int    // copy slots
@@ -42,6 +43,37 @@ const (
 var oraIdentRe = regexp.MustCompile(`^[A-Z][A-Z0-9_]{0,60}$`)
 
 func (e *oraEngine) namespace(schemaID int64) string { return fmt.Sprintf("SC_%d", schemaID) }
+
+func (e *oraEngine) timeout() time.Duration { return e.lim.get().Timeout }
+
+func (e *oraEngine) setMaxConns(n int) { e.maxConns.Store(int32(n)) }
+
+// applyMaxConns resizes the reader pool: running queries keep their sessions,
+// the extra ones close when they are returned. The room is not checked.
+func (e *oraEngine) applyMaxConns(context.Context) (int, error) {
+	e.sizeReader()
+	return -1, nil
+}
+
+func (e *oraEngine) sizeReader() {
+	n := int(e.maxConns.Load())
+	e.reader.SetMaxOpenConns(n)
+	e.reader.SetMaxIdleConns(n)
+}
+
+// cpuPerCall is the CPU_PER_CALL limit of the sandbox profiles in 1/100 s: the
+// timeout of a query and a second more.
+func (e *oraEngine) cpuPerCall() int { return int(e.timeout().Seconds()*100) + 100 }
+
+// applyLimits sets the CPU limit of the sandbox profiles to the current timeout.
+func (e *oraEngine) applyLimits(ctx context.Context) error {
+	for _, p := range []string{oraProfile, oraWriterProfile} {
+		if _, err := e.admin.ExecContext(ctx, fmt.Sprintf("ALTER PROFILE %s LIMIT CPU_PER_CALL %d", p, e.cpuPerCall())); err != nil {
+			return fmt.Errorf("%s: %w", p, err)
+		}
+	}
+	return nil
+}
 
 func oraHas(err error, code string) bool { return err != nil && strings.Contains(err.Error(), code) }
 
@@ -75,7 +107,7 @@ func (e *oraEngine) bootstrap(ctx context.Context) error {
 	}
 	// Server-side limit of CPU time per call (in 1/100 s) as a backstop for the
 	// client-side timeout. Best effort: needs RESOURCE_LIMIT = TRUE (the default).
-	limits := fmt.Sprintf("LIMIT CPU_PER_CALL %d PASSWORD_LIFE_TIME UNLIMITED", int(e.timeout.Seconds()*100)+100)
+	limits := fmt.Sprintf("LIMIT CPU_PER_CALL %d PASSWORD_LIFE_TIME UNLIMITED", e.cpuPerCall())
 	_, err := e.admin.ExecContext(ctx, "CREATE PROFILE "+oraProfile+" "+limits)
 	if oraHas(err, "ORA-02379") {
 		_, err = e.admin.ExecContext(ctx, "ALTER PROFILE "+oraProfile+" "+limits)
@@ -100,11 +132,11 @@ func (e *oraEngine) bootstrap(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		db.SetMaxOpenConns(e.maxConns)
-		db.SetMaxIdleConns(e.maxConns)
 		db.SetConnMaxIdleTime(5 * time.Minute)
 		e.reader = db
 	}
+	// The setting may have changed while the DBMS was away.
+	e.sizeReader()
 	return e.reader.PingContext(ctx)
 }
 
