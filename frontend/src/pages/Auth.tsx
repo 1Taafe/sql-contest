@@ -102,6 +102,18 @@ function emailValid(v: string) {
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v.trim())
 }
 
+/** The e-mail error shows after the field is left, not on every keystroke. */
+function useEmailError() {
+  const [touched, setTouched] = useState(false)
+  return {
+    emailProps: {
+      onFocus: () => setTouched(false),
+      onBlur: () => setTouched(true),
+    },
+    showEmailError: (bad: boolean) => bad && touched,
+  }
+}
+
 export function Login() {
   const { t } = useTranslation()
   const location = useLocation()
@@ -111,6 +123,7 @@ export function Login() {
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const badEmail = email.trim() !== '' && !emailValid(email)
+  const { emailProps, showEmailError } = useEmailError()
   const { error, busy, submit } = useAuthSubmit((location.state as { from?: string } | null)?.from ?? '/')
   return (
     <AuthCard title={t('auth.loginTitle')} onSubmit={submit(() => api('POST', '/auth/login', { email, password }))}>
@@ -122,10 +135,11 @@ export function Login() {
         autoComplete="email"
         value={email}
         onChange={(e) => setEmail(e.target.value)}
-        error={badEmail}
-        helperText={badEmail ? t('auth.invalidEmail') : undefined}
+        error={showEmailError(badEmail)}
+        helperText={showEmailError(badEmail) ? t('auth.invalidEmail') : undefined}
         required
         autoFocus
+        {...emailProps}
       />
       <TextField label={t('auth.password')} type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} required />
       <Button type="submit" variant="contained" size="large" disabled={busy || !email || !password || badEmail}>
@@ -195,6 +209,7 @@ export function Register() {
   }
   // The rest of the form appears only after a valid e-mail and a password are in.
   const badEmail = profile.email.trim() !== '' && !emailValid(profile.email)
+  const { emailProps, showEmailError } = useEmailError()
   const accountReady = emailValid(profile.email) && profile.password.length >= 8
   const complete = accountReady && profile.lastName && profile.firstName && course && group
   const set = (name: keyof Profile, value: string) => setProfile({ ...profile, [name]: value })
@@ -215,8 +230,9 @@ export function Register() {
         autoFocus
         value={profile.email}
         onChange={(e) => set('email', e.target.value)}
-        error={badEmail}
-        helperText={badEmail ? t('auth.invalidEmail') : undefined}
+        error={showEmailError(badEmail)}
+        helperText={showEmailError(badEmail) ? t('auth.invalidEmail') : undefined}
+        {...emailProps}
       />
       <TextField label={t('auth.password')} type="password" autoComplete="new-password" required helperText={t('auth.passwordHint')} value={profile.password} onChange={(e) => set('password', e.target.value)} />
       {accountReady && (
@@ -305,7 +321,7 @@ export function GoogleFinish() {
     <AuthCard title={t('auth.googleTitle')} onSubmit={save}>
       <Alert severity="info">{t('auth.googleHint', { email: user.email })}</Alert>
       {error && <Alert severity="error">{error}</Alert>}
-      <NameFields lastName={lastName} setLastName={setLastName} firstName={firstName} setFirstName={setFirstName} middleName={middleName} setMiddleName={setMiddleName} />
+      <NameFields autoFocusFirst lastName={lastName} setLastName={setLastName} firstName={firstName} setFirstName={setFirstName} middleName={middleName} setMiddleName={setMiddleName} />
       <Stack direction="row" spacing={2}>
         <TextField select label={t('auth.course')} value={course} onChange={(e) => setCourse(e.target.value)} required sx={{ width: 140 }}>
           {[1, 2, 3, 4, 5, 6].map((n) => (
@@ -324,7 +340,7 @@ export function GoogleFinish() {
 }
 
 function NameFields({
-  lastName, setLastName, firstName, setFirstName, middleName, setMiddleName,
+  lastName, setLastName, firstName, setFirstName, middleName, setMiddleName, autoFocusFirst = false,
 }: {
   lastName: string
   setLastName: (v: string) => void
@@ -332,11 +348,14 @@ function NameFields({
   setFirstName: (v: string) => void
   middleName: string
   setMiddleName: (v: string) => void
+  /** Focus the first field on mount: only for pages that start with these fields —
+      in the register form they appear while the participant is still typing the password. */
+  autoFocusFirst?: boolean
 }) {
   const { t } = useTranslation()
   return (
     <>
-      <TextField label={t('auth.lastName')} autoComplete="family-name" value={lastName} onChange={(e) => setLastName(e.target.value)} required autoFocus />
+      <TextField label={t('auth.lastName')} autoComplete="family-name" value={lastName} onChange={(e) => setLastName(e.target.value)} required autoFocus={autoFocusFirst} />
       <TextField label={t('auth.firstName')} autoComplete="given-name" value={firstName} onChange={(e) => setFirstName(e.target.value)} required />
       <TextField label={t('auth.middleName')} autoComplete="additional-name" value={middleName} onChange={(e) => setMiddleName(e.target.value)} />
     </>
