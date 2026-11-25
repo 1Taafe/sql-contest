@@ -1,5 +1,5 @@
-import { useState } from 'react'
-import { Link as RouterLink, useParams } from 'react-router-dom'
+import { useEffect, useState } from 'react'
+import { Link as RouterLink, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import {
   Alert, Box, Button, Chip, Dialog, DialogActions, DialogContent, DialogTitle, FormControlLabel, IconButton, MenuItem, Paper, Stack,
   Switch, Tab, Table, TableBody, TableCell, TableContainer, TableHead, TableRow, Tabs, TextField, Tooltip, Typography,
@@ -8,16 +8,20 @@ import AddIcon from '@mui/icons-material/Add'
 import EditIcon from '@mui/icons-material/Edit'
 import DeleteIcon from '@mui/icons-material/Delete'
 import PlayArrowIcon from '@mui/icons-material/PlayArrow'
+import UnarchiveIcon from '@mui/icons-material/Unarchive'
 import VisibilityIcon from '@mui/icons-material/Visibility'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
-import { api, get, type Contest, type ContestDetail, type Dbms, type RunOutcome, type SchemaInfo, type ScriptOutcome, type Task } from '../api'
+import {
+  api, get, type ArchiveTask, type Contest, type ContestDetail, type Dbms, type RunOutcome, type SchemaInfo, type ScriptOutcome, type Task,
+} from '../api'
 import { errorText, useFormat, useNotify } from '../util'
 import { Loading } from '../App'
 import SqlEditor from '../components/SqlEditor'
 import ResultTable from '../components/ResultTable'
 import ScriptOutput from '../components/ScriptOutput'
 import { ContestDialog } from './Contests'
+import { ArchivePicker, archiveTemplate } from './Archive'
 
 type PerDbms = Partial<Record<Dbms, string>>
 
@@ -107,19 +111,27 @@ function SolutionEditor({ dbms, schemaId, value, onChange }: { dbms: Dbms; schem
   )
 }
 
-function TaskDialog({ contest, task, schema, onClose }: { contest: Contest; task: Task | null; schema?: SchemaInfo; onClose: () => void }) {
+function TaskDialog({ contest, task, template, schema, onClose }: {
+  contest: Contest
+  task: Task | null
+  /** A new task, opened filled with a task of the archive. */
+  template?: Task
+  schema?: SchemaInfo
+  onClose: () => void
+}) {
   const { t } = useTranslation()
   const qc = useQueryClient()
   const { fail } = useNotify()
   const contestId = contest.id
-  const [title, setTitle] = useState(task?.title ?? '')
-  const [statement, setStatement] = useState(task?.statement ?? '')
-  const [points, setPoints] = useState(String(task?.points ?? 10))
+  const start = task ?? template
+  const [title, setTitle] = useState(start?.title ?? '')
+  const [statement, setStatement] = useState(start?.statement ?? '')
+  const [points, setPoints] = useState(String(start?.points ?? 10))
   const [position, setPosition] = useState(task ? String(task.position) : '')
-  const [kind, setKind] = useState<Task['kind']>(task?.kind ?? (schema ? 'sql' : 'text'))
-  const [orderMatters, setOrderMatters] = useState(task?.orderMatters ?? false)
-  const [solutions, setSolutions] = useState<PerDbms>(task?.solutions ?? {})
-  const [checks, setChecks] = useState<PerDbms>(task?.checks ?? {})
+  const [kind, setKind] = useState<Task['kind']>(start?.kind ?? (schema ? 'sql' : 'text'))
+  const [orderMatters, setOrderMatters] = useState(start?.orderMatters ?? false)
+  const [solutions, setSolutions] = useState<PerDbms>(start?.solutions ?? {})
+  const [checks, setChecks] = useState<PerDbms>(start?.checks ?? {})
   const [tab, setTab] = useState<Dbms>(schema?.dbms[0] ?? 'postgres')
   const exam = contest.kind === 'exam'
 
@@ -243,16 +255,35 @@ export default function ContestTasks() {
   const { t } = useTranslation()
   const fmt = useFormat()
   const { id = '' } = useParams()
+  const navigate = useNavigate()
+  const [searchParams] = useSearchParams()
   const qc = useQueryClient()
   const { fail } = useNotify()
   const [editing, setEditing] = useState<Task | null | undefined>(undefined) // undefined: closed, null: new
   const [editContest, setEditContest] = useState(false)
+  const [picking, setPicking] = useState(false) // the tasks of the archive are being added
+  const [template, setTemplate] = useState<Task | null>(null) // a new task filled from the archive
+  // The link with from-archive opens a task of the archive in the editor at once (see «Изменить и добавить»).
+  const [fixId, setFixId] = useState<number | null>(() => Number(searchParams.get('from-archive')) || null)
+  const fix = useQuery({
+    queryKey: ['archive', 'entry', fixId],
+    queryFn: () => get<ArchiveTask>(`/admin/archive/${fixId}`),
+    enabled: fixId !== null,
+  })
   const q = useQuery({ queryKey: ['contest', id], queryFn: () => get<ContestDetail>(`/contests/${id}`) })
   const remove = useMutation({
     mutationFn: (taskId: number) => api('DELETE', `/admin/tasks/${taskId}`),
     onSuccess: () => qc.invalidateQueries({ queryKey: ['contest', id] }),
     onError: fail,
   })
+  useEffect(() => {
+    if (fixId === null || (!fix.data && !fix.error)) return
+    if (fix.data) setTemplate(archiveTemplate(fix.data))
+    else fail(fix.error)
+    setFixId(null)
+    // The link works once: a reload must not open the editor again.
+    if (searchParams.has('from-archive')) navigate(`/admin/contests/${id}`, { replace: true })
+  }, [fixId, fix.data, fix.error, id, navigate, searchParams, fail])
 
   if (q.isLoading) return <Loading />
   if (q.error || !q.data) return <Alert severity="error">{errorText(t, q.error)}</Alert>
@@ -279,6 +310,9 @@ export default function ContestTasks() {
         </Button>
         <Button variant="outlined" startIcon={<EditIcon />} onClick={() => setEditContest(true)}>
           {t('admin.editContest', { context: contest.kind })}
+        </Button>
+        <Button variant="outlined" startIcon={<UnarchiveIcon />} onClick={() => setPicking(true)}>
+          {t('archive.pickButton')}
         </Button>
         <Button variant="contained" startIcon={<AddIcon />} onClick={() => setEditing(null)}>
           {t('admin.createTask')}
@@ -354,6 +388,17 @@ export default function ContestTasks() {
       </TableContainer>
       {editing !== undefined && <TaskDialog contest={contest} task={editing} schema={schema} onClose={() => setEditing(undefined)} />}
       {editContest && <ContestDialog contest={contest} onClose={() => setEditContest(false)} />}
+      {picking && (
+        <ArchivePicker
+          contest={contest}
+          onClose={() => setPicking(false)}
+          onFix={(_, archiveId) => {
+            setPicking(false)
+            setFixId(archiveId)
+          }}
+        />
+      )}
+      {template && <TaskDialog contest={contest} task={null} template={template} schema={schema} onClose={() => setTemplate(null)} />}
     </Stack>
   )
 }

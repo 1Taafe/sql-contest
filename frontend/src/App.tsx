@@ -23,6 +23,7 @@ const SchemaPage = lazy(() => import('./pages/Schema'))
 const AdminSchemas = lazy(() => import('./admin/Schemas'))
 const AdminContests = lazy(() => import('./admin/Contests'))
 const AdminContestTasks = lazy(() => import('./admin/ContestTasks'))
+const AdminArchive = lazy(() => import('./admin/Archive'))
 const AdminUsers = lazy(() => import('./admin/Users'))
 const AdminInvites = lazy(() => import('./admin/Invites'))
 const AdminStatus = lazy(() => import('./admin/Status'))
@@ -50,6 +51,7 @@ function ThemeToggle() {
 const adminLinks = [
   ['/admin/contests', 'nav.contests'],
   ['/admin/exams', 'nav.exams'],
+  ['/admin/archive', 'nav.archive'],
   ['/admin/schemas', 'nav.schemas'],
   ['/admin/users', 'nav.users'],
   ['/admin/invites', 'nav.invites'],
@@ -211,6 +213,7 @@ export default function App() {
         <Route path="/admin/contests" element={<AdminOnly><AdminContests kind="olympiad" /></AdminOnly>} />
         <Route path="/admin/exams" element={<AdminOnly><AdminContests kind="exam" /></AdminOnly>} />
         <Route path="/admin/contests/:id" element={<AdminOnly><AdminContestTasks /></AdminOnly>} />
+        <Route path="/admin/archive" element={<AdminOnly><AdminArchive /></AdminOnly>} />
         <Route path="/admin/users" element={<AdminOnly><AdminUsers /></AdminOnly>} />
         <Route path="/admin/invites" element={<AdminOnly><AdminInvites /></AdminOnly>} />
         <Route path="/admin/status" element={<AdminOnly><AdminStatus /></AdminOnly>} />

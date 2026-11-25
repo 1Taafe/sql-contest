@@ -133,6 +133,38 @@ export interface ContestDetail {
   schema?: SchemaInfo
 }
 
+/** A record of the archive of tasks: every task of every contest is kept there, to be added to another contest. */
+export interface ArchiveTask {
+  id: number
+  title: string
+  /** In the list the condition is cut short. */
+  statement: string
+  points: number
+  kind: TaskKind
+  /** Graded by the jury. */
+  manual: boolean
+  /** The DBMS the task has reference scripts for. */
+  dbms: Dbms[]
+  orderMatters: boolean
+  solutions?: Partial<Record<Dbms, string>>
+  checks?: Partial<Record<Dbms, string>>
+  /** The contest the record came from. */
+  contestTitle: string
+  contestKind: ContestKind
+  schemaId: number | null
+  /** Absent when the schema was deleted. */
+  schemaName?: string
+  /** Already added to the contest the list was asked about. */
+  inContest: boolean
+  updatedAt: string
+}
+
+export interface ArchiveAddResult {
+  added: { archiveId: number; taskId: number }[]
+  /** Tasks that do not fit the contest, with the reason. */
+  failed: { archiveId: number; title: string; code: string; detail?: string }[]
+}
+
 export interface QueryResult {
   columns: { name: string; kind: string }[]
   rows: (string | null)[][]

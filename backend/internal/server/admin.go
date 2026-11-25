@@ -471,16 +471,102 @@ func (s *Server) recomputeExpected(ctx context.Context, schemaID int64) []string
 	return warnings
 }
 
+// taskContent is what a task consists of: what the administrator fills in
+// and what the archive of tasks keeps.
+type taskContent struct {
+	Title        string            `json:"title"`
+	Statement    string            `json:"statement"`
+	Points       int               `json:"points"`
+	Kind         string            `json:"kind"`
+	OrderMatters bool              `json:"orderMatters"`
+	Solutions    map[string]string `json:"solutions"`
+	Checks       map[string]string `json:"checks"` // script tasks
+}
+
+// prepareTask drops the empty reference solutions and check scripts of the
+// task, and those of the DBMS where the schema of the contest is not deployed
+// (participants cannot solve there, and the editors offer just the deployed
+// ones), then runs the references on the schema, returning their results. The
+// contest must suit the kind of the task: scripts are for exams only and SQL
+// needs a schema.
+func (s *Server) prepareTask(ctx context.Context, contestKind string, schemaID *int64, c *taskContent) (any, *solutionError) {
+	solutions := map[string]string{}
+	checks := map[string]string{}
+	var expected any = map[string]*sandbox.Result{}
+	if c.Kind == "text" {
+		c.Solutions, c.Checks = solutions, checks
+		return expected, nil
+	}
+	if c.Kind == "script" && contestKind != KindExam {
+		return nil, &solutionError{"script_exam_only", ""}
+	}
+	if schemaID == nil {
+		return nil, &solutionError{"no_schema", ""}
+	}
+	deployed, err := s.schemaHashes(ctx, *schemaID)
+	if err != nil {
+		return nil, &solutionError{"internal", err.Error()}
+	}
+	keep := func(all map[string]string) map[string]string {
+		out := map[string]string{}
+		for dbms, text := range all {
+			if deployed[dbms] != "" && strings.TrimSpace(text) != "" {
+				out[dbms] = text
+			}
+		}
+		return out
+	}
+	solutions = keep(c.Solutions)
+	if c.Kind == "script" {
+		checks = keep(c.Checks)
+		if len(checks) > 0 && len(solutions) == 0 {
+			return nil, &solutionError{"solution_required", ""}
+		}
+		exp, serr := s.computeScriptExpected(ctx, *schemaID, solutions, checks)
+		if serr != nil {
+			return nil, serr
+		}
+		expected = exp
+	} else {
+		if len(solutions) == 0 {
+			return nil, &solutionError{"solution_required", ""}
+		}
+		exp, serr := s.computeExpected(ctx, *schemaID, solutions)
+		if serr != nil {
+			return nil, serr
+		}
+		expected = exp
+	}
+	c.Solutions, c.Checks = solutions, checks
+	return expected, nil
+}
+
+// insertTask adds a task to the contest, after the last one unless a position
+// is given, and links it to its record in the archive when it has one.
+func insertTask(ctx context.Context, tx pgx.Tx, contestID int64, c *taskContent, sol, chk, exp []byte, position *int, archiveID *int64) (int64, error) {
+	var id int64
+	err := tx.QueryRow(ctx,
+		`INSERT INTO tasks (contest_id, position, title, statement, points, kind, order_matters, solutions, checks, expected, archive_id)
+		 VALUES ($1, COALESCE($2, (SELECT COALESCE(max(position), 0) + 1 FROM tasks WHERE contest_id = $1)), $3, $4, $5, $6, $7,
+		         $8::jsonb, $9::jsonb, $10::jsonb, $11)
+		 RETURNING id`, contestID, position, c.Title, c.Statement, c.Points, c.Kind, c.OrderMatters, string(sol), string(chk), string(exp), archiveID).Scan(&id)
+	return id, err
+}
+
+// archiveInsert puts a task into the archive of tasks and returns the id of its record.
+func archiveInsert(ctx context.Context, tx pgx.Tx, c *taskContent, sol, chk []byte, contestTitle, contestKind string, schemaID *int64) (int64, error) {
+	var id int64
+	err := tx.QueryRow(ctx,
+		`INSERT INTO task_archive (title, statement, points, kind, order_matters, solutions, checks, contest_title, contest_kind, schema_id)
+		 VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7::jsonb, $8, $9, $10) RETURNING id`,
+		c.Title, c.Statement, c.Points, c.Kind, c.OrderMatters, string(sol), string(chk), contestTitle, contestKind, schemaID).Scan(&id)
+	return id, err
+}
+
 func (s *Server) handleTaskSave(w http.ResponseWriter, r *http.Request, _ *User) {
 	var q struct {
-		Title        string            `json:"title"`
-		Statement    string            `json:"statement"`
-		Points       int               `json:"points"`
-		Kind         string            `json:"kind"`
-		OrderMatters bool              `json:"orderMatters"`
-		Position     *int              `json:"position"`
-		Solutions    map[string]string `json:"solutions"`
-		Checks       map[string]string `json:"checks"` // script tasks
+		taskContent
+		Position *int `json:"position"`
 	}
 	if !decode(w, r, &q) {
 		return
@@ -508,79 +594,51 @@ func (s *Server) handleTaskSave(w http.ResponseWriter, r *http.Request, _ *User)
 		}
 	}
 	var schemaID *int64
-	var contestKind string
-	if err := s.db.QueryRow(ctx, "SELECT schema_id, kind FROM contests WHERE id = $1", contestID).Scan(&schemaID, &contestKind); err != nil {
+	var contestKind, contestTitle string
+	if err := s.db.QueryRow(ctx, "SELECT schema_id, kind, title FROM contests WHERE id = $1", contestID).Scan(&schemaID, &contestKind, &contestTitle); err != nil {
 		fail(w, http.StatusNotFound, "not_found")
 		return
 	}
 
-	solutions := map[string]string{}
-	checks := map[string]string{}
-	var expected any = map[string]*sandbox.Result{}
-	switch q.Kind {
-	case "script":
-		if contestKind != KindExam {
-			fail(w, http.StatusBadRequest, "script_exam_only")
-			return
-		}
-		if schemaID == nil {
-			fail(w, http.StatusBadRequest, "no_schema")
-			return
-		}
-		for _, dbms := range []string{sandbox.Postgres, sandbox.Oracle} {
-			if v := q.Solutions[dbms]; strings.TrimSpace(v) != "" {
-				solutions[dbms] = v
-			}
-			if v := q.Checks[dbms]; strings.TrimSpace(v) != "" {
-				checks[dbms] = v
-			}
-		}
-		if len(checks) > 0 && len(solutions) == 0 {
-			fail(w, http.StatusBadRequest, "solution_required")
-			return
-		}
-		var serr *solutionError
-		if expected, serr = s.computeScriptExpected(ctx, *schemaID, solutions, checks); serr != nil {
-			fail(w, http.StatusBadRequest, serr.code, serr.detail)
-			return
-		}
-	case "sql":
-		for dbms, query := range q.Solutions {
-			if strings.TrimSpace(query) != "" {
-				solutions[dbms] = query
-			}
-		}
-		if schemaID == nil {
-			fail(w, http.StatusBadRequest, "no_schema")
-			return
-		}
-		if len(solutions) == 0 {
-			fail(w, http.StatusBadRequest, "solution_required")
-			return
-		}
-		var serr *solutionError
-		if expected, serr = s.computeExpected(ctx, *schemaID, solutions); serr != nil {
-			fail(w, http.StatusBadRequest, serr.code, serr.detail)
-			return
-		}
+	expected, serr := s.prepareTask(ctx, contestKind, schemaID, &q.taskContent)
+	if serr != nil {
+		fail(w, http.StatusBadRequest, serr.code, serr.detail)
+		return
 	}
-	sol, _ := json.Marshal(solutions)
-	chk, _ := json.Marshal(checks)
+	sol, _ := json.Marshal(q.Solutions)
+	chk, _ := json.Marshal(q.Checks)
 	exp, _ := json.Marshal(expected)
-	var err error
+
+	// The task and its record in the archive are saved together.
+	tx, err := s.db.Begin(ctx)
+	if err != nil {
+		internal(w, r, err)
+		return
+	}
+	defer tx.Rollback(ctx)
 	if creating {
-		err = s.db.QueryRow(ctx,
-			`INSERT INTO tasks (contest_id, position, title, statement, points, kind, order_matters, solutions, checks, expected)
-			 VALUES ($1, COALESCE($2, (SELECT COALESCE(max(position), 0) + 1 FROM tasks WHERE contest_id = $1)), $3, $4, $5, $6, $7,
-			         $8::jsonb, $9::jsonb, $10::jsonb)
-			 RETURNING id`, contestID, q.Position, q.Title, q.Statement, q.Points, q.Kind, q.OrderMatters, string(sol), string(chk), string(exp)).Scan(&id)
+		var archiveID int64
+		if archiveID, err = archiveInsert(ctx, tx, &q.taskContent, sol, chk, contestTitle, contestKind, schemaID); err == nil {
+			id, err = insertTask(ctx, tx, contestID, &q.taskContent, sol, chk, exp, q.Position, &archiveID)
+		}
 	} else {
-		_, err = s.db.Exec(ctx,
+		if _, err = tx.Exec(ctx,
 			`UPDATE tasks SET position = COALESCE($2, position), title = $3, statement = $4, points = $5, kind = $6, order_matters = $7,
 			        solutions = $8::jsonb, checks = $9::jsonb, expected = $10::jsonb WHERE id = $1`,
-			id, q.Position, q.Title, q.Statement, q.Points, q.Kind, q.OrderMatters, string(sol), string(chk), string(exp))
+			id, q.Position, q.Title, q.Statement, q.Points, q.Kind, q.OrderMatters, string(sol), string(chk), string(exp)); err == nil {
+			// A task removed from the archive has no record to update.
+			_, err = tx.Exec(ctx,
+				`UPDATE task_archive SET title = $2, statement = $3, points = $4, kind = $5, order_matters = $6, solutions = $7::jsonb,
+				        checks = $8::jsonb, contest_title = $9, contest_kind = $10, schema_id = $11, updated_at = now()
+				 WHERE id = (SELECT archive_id FROM tasks WHERE id = $1)`,
+				id, q.Title, q.Statement, q.Points, q.Kind, q.OrderMatters, string(sol), string(chk), contestTitle, contestKind, schemaID)
+		}
 	}
 	if err != nil {
+		internal(w, r, err)
+		return
+	}
+	if err := tx.Commit(ctx); err != nil {
 		internal(w, r, err)
 		return
 	}
