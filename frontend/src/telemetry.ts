@@ -16,6 +16,16 @@ export interface EditorTelemetry {
 // Gaps between inputs longer than this do not count as active typing.
 const IDLE_GAP_MS = 5000
 
+// Opening the schema in a new tab hides this one; that leave is the app's own
+// doing, not the participant leaving the task. The tracker skips the whole
+// episode (the hide and the matching return), so the jury sees no switch.
+let ignoreHideUntil = 0
+
+/** Call right before opening a tab: the next hide within a moment is not counted. */
+export function ignoreNextVisibility() {
+  ignoreHideUntil = Date.now() + 500
+}
+
 /** Accumulates how the participant filled the editor for one task. */
 export class EditorTracker {
   private readonly startedAt = Date.now()
@@ -50,10 +60,16 @@ export class EditorTracker {
 
   /** Tracks the times the tab was hidden and the total time away. */
   visibility(hidden: boolean) {
-    if (hidden && this.hiddenAt === null) {
-      this.hiddenAt = Date.now()
-      this.data.switches += 1
-    } else if (!hidden && this.hiddenAt !== null) {
+    if (hidden) {
+      if (Date.now() < ignoreHideUntil) {
+        ignoreHideUntil = 0
+        return // the schema tab was opened, not the participant leaving
+      }
+      if (this.hiddenAt === null) {
+        this.hiddenAt = Date.now()
+        this.data.switches += 1
+      }
+    } else if (this.hiddenAt !== null) {
       this.data.hiddenMs += Date.now() - this.hiddenAt
       this.hiddenAt = null
     }

@@ -20,7 +20,7 @@ import SqlEditor from '../../components/SqlEditor'
 import ResultTable from '../../components/ResultTable'
 import ScriptOutput from '../../components/ScriptOutput'
 import SchemaDiagram from '../../components/SchemaDiagram'
-import { EditorTracker } from '../../telemetry'
+import { EditorTracker, ignoreNextVisibility } from '../../telemetry'
 import { StatusChip } from './Submissions'
 
 function ScoreChip({ task }: { task: Task }) {
@@ -267,6 +267,11 @@ export default function Tasks(props: { contest: Contest; tasks: Task[]; schema?:
   const [params, setParams] = useSearchParams()
   const [showSchema, setShowSchema] = useState(false)
   const selected = tasks.find((x) => String(x.id) === params.get('task')) ?? tasks[0]
+  // The hide of this tab that follows must not count as the participant leaving.
+  const openSchemaInNewTab = () => {
+    ignoreNextVisibility()
+    window.open(`/contests/${props.contest.id}/schema`, '_blank', 'noopener')
+  }
 
   if (!selected) return <Alert severity="info">{t('task.none', { context: props.contest.kind })}</Alert>
   return (
@@ -281,9 +286,12 @@ export default function Tasks(props: { contest: Contest; tasks: Task[]; schema?:
           ))}
         </List>
         {schema && schema.diagramType !== 'none' && (
-          <Box sx={{ p: 1 }}>
+          <Box sx={{ p: 1, display: 'grid', gap: 1 }}>
             <Button fullWidth startIcon={<SchemaIcon />} onClick={() => setShowSchema(true)}>
               {t('schema.show')}
+            </Button>
+            <Button fullWidth startIcon={<OpenInNewIcon />} onClick={openSchemaInNewTab}>
+              {t('schema.openNewTabShort')}
             </Button>
           </Box>
         )}
@@ -302,10 +310,7 @@ export default function Tasks(props: { contest: Contest; tasks: Task[]; schema?:
         >
           <DialogTitle sx={{ display: 'flex', alignItems: 'center' }}>
             <Box sx={{ flexGrow: 1 }}>{t('schema.title', { name: schema.name })}</Box>
-            <IconButton
-              onClick={() => window.open(`/contests/${props.contest.id}/schema`, '_blank', 'noopener')}
-              aria-label={t('schema.openNewTab')}
-            >
+            <IconButton onClick={openSchemaInNewTab} aria-label={t('schema.openNewTab')}>
               <OpenInNewIcon />
             </IconButton>
             <IconButton onClick={() => setShowSchema(false)} aria-label={t('common.close')}>
