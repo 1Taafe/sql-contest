@@ -277,14 +277,6 @@ export default function Tasks(props: { contest: Contest; tasks: Task[]; schema?:
   return (
     <Box sx={{ display: 'grid', gap: 2, gridTemplateColumns: { xs: 'minmax(0, 1fr)', md: '300px minmax(0, 1fr)' }, alignItems: 'start' }}>
       <Paper variant="outlined" sx={{ position: { md: 'sticky' }, top: { md: 80 } }}>
-        <List disablePadding sx={{ maxHeight: { md: 'calc(100vh - 180px)' }, overflow: 'auto' }}>
-          {tasks.map((task) => (
-            <ListItemButton key={task.id} selected={task.id === selected.id} divider onClick={() => setParams({ task: String(task.id) }, { replace: true })}>
-              <ListItemText primary={`${task.position}. ${task.title}`} secondary={t(`task.kindShort.${task.kind}`)} />
-              <ScoreChip task={task} />
-            </ListItemButton>
-          ))}
-        </List>
         {schema && schema.diagramType !== 'none' && (
           <Box sx={{ p: 1, display: 'grid', gap: 1 }}>
             <Button fullWidth startIcon={<SchemaIcon />} onClick={() => setShowSchema(true)}>
@@ -295,6 +287,14 @@ export default function Tasks(props: { contest: Contest; tasks: Task[]; schema?:
             </Button>
           </Box>
         )}
+        <List disablePadding sx={{ maxHeight: { md: 'calc(100vh - 180px)' }, overflow: 'auto' }}>
+          {tasks.map((task) => (
+            <ListItemButton key={task.id} selected={task.id === selected.id} divider onClick={() => setParams({ task: String(task.id) }, { replace: true })}>
+              <ListItemText primary={`${task.position}. ${task.title}`} secondary={t(`task.kindShort.${task.kind}`)} />
+              <ScoreChip task={task} />
+            </ListItemButton>
+          ))}
+        </List>
       </Paper>
       <Paper variant="outlined" sx={{ p: 2 }}>
         {/* The key resets the editor state when another task is chosen. */}
