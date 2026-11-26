@@ -5,7 +5,10 @@ import type { QueryResult } from '../api'
 /** A query result set as returned by the DBMS. */
 export default function ResultTable({ result, maxHeight = 360 }: { result: QueryResult; maxHeight?: number }) {
   const { t } = useTranslation()
-  const shown = result.rows.length
+  // Results saved before the server always sent a list may hold null instead of one.
+  const columns = result.columns ?? []
+  const rows = result.rows ?? []
+  const shown = rows.length
   return (
     <Box>
       <TableContainer sx={{ maxHeight, border: 1, borderColor: 'divider', borderRadius: 1 }}>
@@ -13,7 +16,7 @@ export default function ResultTable({ result, maxHeight = 360 }: { result: Query
           <TableHead>
             <TableRow>
               <TableCell sx={{ color: 'text.secondary', width: '1%' }}>#</TableCell>
-              {result.columns.map((c, i) => (
+              {columns.map((c, i) => (
                 <TableCell key={i} align={c.kind === 'num' ? 'right' : 'left'} sx={{ fontWeight: 600 }}>
                   {c.name}
                 </TableCell>
@@ -21,13 +24,13 @@ export default function ResultTable({ result, maxHeight = 360 }: { result: Query
             </TableRow>
           </TableHead>
           <TableBody>
-            {result.rows.map((row, i) => (
+            {rows.map((row, i) => (
               <TableRow key={i} hover>
                 <TableCell sx={{ color: 'text.secondary' }}>{i + 1}</TableCell>
                 {row.map((cell, j) => (
                   <TableCell
                     key={j}
-                    align={result.columns[j]?.kind === 'num' ? 'right' : 'left'}
+                    align={columns[j]?.kind === 'num' ? 'right' : 'left'}
                     sx={cell === null ? { color: 'text.disabled', fontStyle: 'italic' } : { maxWidth: 480, overflow: 'hidden', textOverflow: 'ellipsis' }}
                   >
                     {cell ?? 'NULL'}

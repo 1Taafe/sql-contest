@@ -1,7 +1,7 @@
-import { lazy, Suspense, useEffect, useState, type ReactNode } from 'react'
+import { Component, lazy, Suspense, useEffect, useState, type ReactNode } from 'react'
 import { Link as RouterLink, Navigate, Outlet, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
 import {
-  AppBar, Box, Button, CircularProgress, Container, Divider, IconButton, ListItemIcon, ListItemText, Menu, MenuItem, Toolbar, Tooltip,
+  Alert, AppBar, Box, Button, CircularProgress, Container, Divider, IconButton, ListItemIcon, ListItemText, Menu, MenuItem, Toolbar, Tooltip,
   Typography,
 } from '@mui/material'
 import { useColorScheme } from '@mui/material/styles'
@@ -33,6 +33,47 @@ export const Loading = () => (
     <CircularProgress />
   </Box>
 )
+
+/**
+ * Keeps a failure of one page from blanking the whole application: the error
+ * is shown in place of the page, under the header. Going to another page
+ * gives it a chance to render.
+ */
+class PageBoundary extends Component<{ resetKey: string; children: ReactNode }, { failed: boolean }> {
+  state = { failed: false }
+
+  static getDerivedStateFromError() {
+    return { failed: true }
+  }
+
+  componentDidUpdate(prev: { resetKey: string }) {
+    if (this.state.failed && prev.resetKey !== this.props.resetKey) this.setState({ failed: false })
+  }
+
+  componentDidCatch(error: unknown) {
+    console.error('page failed to render', error)
+  }
+
+  render() {
+    return this.state.failed ? <PageError /> : this.props.children
+  }
+}
+
+function PageError() {
+  const { t } = useTranslation()
+  return (
+    <Alert
+      severity="error"
+      action={
+        <Button color="inherit" size="small" onClick={() => window.location.reload()}>
+          {t('pageError.reload')}
+        </Button>
+      }
+    >
+      {t('pageError.text')}
+    </Alert>
+  )
+}
 
 function ThemeToggle() {
   const { t } = useTranslation()
@@ -181,7 +222,9 @@ function AppLayout() {
       <Header />
       <Container maxWidth="xl" sx={{ py: 3, flexGrow: 1 }}>
         <Suspense fallback={<Loading />}>
-          <Outlet />
+          <PageBoundary resetKey={location.key}>
+            <Outlet />
+          </PageBoundary>
         </Suspense>
       </Container>
     </Box>

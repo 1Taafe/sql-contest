@@ -287,7 +287,9 @@ func (e *pgEngine) run(ctx context.Context, ns, query string, maxRows int) (*Res
 		return nil, pgError(err)
 	}
 	rr := pc.ExecParams(ctx, fmt.Sprintf("FETCH %d FROM _q", maxRows+1), nil, nil, nil, nil)
-	res := &Result{Rows: [][]*string{}}
+	// SELECT without a select list, e.g. a lone "select", is a row without
+	// columns: the columns are still a list, so that the browser gets [] and not null.
+	res := &Result{Rows: [][]*string{}, Columns: []Column{}}
 	for _, fd := range rr.FieldDescriptions() {
 		res.Columns = append(res.Columns, Column{Name: fd.Name, Kind: pgKind(fd.DataTypeOID)})
 	}
