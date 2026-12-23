@@ -1,6 +1,9 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { Link as RouterLink, useLocation, useNavigate, useSearchParams } from 'react-router-dom'
-import { Alert, Box, Button, Divider, Link, MenuItem, Paper, Stack, TextField, Typography } from '@mui/material'
+import {
+  Alert, Box, Button, Checkbox, Dialog, DialogActions, DialogContent, DialogContentText, DialogTitle, Divider, FormControlLabel, Link,
+  MenuItem, Paper, Stack, TextField, Typography,
+} from '@mui/material'
 import { useTranslation } from 'react-i18next'
 import { api, type Role } from '../api'
 import { errorText, useMe, useRefreshMe } from '../util'
@@ -76,7 +79,7 @@ function GoogleLogo() {
 }
 
 /** Sends the user to Google's consent screen; the server drives the rest. */
-export function GoogleButton({ label, href = '/api/auth/google/start' }: { label: string; href?: string }) {
+export function GoogleButton({ label, href = '/api/auth/google/start', disabled = false }: { label: string; href?: string; disabled?: boolean }) {
   return (
     <Button
       fullWidth
@@ -84,10 +87,55 @@ export function GoogleButton({ label, href = '/api/auth/google/start' }: { label
       variant="outlined"
       sx={{ justifyContent: 'center', textTransform: 'none' }}
       href={href}
+      disabled={disabled}
+      onClick={(e) => {
+        if (disabled) e.preventDefault()
+      }}
     >
       <GoogleLogo />
       {label}
     </Button>
+  )
+}
+
+/** Consent to personal data processing with a dialog explaining what is visible to whom. */
+function ConsentCheckbox({ checked, onChange }: { checked: boolean; onChange: (checked: boolean) => void }) {
+  const { t } = useTranslation()
+  const [open, setOpen] = useState(false)
+  return (
+    <>
+      <FormControlLabel
+        control={<Checkbox checked={checked} onChange={(e) => onChange(e.target.checked)} />}
+        sx={{ alignItems: 'flex-start', m: 0 }}
+        label={
+          <Typography variant="body2" sx={{ pt: 1 }}>
+            {t('auth.consentPrefix')}{' '}
+            <Link
+              component="button"
+              type="button"
+              underline="always"
+              onClick={(e) => {
+                e.preventDefault()
+                e.stopPropagation()
+                setOpen(true)
+              }}
+            >
+              {t('auth.consentPersonalData')}
+            </Link>
+          </Typography>
+        }
+      />
+      <Dialog open={open} onClose={() => setOpen(false)} maxWidth="sm" fullWidth>
+        <DialogTitle>{t('auth.consentTitle')}</DialogTitle>
+        <DialogContent>
+          <DialogContentText>{t('auth.consentText')}</DialogContentText>
+          <DialogContentText sx={{ mt: 2 }}>{t('auth.consentDecline')}</DialogContentText>
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setOpen(false)}>{t('common.close')}</Button>
+        </DialogActions>
+      </Dialog>
+    </>
   )
 }
 
@@ -199,6 +247,7 @@ export function Register() {
   const [profile, setProfile] = useState(emptyProfile)
   const [course, setCourse] = useState('')
   const [group, setGroup] = useState('')
+  const [consent, setConsent] = useState(false)
   const { error, busy, sent, submit } = useAuthSubmit('/')
   if (sent) {
     return (
@@ -211,17 +260,29 @@ export function Register() {
   const badEmail = profile.email.trim() !== '' && !emailValid(profile.email)
   const { emailProps, showEmailError } = useEmailError()
   const accountReady = emailValid(profile.email) && profile.password.length >= 8
-  const complete = accountReady && profile.lastName && profile.firstName && course && group
+  const complete = accountReady && profile.lastName && profile.firstName && course && group && consent
   const set = (name: keyof Profile, value: string) => setProfile({ ...profile, [name]: value })
+  const submitRegistration = submit(() => api('POST', '/auth/register', { ...profile, course: Number(course), group }))
   return (
-    <AuthCard title={t('auth.registerTitle')} onSubmit={submit(() => api('POST', '/auth/register', { ...profile, course: Number(course), group }))}>
+    <AuthCard
+      title={t('auth.registerTitle')}
+      onSubmit={(e) => {
+        if (!complete || !consent) {
+          e.preventDefault()
+          return
+        }
+        void submitRegistration(e)
+      }}
+    >
       {error && <Alert severity="error">{error}</Alert>}
       {googleEnabled && (
         <>
-          <GoogleButton label={t('auth.googleRegister')} />
+          <GoogleButton label={t('auth.googleRegister')} disabled={!consent} />
+          <ConsentCheckbox checked={consent} onChange={setConsent} />
           <OrDivider />
         </>
       )}
+      {!googleEnabled && <ConsentCheckbox checked={consent} onChange={setConsent} />}
       <TextField
         label={t('auth.email')}
         type="email"
@@ -257,7 +318,7 @@ export function Register() {
           </Stack>
         </>
       )}
-      <Button type="submit" variant="contained" size="large" disabled={busy || !complete}>
+      <Button type="submit" variant="contained" size="large" disabled={busy || !complete || !consent}>
         {t('auth.register')}
       </Button>
       <Typography variant="body2">
@@ -283,6 +344,7 @@ export function GoogleFinish() {
   const [middleName, setMiddleName] = useState('')
   const [course, setCourse] = useState('')
   const [group, setGroup] = useState('')
+  const [consent, setConsent] = useState(false)
   const started = useRef(false)
 
   // Prefill from the profile stored by the Google callback once it arrives.
@@ -302,8 +364,10 @@ export function GoogleFinish() {
 
   if (loading || !user) return <AuthCard title={t('auth.googleTitle')} />
 
+  const complete = lastName.trim() && firstName.trim() && course && group.trim() && consent
   const save = async (e: FormEvent) => {
     e.preventDefault()
+    if (!complete || !consent) return
     setBusy(true)
     setError('')
     try {
@@ -316,7 +380,6 @@ export function GoogleFinish() {
       setBusy(false)
     }
   }
-  const complete = lastName.trim() && firstName.trim() && course && group.trim()
   return (
     <AuthCard title={t('auth.googleTitle')} onSubmit={save}>
       <Alert severity="info">{t('auth.googleHint', { email: user.email })}</Alert>
@@ -332,7 +395,8 @@ export function GoogleFinish() {
         </TextField>
         <TextField label={t('auth.group')} value={group} onChange={(e) => setGroup(e.target.value)} required fullWidth />
       </Stack>
-      <Button type="submit" variant="contained" size="large" disabled={busy || !complete}>
+      <ConsentCheckbox checked={consent} onChange={setConsent} />
+      <Button type="submit" variant="contained" size="large" disabled={busy || !complete || !consent}>
         {t('auth.googleFinish')}
       </Button>
     </AuthCard>
@@ -373,6 +437,7 @@ export function Invite() {
   const [profile, setProfile] = useState(emptyProfile)
   const [checkError, setCheckError] = useState('')
   const [checking, setChecking] = useState(false)
+  const [consent, setConsent] = useState(false)
   const { error, busy, sent, submit } = useAuthSubmit('/')
 
   const check = async (e: FormEvent) => {
@@ -418,20 +483,36 @@ export function Invite() {
       </AuthCard>
     )
   }
-  const complete = profile.email && profile.password.length >= 8 && profile.lastName && profile.firstName
+  const complete = profile.email && profile.password.length >= 8 && profile.lastName && profile.firstName && consent
+  const submitInvite = submit(() => api('POST', '/auth/invite/register', { ...profile, code }))
   return (
-    <AuthCard title={t('auth.inviteTitle')} onSubmit={submit(() => api('POST', '/auth/invite/register', { ...profile, code }))}>
+    <AuthCard
+      title={t('auth.inviteTitle')}
+      onSubmit={(e) => {
+        if (!complete || !consent) {
+          e.preventDefault()
+          return
+        }
+        void submitInvite(e)
+      }}
+    >
       <Alert severity="info">{t('auth.inviteRole', { role: t(`roles.${role}`) })}</Alert>
       {googleError && <Alert severity="error">{t(`errors.${googleError}`, { defaultValue: googleError })}</Alert>}
       {error && <Alert severity="error">{error}</Alert>}
       {googleEnabled && (
         <>
-          <GoogleButton label={t('auth.inviteGoogle')} href={`/api/auth/google/invite?code=${encodeURIComponent(code.trim().toUpperCase())}`} />
+          <GoogleButton
+            label={t('auth.inviteGoogle')}
+            href={`/api/auth/google/invite?code=${encodeURIComponent(code.trim().toUpperCase())}`}
+            disabled={!consent}
+          />
+          <ConsentCheckbox checked={consent} onChange={setConsent} />
           <OrDivider />
         </>
       )}
+      {!googleEnabled && <ConsentCheckbox checked={consent} onChange={setConsent} />}
       <ProfileFields value={profile} onChange={setProfile} />
-      <Button type="submit" variant="contained" size="large" disabled={busy || !complete}>
+      <Button type="submit" variant="contained" size="large" disabled={busy || !complete || !consent}>
         {t('auth.createAccount')}
       </Button>
     </AuthCard>
