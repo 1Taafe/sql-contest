@@ -75,15 +75,15 @@ func (s *Server) handleSubmissions(w http.ResponseWriter, r *http.Request, _ *Us
 func (s *Server) handleSubmission(w http.ResponseWriter, r *http.Request, _ *User) {
 	var row submissionRow
 	var answer, errText, statement, kind, comment string
-	var result, solutions, checks, expected, telemetry []byte
+	var result, solutions, checks, options, expected, telemetry []byte
 	var points, autoScore int
 	var manual *int
-	var orderMatters bool
-	dest := append(row.dest(), &answer, &errText, &result, &telemetry, &statement, &kind, &points, &orderMatters, &solutions, &checks, &expected,
-		&autoScore, &manual, &comment)
+	var orderMatters, multiple bool
+	dest := append(row.dest(), &answer, &errText, &result, &telemetry, &statement, &kind, &points, &orderMatters, &solutions, &checks, &options,
+		&multiple, &expected, &autoScore, &manual, &comment)
 	err := s.db.QueryRow(r.Context(),
 		`SELECT `+submissionColumns+`, s.answer, s.error, s.result, s.telemetry, t.statement, t.kind, t.points, t.order_matters, t.solutions,
-		        t.checks, t.expected, COALESCE(r.auto_score, 0), r.manual_score, COALESCE(r.comment, '')
+		        t.checks, t.options, t.multiple, t.expected, COALESCE(r.auto_score, 0), r.manual_score, COALESCE(r.comment, '')
 		 FROM submissions s JOIN users u ON u.id = s.user_id JOIN tasks t ON t.id = s.task_id
 		 LEFT JOIN results r ON r.task_id = s.task_id AND r.user_id = s.user_id
 		 WHERE s.id = $1`, pathID(r, "id")).Scan(dest...)
@@ -98,10 +98,17 @@ func (s *Server) handleSubmission(w http.ResponseWriter, r *http.Request, _ *Use
 	var sols, chks map[string]string
 	_ = json.Unmarshal(solutions, &sols)
 	_ = json.Unmarshal(checks, &chks)
+	taskResp := map[string]any{"statement": statement, "kind": kind, "points": points, "orderMatters": orderMatters,
+		"manual": kind == "text" || (kind == "script" && len(chks) == 0)}
+	if kind == "choice" {
+		var opts []choiceOption
+		_ = json.Unmarshal(options, &opts)
+		taskResp["options"] = opts
+		taskResp["multiple"] = multiple
+	}
 	resp := map[string]any{
 		"submission": row, "answer": answer, "error": errText, "result": json.RawMessage(orNull(result)),
-		"task": map[string]any{"statement": statement, "kind": kind, "points": points, "orderMatters": orderMatters,
-			"manual": kind == "text" || (kind == "script" && len(chks) == 0)},
+		"task":      taskResp,
 		"grade":     map[string]any{"autoScore": autoScore, "manualScore": manual, "comment": comment},
 		"telemetry": json.RawMessage(orNull(telemetry)), // editing telemetry behind the suspicion flags
 	}

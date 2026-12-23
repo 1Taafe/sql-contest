@@ -199,6 +199,44 @@ function ScriptSubmission({ d }: { d: SubmissionDetail }) {
   )
 }
 
+/** A choice task submission: all options with what the participant picked and what is correct. */
+function ChoiceSubmission({ d }: { d: SubmissionDetail }) {
+  const { t } = useTranslation()
+  const options = d.task.options ?? []
+  let selected: number[] = []
+  try {
+    const parsed: unknown = JSON.parse(d.answer)
+    if (Array.isArray(parsed)) selected = parsed.filter((n): n is number => Number.isInteger(n))
+  } catch {
+    // An older or malformed answer is shown as no selection.
+  }
+  return (
+    <Paper variant="outlined" sx={{ p: 2 }}>
+      <Typography variant="subtitle2" color="text.secondary">
+        {t('sub.answer')}
+      </Typography>
+      <Stack spacing={1} sx={{ mt: 1 }}>
+        {options.map((o, i) => {
+          const chosen = selected.includes(i)
+          const correct = !!o.correct
+          return (
+            <Stack key={i} direction="row" spacing={1} sx={{ alignItems: 'center', flexWrap: 'wrap' }}>
+              <Typography sx={{ flexGrow: 1 }}>{o.text}</Typography>
+              {chosen && <Chip size="small" color={correct ? 'success' : 'error'} label={t('sub.chosenOption')} />}
+              {correct && <Chip size="small" color="success" variant="outlined" label={t('sub.correctOption')} />}
+            </Stack>
+          )
+        })}
+      </Stack>
+      {d.submission.status === 'wrong' && d.error && (
+        <Alert severity="warning" sx={{ mt: 2 }}>
+          {t(`sub.reason.${d.error}`, { defaultValue: d.error })}
+        </Alert>
+      )}
+    </Paper>
+  )
+}
+
 export function SubmissionDialog({ contestId, id, onClose }: { contestId: number; id: number; onClose: () => void }) {
   const { t } = useTranslation()
   const fmt = useFormat()
@@ -225,13 +263,20 @@ export function SubmissionDialog({ contestId, id, onClose }: { contestId: number
         {d && (
           <Stack spacing={2}>
             <Typography variant="body2" color="text.secondary">
-              {[d.submission.group, fmt.dateTimeSec(d.submission.createdAt), d.submission.dbms && t(`dbms.${d.submission.dbms}`), d.task.kind !== 'text' && t('task.duration', { ms: d.submission.durationMs })]
+              {[
+                d.submission.group,
+                fmt.dateTimeSec(d.submission.createdAt),
+                d.submission.dbms && t(`dbms.${d.submission.dbms}`),
+                (d.task.kind === 'sql' || d.task.kind === 'script') && t('task.duration', { ms: d.submission.durationMs }),
+              ]
                 .filter(Boolean)
                 .join(' · ')}
             </Typography>
             <TelemetryPanel detail={d} />
             <Typography sx={{ whiteSpace: 'pre-wrap' }}>{d.task.statement}</Typography>
-            {d.task.kind === 'text' ? (
+            {d.task.kind === 'choice' ? (
+              <ChoiceSubmission d={d} />
+            ) : d.task.kind === 'text' ? (
               <Paper variant="outlined" sx={{ p: 2 }}>
                 <Typography variant="subtitle2" color="text.secondary">
                   {t('sub.answer')}

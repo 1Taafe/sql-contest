@@ -17,7 +17,7 @@ import { Loading } from '../App'
 import SqlEditor from '../components/SqlEditor'
 
 const pageSize = 50
-const kinds: TaskKind[] = ['sql', 'script', 'text']
+const kinds: TaskKind[] = ['sql', 'script', 'text', 'choice']
 const dbmsList: Dbms[] = ['postgres', 'oracle']
 const excerpt = { maxWidth: 720, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' } as const
 
@@ -25,7 +25,8 @@ const excerpt = { maxWidth: 720, whiteSpace: 'nowrap', overflow: 'hidden', textO
 export function archiveTemplate(a: ArchiveTask): Task {
   return {
     id: 0, position: 0, title: a.title, statement: a.statement, points: a.points, kind: a.kind, orderMatters: a.orderMatters,
-    manual: a.manual, dbms: a.dbms, solutions: a.solutions, checks: a.checks, attempts: 0,
+    manual: a.manual, dbms: a.dbms, solutions: a.solutions, checks: a.checks, options: a.options, multiple: a.multiple,
+    attempts: 0,
   }
 }
 
@@ -55,11 +56,14 @@ function toggle(set: Set<number>, id: number): Set<number> {
   return next
 }
 
+/** sql and script tasks need the schema of the contest; text and choice tasks do not. */
+const needsSchema = (kind: TaskKind) => kind === 'sql' || kind === 'script'
+
 /** Why a task of the archive cannot be added to the contest; undefined when it can. */
 function reason(a: ArchiveTask, contest: Contest): 'added' | 'examOnly' | 'schema' | undefined {
   if (a.inContest) return 'added'
   if (a.kind === 'script' && contest.kind !== 'exam') return 'examOnly'
-  if (a.kind !== 'text' && contest.schemaId === null) return 'schema'
+  if (needsSchema(a.kind) && contest.schemaId === null) return 'schema'
   return undefined
 }
 
@@ -67,7 +71,7 @@ function reason(a: ArchiveTask, contest: Contest): 'added' | 'examOnly' | 'schem
 function SchemaCell({ task, contest }: { task: ArchiveTask; contest?: Contest }) {
   const { t } = useTranslation()
   const why = contest ? reason(task, contest) : undefined
-  const otherSchema = !!contest && task.kind !== 'text' && task.schemaId !== null && contest.schemaId !== null && task.schemaId !== contest.schemaId
+  const otherSchema = !!contest && needsSchema(task.kind) && task.schemaId !== null && contest.schemaId !== null && task.schemaId !== contest.schemaId
   return (
     <Stack direction="row" spacing={1} sx={{ alignItems: 'center', flexWrap: 'wrap' }}>
       {task.schemaId === null ? (
@@ -91,9 +95,14 @@ function KindCell({ task }: { task: ArchiveTask }) {
   return (
     <>
       {t(`task.kindShort.${task.kind}`)}
-      {task.kind !== 'text' && (
+      {needsSchema(task.kind) && (
         <Typography variant="body2" color="text.secondary">
           {[...(task.kind === 'script' ? [t(task.manual ? 'admin.checkedByJury' : 'admin.checkedAuto')] : []), ...task.dbms.map((d) => t(`dbms.${d}`))].join(', ')}
+        </Typography>
+      )}
+      {task.kind === 'choice' && (
+        <Typography variant="body2" color="text.secondary">
+          {t(task.multiple ? 'admin.multipleChoiceShort' : 'admin.singleChoiceShort')}
         </Typography>
       )}
     </>
@@ -270,13 +279,31 @@ function ArchiveViewDialog({ id, onAdd, onClose }: { id: number; onAdd: () => vo
             <Stack direction="row" spacing={1} sx={{ alignItems: 'center', flexWrap: 'wrap' }}>
               <Chip size="small" label={t(`task.kindShort.${a.kind}`)} />
               <Chip size="small" label={t('task.points', { count: a.points })} />
-              {a.kind !== 'sql' && <Chip size="small" variant="outlined" label={t(a.manual ? 'admin.checkedByJury' : 'admin.checkedAuto')} />}
+              {(a.kind === 'text' || a.kind === 'script') && (
+                <Chip size="small" variant="outlined" label={t(a.manual ? 'admin.checkedByJury' : 'admin.checkedAuto')} />
+              )}
+              {a.kind === 'choice' && (
+                <Chip size="small" variant="outlined" label={t(a.multiple ? 'admin.multipleChoiceShort' : 'admin.singleChoiceShort')} />
+              )}
             </Stack>
             <Typography variant="body2" color="text.secondary">
               {t('archive.from')}: {a.contestTitle} · {t(`contest.kind.${a.contestKind}`)}
               {a.schemaId !== null && ` · ${t('archive.schema')}: ${a.schemaName ?? t('archive.schemaDeleted')}`}
             </Typography>
             <Typography sx={{ whiteSpace: 'pre-wrap' }}>{a.statement}</Typography>
+            {a.kind === 'choice' && (
+              <Box>
+                <Typography {...label}>{t('admin.answerOptions')}</Typography>
+                <Stack spacing={1}>
+                  {(a.options ?? []).map((o, i) => (
+                    <Stack key={i} direction="row" spacing={1} sx={{ alignItems: 'center' }}>
+                      <Typography sx={{ flexGrow: 1 }}>{o.text}</Typography>
+                      {o.correct && <Chip size="small" color="success" variant="outlined" label={t('admin.correctOption')} />}
+                    </Stack>
+                  ))}
+                </Stack>
+              </Box>
+            )}
             {a.kind === 'sql' &&
               dbmsList
                 .filter((d) => a.solutions?.[d])

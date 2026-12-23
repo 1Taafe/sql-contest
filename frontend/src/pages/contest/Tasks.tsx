@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import {
-  Accordion, AccordionDetails, AccordionSummary, Alert, Box, Button, Chip, Dialog, DialogContent, DialogTitle, IconButton, List,
-  ListItemButton, ListItemText, MenuItem, Paper, Stack, TextField, Tooltip, Typography,
+  Accordion, AccordionDetails, AccordionSummary, Alert, Box, Button, Checkbox, Chip, Dialog, DialogContent, DialogTitle,
+  FormControlLabel, IconButton, List, ListItemButton, ListItemText, MenuItem, Paper, Radio, RadioGroup, Stack, TextField, Tooltip,
+  Typography,
 } from '@mui/material'
 import PlayArrowIcon from '@mui/icons-material/PlayArrow'
 import SendIcon from '@mui/icons-material/Send'
@@ -47,14 +48,14 @@ function ScriptOutcomeView({ out }: { out: ScriptOutcome | SubmitOutcome }) {
   )
 }
 
-function Outcome({ out }: { out: RunOutcome | SubmitOutcome | ScriptOutcome }) {
+function Outcome({ out, kind }: { out: RunOutcome | SubmitOutcome | ScriptOutcome; kind: Task['kind'] }) {
   const { t } = useTranslation()
   if ('outputs' in out || ('script' in out && out.script)) return <ScriptOutcomeView out={out as ScriptOutcome | SubmitOutcome} />
   const status = 'status' in out ? out.status : null
   return (
     <Stack spacing={1}>
       {status === 'accepted' && <Alert severity="success">{t('task.accepted', { count: (out as SubmitOutcome).score })}</Alert>}
-      {status === 'wrong' && <Alert severity="warning">{t('task.wrong')}</Alert>}
+      {status === 'wrong' && <Alert severity="warning">{t(kind === 'choice' ? 'task.wrongChoice' : 'task.wrong')}</Alert>}
       {status === 'pending' && <Alert severity="info">{t('task.textSent')}</Alert>}
       {out.errorCode && <Alert severity="error">{t(`errors.${out.errorCode}`, { defaultValue: out.errorCode })}</Alert>}
       {out.dbError && (
@@ -72,6 +73,15 @@ function Outcome({ out }: { out: RunOutcome | SubmitOutcome | ScriptOutcome }) {
   )
 }
 
+function parseChoiceAnswer(answer: string): number[] {
+  try {
+    const parsed: unknown = JSON.parse(answer)
+    return Array.isArray(parsed) ? parsed.filter((n): n is number => Number.isInteger(n)) : []
+  } catch {
+    return []
+  }
+}
+
 function Solve({ contest, task, canSubmit, state }: { contest: Contest; task: Task; schema?: SchemaInfo; canSubmit: boolean; state: ContestState }) {
   const { t } = useTranslation()
   const fmt = useFormat()
@@ -81,8 +91,13 @@ function Solve({ contest, task, canSubmit, state }: { contest: Contest; task: Ta
   const runPause = usePause('run')
   const submitPause = usePause('submit')
   const available = task.dbms
+  const options = task.options ?? []
   const draftKey = `draft:${user?.id}:${task.id}`
+  const choiceDraftKey = `choice-draft:${user?.id}:${task.id}`
   const [text, setText] = useState(() => readStored(draftKey))
+  const [selected, setSelected] = useState<number[]>(() =>
+    parseChoiceAnswer(readStored(choiceDraftKey)).filter((n) => n >= 0 && n < options.length),
+  )
   const [dbms, setDbms] = useState<Dbms | ''>(() => {
     const saved = readStored('dbms') as Dbms
     return available.includes(saved) ? saved : (available[0] ?? '')
@@ -94,12 +109,19 @@ function Solve({ contest, task, canSubmit, state }: { contest: Contest; task: Ta
   const tracker = trackerRef.current
   const isSql = task.kind === 'sql' || task.kind === 'script'
   const isScript = task.kind === 'script'
+  const isChoice = task.kind === 'choice'
   const canRun = isSql && (isStaff || state === 'running')
   const limit = contest.maxAttempts
   const exhausted = limit !== null && task.attempts >= limit
+  const answer = isChoice ? JSON.stringify([...selected].sort((a, b) => a - b)) : text
 
   // Drafts survive a page reload and an accidental tab close.
-  useEffect(() => writeStored(draftKey, text), [draftKey, text])
+  useEffect(() => {
+    if (!isChoice) writeStored(draftKey, text)
+  }, [draftKey, isChoice, text])
+  useEffect(() => {
+    if (isChoice) writeStored(choiceDraftKey, selected.length ? JSON.stringify(selected) : '')
+  }, [choiceDraftKey, isChoice, selected])
 
   // Count the times the participant left the tab while solving.
   useEffect(() => {
@@ -122,7 +144,12 @@ function Solve({ contest, task, canSubmit, state }: { contest: Contest; task: Ta
   })
   const submit = useMutation({
     // Telemetry goes with the submission: the jury sees how the query was written.
-    mutationFn: () => api<SubmitOutcome>('POST', `/tasks/${task.id}/submit`, { dbms, answer: text, ...(isSql ? { telemetry: tracker.snapshot() } : {}) }),
+    mutationFn: () =>
+      api<SubmitOutcome>('POST', `/tasks/${task.id}/submit`, {
+        dbms: isChoice ? '' : dbms,
+        answer,
+        ...(isSql ? { telemetry: tracker.snapshot() } : {}),
+      }),
     onMutate: () => startPause('submit', submitIntervalMs),
     onSuccess: (res) => {
       setOut(res)
@@ -133,7 +160,7 @@ function Solve({ contest, task, canSubmit, state }: { contest: Contest; task: Ta
     onError: fail,
   })
   const busy = run.isPending || submit.isPending
-  const ready = text.trim() !== '' && (!isSql || dbms !== '')
+  const ready = isChoice ? selected.length > 0 : text.trim() !== '' && (!isSql || dbms !== '')
   const submitButton = (
     <Button variant="contained" startIcon={<SendIcon />} disabled={!canSubmit || !ready || busy || exhausted || submitPause > 0} onClick={() => submit.mutate()}>
       {submitPause > 0 ? t('task.submitIn', { seconds: submitPause }) : t('task.submit')}
@@ -210,6 +237,49 @@ function Solve({ contest, task, canSubmit, state }: { contest: Contest; task: Ta
             {attemptsNote}
           </Stack>
         </>
+      ) : isChoice ? (
+        <>
+          <Paper variant="outlined" sx={{ p: 2 }}>
+            <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>
+              {t(task.multiple ? 'task.choiceMultipleHint' : 'task.choiceSingleHint')}
+            </Typography>
+            {task.multiple ? (
+              <Stack>
+                {options.map((o, i) => (
+                  <FormControlLabel
+                    key={i}
+                    control={
+                      <Checkbox
+                        checked={selected.includes(i)}
+                        onChange={(e) =>
+                          setSelected((prev) =>
+                            e.target.checked
+                              ? [...prev, i].sort((a, b) => a - b)
+                              : prev.filter((n) => n !== i),
+                          )
+                        }
+                      />
+                    }
+                    label={o.text}
+                  />
+                ))}
+              </Stack>
+            ) : (
+              <RadioGroup
+                value={selected.length ? String(selected[0]) : ''}
+                onChange={(e) => setSelected([Number(e.target.value)])}
+              >
+                {options.map((o, i) => (
+                  <FormControlLabel key={i} value={String(i)} control={<Radio />} label={o.text} />
+                ))}
+              </RadioGroup>
+            )}
+          </Paper>
+          <Stack direction="row" spacing={1} sx={{ alignItems: 'center', flexWrap: 'wrap', rowGap: 1 }}>
+            {submitButton}
+            {attemptsNote}
+          </Stack>
+        </>
       ) : (
         <>
           <TextField
@@ -233,26 +303,47 @@ function Solve({ contest, task, canSubmit, state }: { contest: Contest; task: Ta
         </Typography>
       )}
 
-      {out && <Outcome out={out} />}
+      {out && <Outcome out={out} kind={task.kind} />}
 
       {subs.data && subs.data.length > 0 && (
         <Accordion variant="outlined" disableGutters>
           <AccordionSummary expandIcon={<ExpandMoreIcon />}>{t('task.mySubmissions', { count: subs.data.length })}</AccordionSummary>
           <AccordionDetails sx={{ p: 0 }}>
             <List dense disablePadding>
-              {subs.data.map((s) => (
-                <ListItemButton key={s.id} divider onClick={() => setText(s.answer)} title={t('task.loadAnswer')}>
-                  <ListItemText
-                    primary={
-                      <Box component="span" sx={{ fontFamily: 'monospace', fontSize: 13, display: 'block', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                        {s.answer.replace(/\s+/g, ' ')}
-                      </Box>
-                    }
-                    secondary={`${fmt.dateTimeSec(s.createdAt)}${s.dbms ? ' · ' + t(`dbms.${s.dbms}`) : ''}`}
-                  />
-                  <StatusChip status={s.status} />
-                </ListItemButton>
-              ))}
+              {subs.data.map((s) => {
+                const choiceText = isChoice
+                  ? parseChoiceAnswer(s.answer)
+                      .map((n) => options[n]?.text)
+                      .filter(Boolean)
+                      .join(', ')
+                  : ''
+                return (
+                  <ListItemButton
+                    key={s.id}
+                    divider
+                    onClick={() => {
+                      if (isChoice) {
+                        setSelected(
+                          parseChoiceAnswer(s.answer).filter((n) => n >= 0 && n < options.length),
+                        )
+                      } else {
+                        setText(s.answer)
+                      }
+                    }}
+                    title={t(isChoice ? 'task.loadChoiceAnswer' : 'task.loadAnswer')}
+                  >
+                    <ListItemText
+                      primary={
+                        <Box component="span" sx={{ fontFamily: isChoice ? undefined : 'monospace', fontSize: isChoice ? 14 : 13, display: 'block', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                          {isChoice ? choiceText || s.answer : s.answer.replace(/\s+/g, ' ')}
+                        </Box>
+                      }
+                      secondary={`${fmt.dateTimeSec(s.createdAt)}${s.dbms ? ' · ' + t(`dbms.${s.dbms}`) : ''}`}
+                    />
+                    <StatusChip status={s.status} />
+                  </ListItemButton>
+                )
+              })}
             </List>
           </AccordionDetails>
         </Accordion>

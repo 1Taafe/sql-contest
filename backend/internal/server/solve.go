@@ -35,6 +35,8 @@ type taskInfo struct {
 	OrderMatters   bool
 	Solutions      map[string]string
 	Checks         map[string]string            // script tasks: check scripts by DBMS
+	Options        []choiceOption               // choice tasks
+	Multiple       bool                         // choice tasks
 	Expected       map[string]*sandbox.Result   // sql tasks
 	ScriptExpected map[string][]*sandbox.Result // script tasks: results of the check after the reference
 	StartsAt       time.Time
@@ -51,13 +53,13 @@ func (s *Server) loadTask(r *http.Request, id int64) (*taskInfo, error) {
 		return v.(*taskInfo), nil
 	}
 	t := &taskInfo{ID: id, until: time.Now().Add(taskCacheTTL)}
-	var solutions, checks, expected []byte
+	var solutions, checks, options, expected []byte
 	err := s.db.QueryRow(r.Context(),
-		`SELECT t.contest_id, c.schema_id, t.kind, t.points, t.order_matters, t.solutions, t.checks, t.expected, c.starts_at, c.ends_at,
-		        c.is_published, c.max_attempts
+		`SELECT t.contest_id, c.schema_id, t.kind, t.points, t.order_matters, t.solutions, t.checks, t.options, t.multiple,
+		        t.expected, c.starts_at, c.ends_at, c.is_published, c.max_attempts
 		 FROM tasks t JOIN contests c ON c.id = t.contest_id WHERE t.id = $1`, id).
-		Scan(&t.ContestID, &t.SchemaID, &t.Kind, &t.Points, &t.OrderMatters, &solutions, &checks, &expected, &t.StartsAt, &t.EndsAt,
-			&t.Published, &t.MaxAttempts)
+		Scan(&t.ContestID, &t.SchemaID, &t.Kind, &t.Points, &t.OrderMatters, &solutions, &checks, &options, &t.Multiple,
+			&expected, &t.StartsAt, &t.EndsAt, &t.Published, &t.MaxAttempts)
 	if err != nil {
 		return nil, err
 	}
@@ -65,6 +67,9 @@ func (s *Server) loadTask(r *http.Request, id int64) (*taskInfo, error) {
 		return nil, err
 	}
 	if err := json.Unmarshal(checks, &t.Checks); err != nil {
+		return nil, err
+	}
+	if err := json.Unmarshal(options, &t.Options); err != nil {
 		return nil, err
 	}
 	if t.Kind == "script" {
@@ -312,7 +317,7 @@ func (s *Server) handleRun(w http.ResponseWriter, r *http.Request, u *User) {
 	if t == nil {
 		return
 	}
-	if t.Kind == "text" || t.SchemaID == nil || !slices.Contains(t.usableDBMS(), q.DBMS) {
+	if t.Kind == "text" || t.Kind == "choice" || t.SchemaID == nil || !slices.Contains(t.usableDBMS(), q.DBMS) {
 		fail(w, http.StatusBadRequest, "dbms_unavailable")
 		return
 	}
@@ -362,9 +367,19 @@ func (s *Server) handleSubmit(w http.ResponseWriter, r *http.Request, u *User) {
 		fail(w, http.StatusBadRequest, "query_too_long")
 		return
 	}
-	if t.Kind != "text" && (t.SchemaID == nil || !slices.Contains(t.usableDBMS(), q.DBMS)) {
+	if t.Kind != "text" && t.Kind != "choice" && (t.SchemaID == nil || !slices.Contains(t.usableDBMS(), q.DBMS)) {
 		fail(w, http.StatusBadRequest, "dbms_unavailable")
 		return
+	}
+	var selectedChoices []int
+	if t.Kind == "choice" {
+		var ok bool
+		if selectedChoices, ok = parseChoiceAnswer(q.Answer, len(t.Options), t.Multiple); !ok {
+			fail(w, http.StatusBadRequest, "choice_answer_invalid")
+			return
+		}
+		canonical, _ := json.Marshal(selectedChoices)
+		q.Answer = string(canonical)
 	}
 	if !s.limiter.allow("submit:"+itoa(u.ID), s.curLimits().submitInterval()) {
 		fail(w, http.StatusTooManyRequests, "rate_limited")
@@ -393,6 +408,13 @@ func (s *Server) handleSubmit(w http.ResponseWriter, r *http.Request, u *User) {
 	var script *scriptOutcome
 	var stored []byte
 	switch t.Kind {
+	case "choice":
+		q.DBMS = ""
+		if choiceCorrect(t.Options, selectedChoices) {
+			status, score = "accepted", t.Points
+		} else {
+			status, errText = "wrong", "choice_mismatch"
+		}
 	case "script":
 		check := ""
 		if !t.manual() {
@@ -455,7 +477,7 @@ func (s *Server) handleSubmit(w http.ResponseWriter, r *http.Request, u *User) {
 	// Editing telemetry of the SQL editor: stored with the submission and
 	// turned into suspicion flags for the jury. Never shown to participants.
 	var telemetry, suspicion []byte
-	if q.Telemetry != nil && t.Kind != "text" {
+	if q.Telemetry != nil && (t.Kind == "sql" || t.Kind == "script") {
 		q.Telemetry.sane()
 		telemetry = marshalJSON(q.Telemetry)
 		if sus := computeSuspicion(q.Telemetry, len([]rune(q.Answer))); sus != nil {

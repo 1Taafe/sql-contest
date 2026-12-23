@@ -97,8 +97,14 @@ export interface Contest {
   participants: number
 }
 
-/** sql: a SELECT query; script: any statements, run on a clean copy of the schema; text: graded by hand. */
-export type TaskKind = 'sql' | 'script' | 'text'
+/** sql: a SELECT query; script: any statements, run on a clean copy of the schema; text: graded by hand; choice: answer options. */
+export type TaskKind = 'sql' | 'script' | 'text' | 'choice'
+
+/** An answer option of a choice task. Correct is known only to staff. */
+export interface ChoiceOption {
+  text: string
+  correct?: boolean
+}
 
 export interface Task {
   id: number
@@ -115,6 +121,10 @@ export interface Task {
   solutions?: Partial<Record<Dbms, string>>
   /** Check scripts of a script task (staff only). */
   checks?: Partial<Record<Dbms, string>>
+  /** Answer options of a choice task (correct flags: staff only). */
+  options?: ChoiceOption[]
+  /** Choice task: several options may be correct. */
+  multiple?: boolean
   /** Submissions the user has made. */
   attempts: number
   my?: { score: number; pending: boolean; comment?: string }
@@ -150,6 +160,9 @@ export interface ArchiveTask {
   orderMatters: boolean
   solutions?: Partial<Record<Dbms, string>>
   checks?: Partial<Record<Dbms, string>>
+  /** Answer options of a choice task and whether several may be correct. */
+  options?: ChoiceOption[]
+  multiple?: boolean
   /** The contest the record came from. */
   contestTitle: string
   contestKind: ContestKind
@@ -280,7 +293,16 @@ export interface SubmissionDetail {
   /** The query result of an sql task, what the script did for a script task. */
   result: QueryResult | ScriptOutcome | null
   telemetry?: TelemetryInfo | null
-  task: { statement: string; kind: TaskKind; points: number; orderMatters: boolean; manual: boolean }
+  task: {
+    statement: string
+    kind: TaskKind
+    points: number
+    orderMatters: boolean
+    manual: boolean
+    /** Choice task: answer options with correct flags. */
+    options?: ChoiceOption[]
+    multiple?: boolean
+  }
   grade: { autoScore: number; manualScore: number | null; comment: string }
   /** sql: the reference query and its result; script: the reference script, the check and its results after the reference. */
   reference?: { dbms: Dbms; sql: string; result?: QueryResult | null; check?: string; results?: QueryResult[] }

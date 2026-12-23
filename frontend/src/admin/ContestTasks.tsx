@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react'
 import { Link as RouterLink, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import {
-  Alert, Box, Button, Chip, Dialog, DialogActions, DialogContent, DialogTitle, FormControlLabel, IconButton, MenuItem, Paper, Stack,
-  Switch, Tab, Table, TableBody, TableCell, TableContainer, TableHead, TableRow, Tabs, TextField, Tooltip, Typography,
+  Alert, Box, Button, Checkbox, Chip, Dialog, DialogActions, DialogContent, DialogTitle, FormControlLabel, IconButton, MenuItem, Paper,
+  Stack, Switch, Tab, Table, TableBody, TableCell, TableContainer, TableHead, TableRow, Tabs, TextField, Tooltip, Typography,
 } from '@mui/material'
 import AddIcon from '@mui/icons-material/Add'
 import EditIcon from '@mui/icons-material/Edit'
@@ -13,7 +13,8 @@ import VisibilityIcon from '@mui/icons-material/Visibility'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import {
-  api, get, type ArchiveTask, type Contest, type ContestDetail, type Dbms, type RunOutcome, type SchemaInfo, type ScriptOutcome, type Task,
+  api, get, type ArchiveTask, type ChoiceOption, type Contest, type ContestDetail, type Dbms, type RunOutcome, type SchemaInfo,
+  type ScriptOutcome, type Task,
 } from '../api'
 import { errorText, useFormat, useNotify } from '../util'
 import { Loading } from '../App'
@@ -132,6 +133,12 @@ function TaskDialog({ contest, task, template, schema, onClose }: {
   const [orderMatters, setOrderMatters] = useState(start?.orderMatters ?? false)
   const [solutions, setSolutions] = useState<PerDbms>(start?.solutions ?? {})
   const [checks, setChecks] = useState<PerDbms>(start?.checks ?? {})
+  const [multiple, setMultiple] = useState(start?.multiple ?? false)
+  const [options, setOptions] = useState<ChoiceOption[]>(() =>
+    start?.kind === 'choice' && start.options?.length
+      ? start.options.map((o) => ({ text: o.text, correct: !!o.correct }))
+      : [{ text: '', correct: false }, { text: '', correct: false }],
+  )
   const [tab, setTab] = useState<Dbms>(schema?.dbms[0] ?? 'postgres')
   const exam = contest.kind === 'exam'
 
@@ -146,6 +153,8 @@ function TaskDialog({ contest, task, template, schema, onClose }: {
         orderMatters,
         solutions,
         checks: kind === 'script' ? checks : {},
+        options: kind === 'choice' ? options.map((o) => ({ text: o.text.trim(), correct: !!o.correct })) : [],
+        multiple: kind === 'choice' ? multiple : false,
       }),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ['contest', String(contestId)] })
@@ -157,8 +166,20 @@ function TaskDialog({ contest, task, template, schema, onClose }: {
   const valid = title.trim() !== '' && points.trim() !== '' && Number.isInteger(pts) && pts >= 0
   const hasSolution = Object.values(solutions).some((s) => s?.trim())
   const hasCheck = Object.values(checks).some((s) => s?.trim())
+  const optionTexts = options.map((o) => o.text.trim())
+  const correctCount = options.filter((o) => o.correct).length
+  const optionsValid =
+    options.length >= 2 &&
+    optionTexts.every((s) => s !== '') &&
+    new Set(optionTexts).size === optionTexts.length &&
+    (multiple ? correctCount > 0 : correctCount === 1)
   // A script task checked by the jury needs no reference; a checked one needs a reference for some DBMS.
-  const ready = kind === 'text' || (kind === 'sql' ? hasSolution : !hasCheck || hasSolution)
+  const ready =
+    kind === 'choice' ? optionsValid : kind === 'text' || (kind === 'sql' ? hasSolution : !hasCheck || hasSolution)
+  const setCorrect = (index: number, checked: boolean) =>
+    setOptions((prev) =>
+      prev.map((o, i) => ({ ...o, correct: multiple ? (i === index ? checked : o.correct) : i === index })),
+    )
 
   return (
     <Dialog open onClose={onClose} maxWidth="lg" fullWidth>
@@ -186,8 +207,82 @@ function TaskDialog({ contest, task, template, schema, onClose }: {
               {t('task.kind.script')}
             </MenuItem>
             <MenuItem value="text">{t('task.kind.text')}</MenuItem>
+            <MenuItem value="choice">{t('task.kind.choice')}</MenuItem>
           </TextField>
           {kind === 'text' && <Alert severity="info">{t('admin.textTaskHint')}</Alert>}
+          {kind === 'choice' && (
+            <>
+              <Alert severity="info">{t('admin.choiceTaskHint')}</Alert>
+              <FormControlLabel
+                control={
+                  <Switch
+                    checked={multiple}
+                    onChange={(e) => {
+                      const checked = e.target.checked
+                      setMultiple(checked)
+                      if (!checked) {
+                        // Only one correct answer may stay in single-choice mode.
+                        let kept = false
+                        setOptions((prev) =>
+                          prev.map((o) => {
+                            if (!o.correct) return o
+                            if (!kept) {
+                              kept = true
+                              return o
+                            }
+                            return { ...o, correct: false }
+                          }),
+                        )
+                      }
+                    }}
+                  />
+                }
+                label={t('admin.multipleChoice')}
+              />
+              <Typography variant="body2" color="text.secondary">
+                {t(multiple ? 'admin.multipleChoiceHint' : 'admin.singleChoiceHint')}
+              </Typography>
+              <Stack spacing={1}>
+                {options.map((o, i) => (
+                  <Stack key={i} direction="row" spacing={1} sx={{ alignItems: 'center' }}>
+                    <FormControlLabel
+                      control={<Checkbox checked={!!o.correct} onChange={(e) => setCorrect(i, e.target.checked)} />}
+                      label={t('admin.correctOption')}
+                    />
+                    <TextField
+                      label={t('admin.optionN', { n: i + 1 })}
+                      value={o.text}
+                      onChange={(e) =>
+                        setOptions((prev) => prev.map((x, j) => (j === i ? { ...x, text: e.target.value } : x)))
+                      }
+                      sx={{ flexGrow: 1 }}
+                    />
+                    <Tooltip title={t('admin.removeOption')}>
+                      <span>
+                        <IconButton
+                          disabled={options.length <= 2}
+                          onClick={() => setOptions((prev) => prev.filter((_, j) => j !== i))}
+                          aria-label={t('admin.removeOption')}
+                        >
+                          <DeleteIcon />
+                        </IconButton>
+                      </span>
+                    </Tooltip>
+                  </Stack>
+                ))}
+                <Box>
+                  <Button
+                    size="small"
+                    startIcon={<AddIcon />}
+                    disabled={options.length >= 100}
+                    onClick={() => setOptions((prev) => [...prev, { text: '', correct: false }])}
+                  >
+                    {t('admin.addOption')}
+                  </Button>
+                </Box>
+              </Stack>
+            </>
+          )}
           {kind === 'script' && schema && (
             <>
               <Alert severity="info">{t('admin.scriptTaskHint')}</Alert>
@@ -342,12 +437,17 @@ export default function ContestTasks() {
                 </TableCell>
                 <TableCell>
                   {t(`task.kindShort.${task.kind}`)}
-                  {task.kind !== 'text' && (
+                  {(task.kind === 'sql' || task.kind === 'script') && (
                     <Typography variant="body2" color="text.secondary">
                       {[
                         ...(task.kind === 'script' ? [t(task.manual ? 'admin.checkedByJury' : 'admin.checkedAuto')] : []),
                         ...Object.keys(task.solutions ?? {}).map((d) => t(`dbms.${d}`)),
                       ].join(', ')}
+                    </Typography>
+                  )}
+                  {task.kind === 'choice' && (
+                    <Typography variant="body2" color="text.secondary">
+                      {t(task.multiple ? 'admin.multipleChoiceShort' : 'admin.singleChoiceShort')}
                     </Typography>
                   )}
                 </TableCell>

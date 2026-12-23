@@ -26,8 +26,10 @@ type archiveDTO struct {
 	DBMS         []string          `json:"dbms"`   // the DBMS the task has reference scripts for
 	OrderMatters bool              `json:"orderMatters"`
 	Solutions    map[string]string `json:"solutions,omitempty"`
-	Checks       map[string]string `json:"checks,omitempty"` // check scripts of a script task
-	ContestTitle string            `json:"contestTitle"`     // the contest the record came from
+	Checks       map[string]string `json:"checks,omitempty"`  // check scripts of a script task
+	Options      []choiceOption    `json:"options,omitempty"` // choice tasks
+	Multiple     bool              `json:"multiple"`          // choice tasks
+	ContestTitle string            `json:"contestTitle"`      // the contest the record came from
 	ContestKind  string            `json:"contestKind"`
 	SchemaID     *int64            `json:"schemaId"`
 	SchemaName   string            `json:"schemaName,omitempty"`
@@ -40,23 +42,26 @@ const archiveFrom = ` FROM task_archive a LEFT JOIN db_schemas d ON d.id = a.sch
 
 // archiveListColumns are the columns of the list, the condition cut short.
 const archiveListColumns = `a.id, a.title, left(a.statement, 300), a.points, a.kind, a.order_matters, a.solutions, a.checks,
-	a.contest_title, a.contest_kind, a.schema_id, COALESCE(d.name, ''), a.updated_at`
+	a.options, a.multiple, a.contest_title, a.contest_kind, a.schema_id, COALESCE(d.name, ''), a.updated_at`
 
 // archiveColumns are the columns of a whole record.
 const archiveColumns = `a.id, a.title, a.statement, a.points, a.kind, a.order_matters, a.solutions, a.checks,
-	a.contest_title, a.contest_kind, a.schema_id, COALESCE(d.name, ''), a.updated_at`
+	a.options, a.multiple, a.contest_title, a.contest_kind, a.schema_id, COALESCE(d.name, ''), a.updated_at`
 
 func scanArchive(row pgx.Row) (*archiveDTO, error) {
 	a := &archiveDTO{DBMS: []string{}}
-	var sols, chks []byte
-	if err := row.Scan(&a.ID, &a.Title, &a.Statement, &a.Points, &a.Kind, &a.OrderMatters, &sols, &chks,
+	var sols, chks, opts []byte
+	if err := row.Scan(&a.ID, &a.Title, &a.Statement, &a.Points, &a.Kind, &a.OrderMatters, &sols, &chks, &opts, &a.Multiple,
 		&a.ContestTitle, &a.ContestKind, &a.SchemaID, &a.SchemaName, &a.UpdatedAt, &a.InContest); err != nil {
 		return nil, err
 	}
 	_ = json.Unmarshal(sols, &a.Solutions)
 	_ = json.Unmarshal(chks, &a.Checks)
+	if a.Kind == "choice" {
+		_ = json.Unmarshal(opts, &a.Options)
+	}
 	a.Manual = a.Kind == "text" || (a.Kind == "script" && len(a.Checks) == 0)
-	if a.Kind != "text" {
+	if a.Kind == "sql" || a.Kind == "script" {
 		for _, d := range []string{sandbox.Postgres, sandbox.Oracle} {
 			if a.Solutions[d] != "" || a.Checks[d] != "" {
 				a.DBMS = append(a.DBMS, d)
@@ -70,7 +75,7 @@ func scanArchive(row pgx.Row) (*archiveDTO, error) {
 func (a *archiveDTO) content() taskContent {
 	return taskContent{
 		Title: a.Title, Statement: a.Statement, Points: a.Points, Kind: a.Kind, OrderMatters: a.OrderMatters,
-		Solutions: a.Solutions, Checks: a.Checks,
+		Solutions: a.Solutions, Checks: a.Checks, Options: a.Options, Multiple: a.Multiple,
 	}
 }
 

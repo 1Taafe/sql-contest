@@ -77,6 +77,8 @@ type taskDTO struct {
 	DBMS         []string          `json:"dbms"`                // the DBMS the task may be solved in
 	Solutions    map[string]string `json:"solutions,omitempty"` // staff only
 	Checks       map[string]string `json:"checks,omitempty"`    // staff only: check scripts of a script task
+	Options      []choiceOption    `json:"options,omitempty"`   // choice tasks; Correct is staff only
+	Multiple     bool              `json:"multiple"`            // choice tasks: several answers may be correct
 	Attempts     int               `json:"attempts"`            // submissions made by the user
 	My           *myResult         `json:"my,omitempty"`
 }
@@ -122,6 +124,7 @@ func (s *Server) handleContest(w http.ResponseWriter, r *http.Request, u *User) 
 		}
 		rows, err := s.db.Query(ctx,
 			`SELECT t.id, t.position, t.title, t.statement, t.points, t.kind, t.order_matters, t.solutions, t.checks,
+			        t.options, t.multiple,
 			        r.user_id IS NOT NULL, COALESCE(r.manual_score, r.auto_score, 0), r.manual_score IS NULL, COALESCE(r.comment, ''),
 			        (SELECT count(*) FROM submissions s WHERE s.task_id = t.id AND s.user_id = $2)
 			 FROM tasks t LEFT JOIN results r ON r.task_id = t.id AND r.user_id = $2
@@ -134,11 +137,11 @@ func (s *Server) handleContest(w http.ResponseWriter, r *http.Request, u *User) 
 		tasks := []*taskDTO{}
 		for rows.Next() {
 			t := &taskDTO{}
-			var solutions, checks []byte
+			var solutions, checks, options []byte
 			var attempted, noManual bool
 			my := myResult{}
 			if err := rows.Scan(&t.ID, &t.Position, &t.Title, &t.Statement, &t.Points, &t.Kind, &t.OrderMatters, &solutions, &checks,
-				&attempted, &my.Score, &noManual, &my.Comment, &t.Attempts); err != nil {
+				&options, &t.Multiple, &attempted, &my.Score, &noManual, &my.Comment, &t.Attempts); err != nil {
 				internal(w, r, err)
 				return
 			}
@@ -147,11 +150,20 @@ func (s *Server) handleContest(w http.ResponseWriter, r *http.Request, u *User) 
 			_ = json.Unmarshal(checks, &chks)
 			t.Manual = t.Kind == "text" || (t.Kind == "script" && len(chks) == 0)
 			t.DBMS = []string{}
-			if t.Kind != "text" {
+			if t.Kind == "sql" || t.Kind == "script" {
 				t.DBMS = taskDBMS(t.Kind, deployed, sols, chks)
 			}
 			if u.IsStaff() {
 				t.Solutions, t.Checks = sols, chks
+			}
+			if t.Kind == "choice" {
+				_ = json.Unmarshal(options, &t.Options)
+				if !u.IsStaff() {
+					// Correct answers stay on the server until the jury reviews a submission.
+					for i := range t.Options {
+						t.Options[i].Correct = false
+					}
+				}
 			}
 			if attempted {
 				my.Pending = t.Manual && noManual
