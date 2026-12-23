@@ -93,8 +93,37 @@ export interface Contest {
   isPublished: boolean
   /** Submissions allowed per task; null is unlimited. */
   maxAttempts: number | null
+  /** The exam uses variants: each has its own set of tasks. */
+  variantsEnabled: boolean
+  /** Number of variants of the exam. */
+  variants: number
   taskCount: number
   participants: number
+}
+
+/** A variant of an exam: a full set of tasks assigned to a participant. */
+export interface ExamVariant {
+  id: number
+  title: string
+  position: number
+  taskCount?: number
+  assignedCount?: number
+}
+
+export interface VariantParticipant {
+  userId: number
+  name: string
+  group: string
+  course: number | null
+  /** null means the variant will be chosen at random on first opening the tasks. */
+  variantId: number | null
+}
+
+export interface VariantAdminData {
+  contestId: number
+  variantsEnabled: boolean
+  variants: ExamVariant[]
+  participants: VariantParticipant[]
 }
 
 /** sql: a SELECT query; script: any statements, run on a clean copy of the schema; text: graded by hand; choice: answer options. */
@@ -109,6 +138,9 @@ export interface ChoiceOption {
 export interface Task {
   id: number
   position: number
+  /** The exam variant the task belongs to. */
+  variantId?: number | null
+  variantTitle?: string
   title: string
   statement: string
   points: number
@@ -143,6 +175,8 @@ export interface ContestDetail {
   contest: Contest
   tasks?: Task[]
   schema?: SchemaInfo
+  /** The participant's variant in a variant-based exam. */
+  variant?: ExamVariant
 }
 
 /** A record of the archive of tasks: every task of every contest is kept there, to be added to another contest. */
@@ -239,13 +273,16 @@ export interface MySubmission {
 }
 
 export interface LeaderboardData {
-  tasks: { id: number; position: number; title: string; points: number; kind: string }[]
+  variantsEnabled: boolean
+  tasks: { id: number; position: number; title: string; points: number; kind: string; variantId?: number; variantTitle?: string }[]
   rows: {
     place: number
     userId: number
     name: string
     course: number | null
     group: string
+    variant?: string
+    variantTotal?: number
     cells: Record<string, { score: number; manual?: boolean; pending?: boolean }>
     total: number
     lastAt: string | null
@@ -275,6 +312,8 @@ export interface SubmissionRow {
   taskId: number
   taskTitle: string
   taskPosition: number
+  /** Variant title in a variant-based exam. */
+  variant?: string
   userId: number
   userName: string
   group: string

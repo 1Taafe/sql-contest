@@ -136,6 +136,7 @@ func (s *Server) handleArchiveDelete(w http.ResponseWriter, r *http.Request, _ *
 func (s *Server) handleArchiveAdd(w http.ResponseWriter, r *http.Request, _ *User) {
 	var q struct {
 		ArchiveIDs []int64 `json:"archiveIds"`
+		VariantID  *int64  `json:"variantId"`
 	}
 	if !decode(w, r, &q) {
 		return
@@ -148,9 +149,29 @@ func (s *Server) handleArchiveAdd(w http.ResponseWriter, r *http.Request, _ *Use
 	contestID := pathID(r, "id")
 	var schemaID *int64
 	var contestKind string
-	if err := s.db.QueryRow(ctx, "SELECT schema_id, kind FROM contests WHERE id = $1", contestID).Scan(&schemaID, &contestKind); err != nil {
+	var variantsEnabled bool
+	if err := s.db.QueryRow(ctx, "SELECT schema_id, kind, variants_enabled FROM contests WHERE id = $1", contestID).
+		Scan(&schemaID, &contestKind, &variantsEnabled); err != nil {
 		fail(w, http.StatusNotFound, "not_found")
 		return
+	}
+	if variantsEnabled {
+		if q.VariantID == nil {
+			fail(w, http.StatusBadRequest, "variant_required")
+			return
+		}
+		var belongs bool
+		if err := s.db.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM exam_variants WHERE id = $1 AND contest_id = $2)",
+			*q.VariantID, contestID).Scan(&belongs); err != nil {
+			internal(w, r, err)
+			return
+		}
+		if !belongs {
+			fail(w, http.StatusBadRequest, "variant_not_found")
+			return
+		}
+	} else {
+		q.VariantID = nil
 	}
 	byID := map[int64]*archiveDTO{}
 	rows, err := s.db.Query(ctx, `SELECT `+archiveColumns+`, false`+archiveFrom+` WHERE a.id = ANY($1)`, q.ArchiveIDs)
@@ -208,6 +229,7 @@ func (s *Server) handleArchiveAdd(w http.ResponseWriter, r *http.Request, _ *Use
 			refused = append(refused, refusedTask{ArchiveID: id, Title: a.Title, Code: serr.code, Detail: serr.detail})
 			continue
 		}
+		c.VariantID = q.VariantID
 		sol, _ := json.Marshal(c.Solutions)
 		chk, _ := json.Marshal(c.Checks)
 		exp, _ := json.Marshal(expected)

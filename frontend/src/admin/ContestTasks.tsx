@@ -8,13 +8,14 @@ import AddIcon from '@mui/icons-material/Add'
 import EditIcon from '@mui/icons-material/Edit'
 import DeleteIcon from '@mui/icons-material/Delete'
 import PlayArrowIcon from '@mui/icons-material/PlayArrow'
+import TuneIcon from '@mui/icons-material/Tune'
 import UnarchiveIcon from '@mui/icons-material/Unarchive'
 import VisibilityIcon from '@mui/icons-material/Visibility'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import {
-  api, get, type ArchiveTask, type ChoiceOption, type Contest, type ContestDetail, type Dbms, type RunOutcome, type SchemaInfo,
-  type ScriptOutcome, type Task,
+  api, get, type ArchiveTask, type ChoiceOption, type Contest, type ContestDetail, type Dbms, type ExamVariant, type RunOutcome,
+  type SchemaInfo, type ScriptOutcome, type Task, type VariantAdminData,
 } from '../api'
 import { errorText, useFormat, useNotify } from '../util'
 import { Loading } from '../App'
@@ -23,6 +24,7 @@ import ResultTable from '../components/ResultTable'
 import ScriptOutput from '../components/ScriptOutput'
 import { ContestDialog } from './Contests'
 import { ArchivePicker, archiveTemplate } from './Archive'
+import VariantsDialog from './Variants'
 
 type PerDbms = Partial<Record<Dbms, string>>
 
@@ -112,12 +114,13 @@ function SolutionEditor({ dbms, schemaId, value, onChange }: { dbms: Dbms; schem
   )
 }
 
-function TaskDialog({ contest, task, template, schema, onClose }: {
+function TaskDialog({ contest, task, template, schema, variants, onClose }: {
   contest: Contest
   task: Task | null
   /** A new task, opened filled with a task of the archive. */
   template?: Task
   schema?: SchemaInfo
+  variants: ExamVariant[]
   onClose: () => void
 }) {
   const { t } = useTranslation()
@@ -129,6 +132,19 @@ function TaskDialog({ contest, task, template, schema, onClose }: {
   const [statement, setStatement] = useState(start?.statement ?? '')
   const [points, setPoints] = useState(String(start?.points ?? 10))
   const [position, setPosition] = useState(task ? String(task.position) : '')
+  const [variantId, setVariantId] = useState(() => {
+    if (task?.variantId) return String(task.variantId)
+    if (template?.variantId) return String(template.variantId)
+    return ''
+  })
+  // The dialog may open before the list of variants has loaded: fall back to
+  // the first variant rather than leaving the editor without a selectable one.
+  const preferredVariantId = variantId || (variants[0] ? String(variants[0].id) : '')
+  const selectedVariantId = variants.some((v) => String(v.id) === preferredVariantId)
+    ? preferredVariantId
+    : variants[0]
+      ? String(variants[0].id)
+      : ''
   const [kind, setKind] = useState<Task['kind']>(start?.kind ?? (schema ? 'sql' : 'text'))
   const [orderMatters, setOrderMatters] = useState(start?.orderMatters ?? false)
   const [solutions, setSolutions] = useState<PerDbms>(start?.solutions ?? {})
@@ -155,6 +171,7 @@ function TaskDialog({ contest, task, template, schema, onClose }: {
         checks: kind === 'script' ? checks : {},
         options: kind === 'choice' ? options.map((o) => ({ text: o.text.trim(), correct: !!o.correct })) : [],
         multiple: kind === 'choice' ? multiple : false,
+        variantId: contest.variantsEnabled && selectedVariantId ? Number(selectedVariantId) : null,
       }),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ['contest', String(contestId)] })
@@ -174,8 +191,9 @@ function TaskDialog({ contest, task, template, schema, onClose }: {
     new Set(optionTexts).size === optionTexts.length &&
     (multiple ? correctCount > 0 : correctCount === 1)
   // A script task checked by the jury needs no reference; a checked one needs a reference for some DBMS.
+  const variantReady = !contest.variantsEnabled || selectedVariantId !== ''
   const ready =
-    kind === 'choice' ? optionsValid : kind === 'text' || (kind === 'sql' ? hasSolution : !hasCheck || hasSolution)
+    variantReady && (kind === 'choice' ? optionsValid : kind === 'text' || (kind === 'sql' ? hasSolution : !hasCheck || hasSolution))
   const setCorrect = (index: number, checked: boolean) =>
     setOptions((prev) =>
       prev.map((o, i) => ({ ...o, correct: multiple ? (i === index ? checked : o.correct) : i === index })),
@@ -192,6 +210,26 @@ function TaskDialog({ contest, task, template, schema, onClose }: {
             <TextField label={t('admin.position')} type="number" value={position} onChange={(e) => setPosition(e.target.value)} sx={{ width: 120 }} placeholder={t('admin.positionAuto')} />
           </Stack>
           <TextField label={t('admin.statement')} value={statement} onChange={(e) => setStatement(e.target.value)} multiline minRows={4} maxRows={14} />
+          {contest.variantsEnabled && (
+            variantReady ? (
+              <TextField
+                select
+                label={t('variants.variant')}
+                value={selectedVariantId}
+                onChange={(e) => setVariantId(e.target.value)}
+                sx={{ maxWidth: 520 }}
+                required
+              >
+                {variants.map((v) => (
+                  <MenuItem key={v.id} value={String(v.id)}>
+                    {v.title}
+                  </MenuItem>
+                ))}
+              </TextField>
+            ) : (
+              <Alert severity="warning">{t('variants.addFirst')}</Alert>
+            )
+          )}
           <TextField
             select
             label={t('admin.kind')}
@@ -358,6 +396,7 @@ export default function ContestTasks() {
   const [editContest, setEditContest] = useState(false)
   const [picking, setPicking] = useState(false) // the tasks of the archive are being added
   const [template, setTemplate] = useState<Task | null>(null) // a new task filled from the archive
+  const [showVariants, setShowVariants] = useState(false) // variants and assignments are being edited
   // The link with from-archive opens a task of the archive in the editor at once (see «Изменить и добавить»).
   const [fixId, setFixId] = useState<number | null>(() => Number(searchParams.get('from-archive')) || null)
   const fix = useQuery({
@@ -366,6 +405,11 @@ export default function ContestTasks() {
     enabled: fixId !== null,
   })
   const q = useQuery({ queryKey: ['contest', id], queryFn: () => get<ContestDetail>(`/contests/${id}`) })
+  const variantsQ = useQuery({
+    queryKey: ['variants', id],
+    queryFn: () => get<VariantAdminData>(`/admin/contests/${id}/variants`),
+    enabled: q.data?.contest.variantsEnabled === true,
+  })
   const remove = useMutation({
     mutationFn: (taskId: number) => api('DELETE', `/admin/tasks/${taskId}`),
     onSuccess: () => qc.invalidateQueries({ queryKey: ['contest', id] }),
@@ -383,6 +427,7 @@ export default function ContestTasks() {
   if (q.isLoading) return <Loading />
   if (q.error || !q.data) return <Alert severity="error">{errorText(t, q.error)}</Alert>
   const { contest, schema, tasks = [] } = q.data
+  const variants = variantsQ.data?.variants ?? []
   const total = tasks.reduce((sum, task) => sum + task.points, 0)
 
   return (
@@ -392,6 +437,7 @@ export default function ContestTasks() {
           <Stack direction="row" spacing={1} sx={{ alignItems: 'center', flexWrap: 'wrap' }}>
             <Typography variant="h4">{contest.title}</Typography>
             {contest.kind === 'exam' && <Chip size="small" color="secondary" variant="outlined" label={t('contest.kind.exam')} />}
+            {contest.variantsEnabled && <Chip size="small" color="secondary" variant="outlined" label={t('admin.variantsBadge')} />}
             {!contest.isPublished && <Chip size="small" label={t('contest.draft')} />}
           </Stack>
           <Typography color="text.secondary">
@@ -406,6 +452,11 @@ export default function ContestTasks() {
         <Button variant="outlined" startIcon={<EditIcon />} onClick={() => setEditContest(true)}>
           {t('admin.editContest', { context: contest.kind })}
         </Button>
+        {contest.variantsEnabled && (
+          <Button variant="outlined" startIcon={<TuneIcon />} onClick={() => setShowVariants(true)}>
+            {t('variants.manage')}
+          </Button>
+        )}
         <Button variant="outlined" startIcon={<UnarchiveIcon />} onClick={() => setPicking(true)}>
           {t('archive.pickButton')}
         </Button>
@@ -419,6 +470,7 @@ export default function ContestTasks() {
           <TableHead>
             <TableRow>
               <TableCell sx={{ width: '1%' }}>№</TableCell>
+              {contest.variantsEnabled && <TableCell>{t('variants.variant')}</TableCell>}
               <TableCell>{t('common.name')}</TableCell>
               <TableCell>{t('admin.kind')}</TableCell>
               <TableCell align="right">{t('admin.points')}</TableCell>
@@ -429,6 +481,9 @@ export default function ContestTasks() {
             {tasks.map((task) => (
               <TableRow key={task.id} hover>
                 <TableCell>{task.position}</TableCell>
+                {contest.variantsEnabled && (
+                  <TableCell sx={{ whiteSpace: 'nowrap' }}>{task.variantTitle || '—'}</TableCell>
+                )}
                 <TableCell>
                   {task.title}
                   <Typography variant="body2" color="text.secondary" sx={{ maxWidth: 720, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
@@ -468,11 +523,11 @@ export default function ContestTasks() {
             ))}
             {tasks.length === 0 ? (
               <TableRow>
-                <TableCell colSpan={5} align="center" sx={{ color: 'text.secondary', py: 4 }}>
+                <TableCell colSpan={contest.variantsEnabled ? 6 : 5} align="center" sx={{ color: 'text.secondary', py: 4 }}>
                   {t('task.none', { context: contest.kind })}
                 </TableCell>
               </TableRow>
-            ) : (
+            ) : !contest.variantsEnabled && (
               <TableRow>
                 <TableCell colSpan={3} align="right" sx={{ fontWeight: 600 }}>
                   {t('lb.total')}
@@ -486,8 +541,11 @@ export default function ContestTasks() {
           </TableBody>
         </Table>
       </TableContainer>
-      {editing !== undefined && <TaskDialog contest={contest} task={editing} schema={schema} onClose={() => setEditing(undefined)} />}
+      {editing !== undefined && (
+        <TaskDialog contest={contest} task={editing} schema={schema} variants={variants} onClose={() => setEditing(undefined)} />
+      )}
       {editContest && <ContestDialog contest={contest} onClose={() => setEditContest(false)} />}
+      {showVariants && <VariantsDialog contest={contest} onClose={() => setShowVariants(false)} />}
       {picking && (
         <ArchivePicker
           contest={contest}
@@ -498,7 +556,9 @@ export default function ContestTasks() {
           }}
         />
       )}
-      {template && <TaskDialog contest={contest} task={null} template={template} schema={schema} onClose={() => setTemplate(null)} />}
+      {template && (
+        <TaskDialog contest={contest} task={null} template={template} schema={schema} variants={variants} onClose={() => setTemplate(null)} />
+      )}
     </Stack>
   )
 }

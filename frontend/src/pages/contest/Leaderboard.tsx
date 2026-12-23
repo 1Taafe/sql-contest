@@ -38,7 +38,7 @@ export default function Leaderboard({ contestId, live, canExport, onCellClick }:
   })
   if (q.isLoading) return <Loading />
   if (q.error || !q.data) return <Alert severity="error">{errorText(t, q.error)}</Alert>
-  const { tasks, rows } = q.data
+  const { tasks, rows, variantsEnabled } = q.data
   if (rows.length === 0) return <Alert severity="info">{t('lb.empty')}</Alert>
   const max = tasks.reduce((sum, task) => sum + task.points, 0)
 
@@ -75,21 +75,25 @@ export default function Leaderboard({ contestId, live, canExport, onCellClick }:
               <TableCell>{t('lb.participant')}</TableCell>
               <TableCell>{t('lb.group')}</TableCell>
               <TableCell align="center">{t('lb.course')}</TableCell>
-              {tasks.map((task) => (
-                <Tooltip key={task.id} title={`${task.title} — ${t('task.points', { count: task.points })}`}>
-                  <TableCell align="center" sx={{ whiteSpace: 'nowrap' }}>
-                    №{task.position}
-                    <Typography variant="caption" color="text.secondary" component="div">
-                      {task.points}
-                    </Typography>
-                  </TableCell>
-                </Tooltip>
-              ))}
+              {variantsEnabled && <TableCell>{t('variants.variant')}</TableCell>}
+              {!variantsEnabled &&
+                tasks.map((task) => (
+                  <Tooltip key={task.id} title={`${task.title} — ${t('task.points', { count: task.points })}`}>
+                    <TableCell align="center" sx={{ whiteSpace: 'nowrap' }}>
+                      №{task.position}
+                      <Typography variant="caption" color="text.secondary" component="div">
+                        {task.points}
+                      </Typography>
+                    </TableCell>
+                  </Tooltip>
+                ))}
               <TableCell align="right" sx={{ whiteSpace: 'nowrap' }}>
                 {t('lb.total')}
-                <Typography variant="caption" color="text.secondary" component="div">
-                  {max}
-                </Typography>
+                {!variantsEnabled && (
+                  <Typography variant="caption" color="text.secondary" component="div">
+                    {max}
+                  </Typography>
+                )}
               </TableCell>
             </TableRow>
           </TableHead>
@@ -100,29 +104,33 @@ export default function Leaderboard({ contestId, live, canExport, onCellClick }:
                 <TableCell sx={{ fontWeight: row.userId === user?.id ? 600 : undefined }}>{row.name}</TableCell>
                 <TableCell>{row.group}</TableCell>
                 <TableCell align="center">{row.course ?? ''}</TableCell>
-                {tasks.map((task) => {
-                  const cell = row.cells[task.id]
-                  const full = cell && task.points > 0 && cell.score >= task.points
-                  const title = cell?.pending ? t('lb.pending') : cell?.manual ? t('lb.manual') : ''
-                  return (
-                    <TableCell
-                      key={task.id}
-                      align="center"
-                      onClick={onCellClick && cell ? () => onCellClick(row.userId, task.id) : undefined}
-                      sx={{
-                        cursor: onCellClick && cell ? 'pointer' : undefined,
-                        color: !cell ? 'text.disabled' : full ? 'success.main' : cell.score > 0 ? 'warning.main' : 'text.secondary',
-                        fontWeight: full ? 600 : undefined,
-                      }}
-                    >
-                      <Tooltip title={title}>
-                        <span>{!cell ? '—' : cell.pending ? '?' : cell.score + (cell.manual ? '*' : '')}</span>
-                      </Tooltip>
-                    </TableCell>
-                  )
-                })}
+                {variantsEnabled && <TableCell sx={{ whiteSpace: 'nowrap' }}>{row.variant || '—'}</TableCell>}
+                {!variantsEnabled &&
+                  tasks.map((task) => {
+                    const cell = row.cells[task.id]
+                    const full = cell && task.points > 0 && cell.score >= task.points
+                    const title = cell?.pending ? t('lb.pending') : cell?.manual ? t('lb.manual') : ''
+                    return (
+                      <TableCell
+                        key={task.id}
+                        align="center"
+                        onClick={onCellClick && cell ? () => onCellClick(row.userId, task.id) : undefined}
+                        sx={{
+                          cursor: onCellClick && cell ? 'pointer' : undefined,
+                          color: !cell ? 'text.disabled' : full ? 'success.main' : cell.score > 0 ? 'warning.main' : 'text.secondary',
+                          fontWeight: full ? 600 : undefined,
+                        }}
+                      >
+                        <Tooltip title={title}>
+                          <span>{!cell ? '—' : cell.pending ? '?' : cell.score + (cell.manual ? '*' : '')}</span>
+                        </Tooltip>
+                      </TableCell>
+                    )
+                  })}
                 <TableCell align="right" sx={{ fontWeight: 600 }}>
-                  {row.total}
+                  <Tooltip title={row.variantTotal ? t('lb.outOf', { max: row.variantTotal }) : ''}>
+                    <span>{row.total}</span>
+                  </Tooltip>
                 </TableCell>
               </TableRow>
             ))}

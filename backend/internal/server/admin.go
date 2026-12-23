@@ -481,9 +481,10 @@ type taskContent struct {
 	Kind         string            `json:"kind"`
 	OrderMatters bool              `json:"orderMatters"`
 	Solutions    map[string]string `json:"solutions"`
-	Checks       map[string]string `json:"checks"`   // script tasks
-	Options      []choiceOption    `json:"options"`  // choice tasks
-	Multiple     bool              `json:"multiple"` // choice tasks: several answers may be correct
+	Checks       map[string]string `json:"checks"`    // script tasks
+	Options      []choiceOption    `json:"options"`   // choice tasks
+	Multiple     bool              `json:"multiple"`  // choice tasks: several answers may be correct
+	VariantID    *int64            `json:"variantId"` // variant of an exam (null outside variant exams)
 }
 
 // prepareTask drops the empty reference solutions and check scripts of the
@@ -558,11 +559,12 @@ func insertTask(ctx context.Context, tx pgx.Tx, contestID int64, c *taskContent,
 	opts, _ := json.Marshal(c.Options)
 	var id int64
 	err := tx.QueryRow(ctx,
-		`INSERT INTO tasks (contest_id, position, title, statement, points, kind, order_matters, solutions, checks, expected, options, multiple, archive_id)
-		 VALUES ($1, COALESCE($2, (SELECT COALESCE(max(position), 0) + 1 FROM tasks WHERE contest_id = $1)), $3, $4, $5, $6, $7,
-		         $8::jsonb, $9::jsonb, $10::jsonb, $11::jsonb, $12, $13)
+		`INSERT INTO tasks (contest_id, position, title, statement, points, kind, order_matters, solutions, checks, expected, options, multiple, archive_id, variant_id)
+		 VALUES ($1, COALESCE($2, (SELECT COALESCE(max(position), 0) + 1 FROM tasks
+		                          WHERE contest_id = $1 AND variant_id IS NOT DISTINCT FROM $14::bigint)),
+		         $3, $4, $5, $6, $7, $8::jsonb, $9::jsonb, $10::jsonb, $11::jsonb, $12, $13, $14)
 		 RETURNING id`, contestID, position, c.Title, c.Statement, c.Points, c.Kind, c.OrderMatters, string(sol), string(chk), string(exp),
-		string(opts), c.Multiple, archiveID).Scan(&id)
+		string(opts), c.Multiple, archiveID, c.VariantID).Scan(&id)
 	return id, err
 }
 
@@ -602,17 +604,41 @@ func (s *Server) handleTaskSave(w http.ResponseWriter, r *http.Request, _ *User)
 	creating := r.Method == http.MethodPost
 	id := pathID(r, "id")
 	contestID := id
+	var existingVariant *int64
 	if !creating {
-		if err := s.db.QueryRow(ctx, "SELECT contest_id FROM tasks WHERE id = $1", id).Scan(&contestID); err != nil {
+		if err := s.db.QueryRow(ctx, "SELECT contest_id, variant_id FROM tasks WHERE id = $1", id).Scan(&contestID, &existingVariant); err != nil {
 			fail(w, http.StatusNotFound, "not_found")
 			return
 		}
 	}
 	var schemaID *int64
 	var contestKind, contestTitle string
-	if err := s.db.QueryRow(ctx, "SELECT schema_id, kind, title FROM contests WHERE id = $1", contestID).Scan(&schemaID, &contestKind, &contestTitle); err != nil {
+	var variantsEnabled bool
+	if err := s.db.QueryRow(ctx, "SELECT schema_id, kind, title, variants_enabled FROM contests WHERE id = $1", contestID).
+		Scan(&schemaID, &contestKind, &contestTitle, &variantsEnabled); err != nil {
 		fail(w, http.StatusNotFound, "not_found")
 		return
+	}
+	if variantsEnabled {
+		if q.VariantID == nil && !creating {
+			q.VariantID = existingVariant
+		}
+		if q.VariantID == nil {
+			fail(w, http.StatusBadRequest, "variant_required")
+			return
+		}
+		var belongs bool
+		if err := s.db.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM exam_variants WHERE id = $1 AND contest_id = $2)",
+			*q.VariantID, contestID).Scan(&belongs); err != nil {
+			internal(w, r, err)
+			return
+		}
+		if !belongs {
+			fail(w, http.StatusBadRequest, "variant_not_found")
+			return
+		}
+	} else {
+		q.VariantID = nil
 	}
 
 	expected, serr := s.prepareTask(ctx, contestKind, schemaID, &q.taskContent)
@@ -640,9 +666,10 @@ func (s *Server) handleTaskSave(w http.ResponseWriter, r *http.Request, _ *User)
 	} else {
 		if _, err = tx.Exec(ctx,
 			`UPDATE tasks SET position = COALESCE($2, position), title = $3, statement = $4, points = $5, kind = $6, order_matters = $7,
-			        solutions = $8::jsonb, checks = $9::jsonb, expected = $10::jsonb, options = $11::jsonb, multiple = $12 WHERE id = $1`,
+			        solutions = $8::jsonb, checks = $9::jsonb, expected = $10::jsonb, options = $11::jsonb, multiple = $12,
+			        variant_id = $13 WHERE id = $1`,
 			id, q.Position, q.Title, q.Statement, q.Points, q.Kind, q.OrderMatters, string(sol), string(chk), string(exp),
-			string(opt), q.Multiple); err == nil {
+			string(opt), q.Multiple, q.VariantID); err == nil {
 			// A task removed from the archive has no record to update.
 			_, err = tx.Exec(ctx,
 				`UPDATE task_archive SET title = $2, statement = $3, points = $4, kind = $5, order_matters = $6, solutions = $7::jsonb,

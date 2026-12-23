@@ -251,7 +251,11 @@ export function SubmissionDialog({ contestId, id, onClose }: { contestId: number
   return (
     <Dialog open onClose={onClose} maxWidth="xl" fullWidth>
       <DialogTitle sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
-        <Box sx={{ flexGrow: 1 }}>{d ? `${d.submission.userName} — ${d.submission.taskPosition}. ${d.submission.taskTitle}` : t('common.loading')}</Box>
+        <Box sx={{ flexGrow: 1 }}>
+          {d
+            ? `${d.submission.userName} — ${d.submission.variant ? `${d.submission.variant} · ` : ''}${d.submission.taskPosition}. ${d.submission.taskTitle}`
+            : t('common.loading')}
+        </Box>
         {d && <StatusChip status={d.submission.status} />}
         <IconButton onClick={onClose} aria-label={t('common.close')}>
           <CloseIcon />
@@ -365,6 +369,7 @@ export default function Submissions({ contestId, tasks, live }: { contestId: num
           <MenuItem value="">{t('common.all')}</MenuItem>
           {tasks.map((task) => (
             <MenuItem key={task.id} value={String(task.id)}>
+              {task.variantTitle ? `${task.variantTitle} · ` : ''}
               {task.position}. {task.title}
             </MenuItem>
           ))}
@@ -405,6 +410,11 @@ export default function Submissions({ contestId, tasks, live }: { contestId: num
                     <TableCell>{s.userName}</TableCell>
                     <TableCell>{s.group}</TableCell>
                     <TableCell>
+                      {s.variant && (
+                        <Typography variant="caption" color="text.secondary" component="div">
+                          {s.variant}
+                        </Typography>
+                      )}
                       {s.taskPosition}. {s.taskTitle}
                     </TableCell>
                     <TableCell>{s.dbms ? t(`dbms.${s.dbms}`) : '—'}</TableCell>

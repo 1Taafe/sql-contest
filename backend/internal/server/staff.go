@@ -21,6 +21,7 @@ type submissionRow struct {
 	TaskID     int64           `json:"taskId"`
 	TaskTitle  string          `json:"taskTitle"`
 	TaskPos    int             `json:"taskPosition"`
+	Variant    string          `json:"variant,omitempty"`
 	UserID     int64           `json:"userId"`
 	UserName   string          `json:"userName"`
 	Group      string          `json:"group"`
@@ -32,11 +33,11 @@ type submissionRow struct {
 	Suspicion  json.RawMessage `json:"suspicion,omitempty"` // flags derived from the editing telemetry
 }
 
-const submissionColumns = `s.id, s.task_id, t.title, t.position, s.user_id, trim(u.last_name || ' ' || u.first_name || ' ' || u.middle_name),
+const submissionColumns = `s.id, s.task_id, t.title, t.position, COALESCE(v.title, ''), s.user_id, trim(u.last_name || ' ' || u.first_name || ' ' || u.middle_name),
 	u.study_group, s.dbms, s.status, s.score, s.duration_ms, s.created_at, s.suspicion`
 
 func (r *submissionRow) dest() []any {
-	return []any{&r.ID, &r.TaskID, &r.TaskTitle, &r.TaskPos, &r.UserID, &r.UserName, &r.Group, &r.DBMS, &r.Status, &r.Score, &r.DurationMs, &r.CreatedAt, &r.Suspicion}
+	return []any{&r.ID, &r.TaskID, &r.TaskTitle, &r.TaskPos, &r.Variant, &r.UserID, &r.UserName, &r.Group, &r.DBMS, &r.Status, &r.Score, &r.DurationMs, &r.CreatedAt, &r.Suspicion}
 }
 
 func (s *Server) handleSubmissions(w http.ResponseWriter, r *http.Request, _ *User) {
@@ -44,6 +45,7 @@ func (s *Server) handleSubmissions(w http.ResponseWriter, r *http.Request, _ *Us
 	limit := min(max(queryInt(r, "limit", 50), 1), 200)
 	args := []any{pathID(r, "id"), queryInt(r, "taskId", 0), queryInt(r, "userId", 0), q.Get("status"), "%" + strings.ToLower(strings.TrimSpace(q.Get("q"))) + "%"}
 	where := ` FROM submissions s JOIN users u ON u.id = s.user_id JOIN tasks t ON t.id = s.task_id
+		LEFT JOIN exam_variants v ON v.id = t.variant_id
 		WHERE s.contest_id = $1 AND ($2 = 0 OR s.task_id = $2) AND ($3 = 0 OR s.user_id = $3) AND ($4 = '' OR s.status = $4)
 		  AND lower(u.last_name || ' ' || u.first_name || ' ' || u.study_group || ' ' || COALESCE(u.email, '')) LIKE $5`
 	var total int
@@ -85,6 +87,7 @@ func (s *Server) handleSubmission(w http.ResponseWriter, r *http.Request, _ *Use
 		`SELECT `+submissionColumns+`, s.answer, s.error, s.result, s.telemetry, t.statement, t.kind, t.points, t.order_matters, t.solutions,
 		        t.checks, t.options, t.multiple, t.expected, COALESCE(r.auto_score, 0), r.manual_score, COALESCE(r.comment, '')
 		 FROM submissions s JOIN users u ON u.id = s.user_id JOIN tasks t ON t.id = s.task_id
+		 LEFT JOIN exam_variants v ON v.id = t.variant_id
 		 LEFT JOIN results r ON r.task_id = s.task_id AND r.user_id = s.user_id
 		 WHERE s.id = $1`, pathID(r, "id")).Scan(dest...)
 	if errors.Is(err, pgx.ErrNoRows) {

@@ -21,9 +21,10 @@ export default function ContestPage() {
   const qc = useQueryClient()
   const { user, isStaff, isAdmin } = useMe()
   const now = useNow()
+  const opensTasks = tab === 'tasks'
   const q = useQuery({
-    queryKey: ['contest', id],
-    queryFn: () => get<ContestDetail>(`/contests/${id}`),
+    queryKey: ['contest', id, opensTasks ? 'tasks' : 'overview'],
+    queryFn: () => get<ContestDetail>(`/contests/${id}${opensTasks ? '?tasks=1' : ''}`),
     refetchInterval: 60_000,
   })
   const contest = q.data?.contest
@@ -50,6 +51,10 @@ export default function ContestPage() {
           <Stack direction="row" spacing={1} sx={{ alignItems: 'center', flexWrap: 'wrap' }}>
             <Typography variant="h4">{contest.title}</Typography>
             {contest.kind === 'exam' && <Chip size="small" color="secondary" variant="outlined" label={t('contest.kind.exam')} />}
+            {q.data.variant && <Chip size="small" color="secondary" variant="outlined" label={t('contest.variant', { name: q.data.variant.title })} />}
+            {!q.data.variant && contest.variantsEnabled && isStaff && (
+              <Chip size="small" color="secondary" variant="outlined" label={t('admin.variantsBadge')} />
+            )}
             {!contest.isPublished && <Chip size="small" label={t('contest.draft')} />}
           </Stack>
           <Typography color="text.secondary">

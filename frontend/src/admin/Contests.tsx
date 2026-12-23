@@ -32,6 +32,7 @@ export function ContestDialog({ contest, kind: initialKind = 'olympiad', onClose
   const [isPublished, setPublished] = useState(contest?.isPublished ?? false)
   const [kind, setKind] = useState<ContestKind>(contest?.kind ?? initialKind)
   const [attempts, setAttempts] = useState(contest?.maxAttempts ? String(contest.maxAttempts) : '')
+  const [variantsEnabled, setVariantsEnabled] = useState(contest?.variantsEnabled ?? false)
   const schemas = useQuery({ queryKey: ['schemas'], queryFn: () => get<DbSchema[]>('/admin/schemas') })
 
   const validDates = startsAt && endsAt && new Date(endsAt) > new Date(startsAt)
@@ -42,6 +43,7 @@ export function ContestDialog({ contest, kind: initialKind = 'olympiad', onClose
       api<{ id: number; warnings?: string[] }>(contest ? 'PUT' : 'POST', contest ? `/admin/contests/${contest.id}` : '/admin/contests', {
         kind,
         maxAttempts: kind === 'exam' && attempts.trim() ? attemptsNum : null,
+        variantsEnabled: kind === 'exam' && variantsEnabled,
         title,
         description,
         schemaId: schemaId ? Number(schemaId) : null,
@@ -117,6 +119,23 @@ export function ContestDialog({ contest, kind: initialKind = 'olympiad', onClose
               sx={{ maxWidth: 360 }}
             />
           )}
+          {kind === 'exam' && (
+            <>
+              <FormControlLabel
+                control={
+                  <Switch
+                    checked={variantsEnabled}
+                    disabled={!!contest && contest.variants > 0}
+                    onChange={(e) => setVariantsEnabled(e.target.checked)}
+                  />
+                }
+                label={t('admin.variantsEnabled')}
+              />
+              <Typography variant="body2" color="text.secondary">
+                {t(contest && contest.variants > 0 ? 'admin.variantsLockedHint' : variantsEnabled ? 'admin.variantsEnabledHint' : 'admin.variantsDisabledHint')}
+              </Typography>
+            </>
+          )}
           <FormControlLabel control={<Switch checked={isPublished} onChange={(e) => setPublished(e.target.checked)} />} label={t('admin.published')} />
           <Typography variant="body2" color="text.secondary">
             {t('admin.publishedHint', { context: kind })}
@@ -189,6 +208,7 @@ export default function Contests({ kind }: { kind: ContestKind }) {
                   <TableCell>
                     <Stack direction="row" spacing={1}>
                       <Chip size="small" label={t(`admin.states.${contestState(c, now)}`)} color={contestState(c, now) === 'running' ? 'success' : 'default'} />
+                      {c.variantsEnabled && <Chip size="small" color="secondary" variant="outlined" label={t('admin.variantsBadge')} />}
                       {!c.isPublished && <Chip size="small" variant="outlined" label={t('contest.draft')} />}
                     </Stack>
                   </TableCell>

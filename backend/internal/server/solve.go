@@ -28,24 +28,26 @@ func itoa(v int64) string { return strconv.FormatInt(v, 10) }
 // taskInfo is everything needed to check a submission, cached in memory so
 // that a submission costs no reads from the application database.
 type taskInfo struct {
-	ID, ContestID  int64
-	SchemaID       *int64
-	Kind           string
-	Points         int
-	OrderMatters   bool
-	Solutions      map[string]string
-	Checks         map[string]string            // script tasks: check scripts by DBMS
-	Options        []choiceOption               // choice tasks
-	Multiple       bool                         // choice tasks
-	Expected       map[string]*sandbox.Result   // sql tasks
-	ScriptExpected map[string][]*sandbox.Result // script tasks: results of the check after the reference
-	StartsAt       time.Time
-	EndsAt         time.Time
-	Published      bool
-	MaxAttempts    *int
-	DBMS           []string          // where the schema is deployed
-	Hashes         map[string]string // MD5 of the deployed schema script by DBMS
-	until          time.Time
+	ID, ContestID   int64
+	SchemaID        *int64
+	VariantID       *int64
+	VariantsEnabled bool
+	Kind            string
+	Points          int
+	OrderMatters    bool
+	Solutions       map[string]string
+	Checks          map[string]string            // script tasks: check scripts by DBMS
+	Options         []choiceOption               // choice tasks
+	Multiple        bool                         // choice tasks
+	Expected        map[string]*sandbox.Result   // sql tasks
+	ScriptExpected  map[string][]*sandbox.Result // script tasks: results of the check after the reference
+	StartsAt        time.Time
+	EndsAt          time.Time
+	Published       bool
+	MaxAttempts     *int
+	DBMS            []string          // where the schema is deployed
+	Hashes          map[string]string // MD5 of the deployed schema script by DBMS
+	until           time.Time
 }
 
 func (s *Server) loadTask(r *http.Request, id int64) (*taskInfo, error) {
@@ -56,10 +58,10 @@ func (s *Server) loadTask(r *http.Request, id int64) (*taskInfo, error) {
 	var solutions, checks, options, expected []byte
 	err := s.db.QueryRow(r.Context(),
 		`SELECT t.contest_id, c.schema_id, t.kind, t.points, t.order_matters, t.solutions, t.checks, t.options, t.multiple,
-		        t.expected, c.starts_at, c.ends_at, c.is_published, c.max_attempts
+		        t.expected, c.starts_at, c.ends_at, c.is_published, c.max_attempts, t.variant_id, c.variants_enabled
 		 FROM tasks t JOIN contests c ON c.id = t.contest_id WHERE t.id = $1`, id).
 		Scan(&t.ContestID, &t.SchemaID, &t.Kind, &t.Points, &t.OrderMatters, &solutions, &checks, &options, &t.Multiple,
-			&expected, &t.StartsAt, &t.EndsAt, &t.Published, &t.MaxAttempts)
+			&expected, &t.StartsAt, &t.EndsAt, &t.Published, &t.MaxAttempts, &t.VariantID, &t.VariantsEnabled)
 	if err != nil {
 		return nil, err
 	}
@@ -176,6 +178,23 @@ func (s *Server) taskForUser(w http.ResponseWriter, r *http.Request, u *User, su
 	case now.After(t.EndsAt):
 		fail(w, http.StatusForbidden, "contest_finished")
 	default:
+		if t.VariantsEnabled {
+			// A participant may only work with the tasks of their own variant.
+			var assigned *int64
+			err := s.db.QueryRow(r.Context(),
+				"SELECT variant_id FROM exam_assignments WHERE contest_id = $1 AND user_id = $2",
+				t.ContestID, u.ID).Scan(&assigned)
+			if errors.Is(err, pgx.ErrNoRows) {
+				assigned = nil
+			} else if err != nil {
+				internal(w, r, err)
+				return nil
+			}
+			if !variantAllowsTask(t.VariantsEnabled, assigned, t.VariantID) {
+				fail(w, http.StatusNotFound, "not_found")
+				return nil
+			}
+		}
 		return t
 	}
 	return nil

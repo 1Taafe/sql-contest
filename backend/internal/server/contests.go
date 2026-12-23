@@ -23,27 +23,31 @@ const (
 )
 
 type contestDTO struct {
-	ID           int64     `json:"id"`
-	Kind         string    `json:"kind"`
-	Title        string    `json:"title"`
-	Description  string    `json:"description"`
-	SchemaID     *int64    `json:"schemaId"`
-	StartsAt     time.Time `json:"startsAt"`
-	EndsAt       time.Time `json:"endsAt"`
-	IsPublished  bool      `json:"isPublished"`
-	MaxAttempts  *int      `json:"maxAttempts"` // per task; null is unlimited
-	TaskCount    int       `json:"taskCount"`
-	Participants int       `json:"participants"`
+	ID              int64     `json:"id"`
+	Kind            string    `json:"kind"`
+	Title           string    `json:"title"`
+	Description     string    `json:"description"`
+	SchemaID        *int64    `json:"schemaId"`
+	StartsAt        time.Time `json:"startsAt"`
+	EndsAt          time.Time `json:"endsAt"`
+	IsPublished     bool      `json:"isPublished"`
+	MaxAttempts     *int      `json:"maxAttempts"` // per task; null is unlimited
+	VariantsEnabled bool      `json:"variantsEnabled"`
+	Variants        int       `json:"variants"`
+	TaskCount       int       `json:"taskCount"`
+	Participants    int       `json:"participants"`
 }
 
 const contestColumns = `c.id, c.kind, c.title, c.description, c.schema_id, c.starts_at, c.ends_at, c.is_published, c.max_attempts,
+	c.variants_enabled,
+	(SELECT count(*) FROM exam_variants v WHERE v.contest_id = c.id),
 	(SELECT count(*) FROM tasks t WHERE t.contest_id = c.id),
 	(SELECT count(DISTINCT r.user_id) FROM results r JOIN users u ON u.id = r.user_id WHERE r.contest_id = c.id AND u.role = 'participant')`
 
 func scanContest(row pgx.Row) (*contestDTO, error) {
 	c := &contestDTO{}
 	return c, row.Scan(&c.ID, &c.Kind, &c.Title, &c.Description, &c.SchemaID, &c.StartsAt, &c.EndsAt, &c.IsPublished, &c.MaxAttempts,
-		&c.TaskCount, &c.Participants)
+		&c.VariantsEnabled, &c.Variants, &c.TaskCount, &c.Participants)
 }
 
 func (s *Server) handleContests(w http.ResponseWriter, r *http.Request, u *User) {
@@ -68,6 +72,8 @@ func (s *Server) handleContests(w http.ResponseWriter, r *http.Request, u *User)
 type taskDTO struct {
 	ID           int64             `json:"id"`
 	Position     int               `json:"position"`
+	VariantID    *int64            `json:"variantId,omitempty"`
+	VariantTitle string            `json:"variantTitle,omitempty"`
 	Title        string            `json:"title"`
 	Statement    string            `json:"statement"`
 	Points       int               `json:"points"`
@@ -110,12 +116,46 @@ func (s *Server) handleContest(w http.ResponseWriter, r *http.Request, u *User) 
 		return
 	}
 	now := time.Now()
+	running := !now.Before(c.StartsAt) && !now.After(c.EndsAt)
 	resp := map[string]any{"now": now, "contest": c}
-	// Tasks and the schema open to signed-in users while the contest runs;
-	// after it ends only staff can still see them.
-	if u.IsStaff() || (u != nil && !now.Before(c.StartsAt) && !now.After(c.EndsAt)) {
-		var deployed []string
-		var hashes map[string]string
+
+	var userID int64
+	if u != nil {
+		userID = u.ID
+	}
+	var assignedVariant *examVariantDTO
+	var taskVariantID *int64
+	if u != nil && !u.IsStaff() && c.VariantsEnabled && running {
+		// A variant is fixed at the first opening of the tasks page; the
+		// overview page does not assign one yet.
+		if r.URL.Query().Get("tasks") == "1" {
+			assignedVariant, err = s.ensureExamVariant(ctx, c.ID, u.ID)
+			if errors.Is(err, errNoVariants) {
+				fail(w, http.StatusConflict, "no_variants")
+				return
+			}
+			if err != nil {
+				internal(w, r, err)
+				return
+			}
+		} else {
+			assignedVariant, err = s.findExamVariant(ctx, c.ID, u.ID)
+			if err != nil {
+				internal(w, r, err)
+				return
+			}
+		}
+		if assignedVariant != nil {
+			resp["variant"] = assignedVariant
+			taskVariantID = &assignedVariant.ID
+		}
+	}
+
+	var deployed []string
+	var hashes map[string]string
+	canSeeSchema := u.IsStaff() || (u != nil && running)
+	canSeeTasks := u.IsStaff() || (u != nil && running && (!c.VariantsEnabled || assignedVariant != nil))
+	if canSeeSchema || canSeeTasks {
 		if c.SchemaID != nil {
 			if hashes, err = s.schemaHashes(ctx, *c.SchemaID); err != nil {
 				internal(w, r, err)
@@ -123,13 +163,19 @@ func (s *Server) handleContest(w http.ResponseWriter, r *http.Request, u *User) 
 			}
 			deployed = hashDBMS(hashes)
 		}
+	}
+	// Tasks and the schema open to signed-in users while the contest runs;
+	// after it ends only staff can still see them.
+	if canSeeTasks {
 		rows, err := s.db.Query(ctx,
-			`SELECT t.id, t.position, t.title, t.statement, t.points, t.kind, t.order_matters, t.solutions, t.checks,
-			        t.options, t.multiple,
+			`SELECT t.id, t.position, t.variant_id, COALESCE(v.title, ''), t.title, t.statement, t.points, t.kind, t.order_matters,
+			        t.solutions, t.checks, t.options, t.multiple,
 			        r.user_id IS NOT NULL, COALESCE(r.manual_score, r.auto_score, 0), r.manual_score IS NULL, COALESCE(r.comment, ''),
 			        (SELECT count(*) FROM submissions s WHERE s.task_id = t.id AND s.user_id = $2)
-			 FROM tasks t LEFT JOIN results r ON r.task_id = t.id AND r.user_id = $2
-			 WHERE t.contest_id = $1 ORDER BY t.position, t.id`, c.ID, u.ID)
+			 FROM tasks t LEFT JOIN exam_variants v ON v.id = t.variant_id
+			 LEFT JOIN results r ON r.task_id = t.id AND r.user_id = $2
+			 WHERE t.contest_id = $1 AND ($3::bigint IS NULL OR t.variant_id = $3)
+			 ORDER BY COALESCE(v.position, 0), t.position, t.id`, c.ID, userID, taskVariantID)
 		if err != nil {
 			internal(w, r, err)
 			return
@@ -141,8 +187,9 @@ func (s *Server) handleContest(w http.ResponseWriter, r *http.Request, u *User) 
 			var solutions, checks, options []byte
 			var attempted, noManual bool
 			my := myResult{}
-			if err := rows.Scan(&t.ID, &t.Position, &t.Title, &t.Statement, &t.Points, &t.Kind, &t.OrderMatters, &solutions, &checks,
-				&options, &t.Multiple, &attempted, &my.Score, &noManual, &my.Comment, &t.Attempts); err != nil {
+			if err := rows.Scan(&t.ID, &t.Position, &t.VariantID, &t.VariantTitle, &t.Title, &t.Statement, &t.Points, &t.Kind,
+				&t.OrderMatters, &solutions, &checks, &options, &t.Multiple, &attempted, &my.Score, &noManual, &my.Comment,
+				&t.Attempts); err != nil {
 				internal(w, r, err)
 				return
 			}
@@ -172,26 +219,29 @@ func (s *Server) handleContest(w http.ResponseWriter, r *http.Request, u *User) 
 			}
 			tasks = append(tasks, t)
 		}
-		resp["tasks"] = tasks
-
-		if c.SchemaID != nil {
-			info := schemaInfo{ID: *c.SchemaID, DBMS: []string{}}
-			var hasImage bool
-			var updated time.Time
-			if err := s.db.QueryRow(ctx, `SELECT name, diagram_type, diagram_mermaid, diagram_image IS NOT NULL, updated_at FROM db_schemas WHERE id = $1`, *c.SchemaID).
-				Scan(&info.Name, &info.Type, &info.Mermaid, &hasImage, &updated); err != nil {
-				internal(w, r, err)
-				return
-			}
-			if info.Type == "image" && hasImage {
-				info.ImageURL = "/api/schemas/" + itoa(*c.SchemaID) + "/image?v=" + updated.Format("20060102150405")
-			}
-			if info.Type != "mermaid" {
-				info.Mermaid = ""
-			}
-			info.DBMS = deployed
-			resp["schema"] = info
+		if err := rows.Err(); err != nil {
+			internal(w, r, err)
+			return
 		}
+		resp["tasks"] = tasks
+	}
+	if canSeeSchema && c.SchemaID != nil {
+		info := schemaInfo{ID: *c.SchemaID, DBMS: []string{}}
+		var hasImage bool
+		var updated time.Time
+		if err := s.db.QueryRow(ctx, `SELECT name, diagram_type, diagram_mermaid, diagram_image IS NOT NULL, updated_at FROM db_schemas WHERE id = $1`, *c.SchemaID).
+			Scan(&info.Name, &info.Type, &info.Mermaid, &hasImage, &updated); err != nil {
+			internal(w, r, err)
+			return
+		}
+		if info.Type == "image" && hasImage {
+			info.ImageURL = "/api/schemas/" + itoa(*c.SchemaID) + "/image?v=" + updated.Format("20060102150405")
+		}
+		if info.Type != "mermaid" {
+			info.Mermaid = ""
+		}
+		info.DBMS = deployed
+		resp["schema"] = info
 	}
 	writeJSON(w, http.StatusOK, resp)
 }
@@ -262,22 +312,27 @@ type lbCell struct {
 }
 
 type lbRow struct {
-	Place  int               `json:"place"`
-	UserID int64             `json:"userId"`
-	Name   string            `json:"name"`
-	Course *int              `json:"course"`
-	Group  string            `json:"group"`
-	Cells  map[string]lbCell `json:"cells"` // by task id
-	Total  int               `json:"total"`
-	LastAt *time.Time        `json:"lastAt"`
+	Place        int               `json:"place"`
+	UserID       int64             `json:"userId"`
+	Name         string            `json:"name"`
+	Course       *int              `json:"course"`
+	Group        string            `json:"group"`
+	Variant      string            `json:"variant,omitempty"`
+	VariantTotal int               `json:"variantTotal,omitempty"`
+	Cells        map[string]lbCell `json:"cells"` // by task id
+	Total        int               `json:"total"`
+	LastAt       *time.Time        `json:"lastAt"`
+	variantID    *int64
 }
 
 type lbTask struct {
-	ID       int64  `json:"id"`
-	Position int    `json:"position"`
-	Title    string `json:"title"`
-	Points   int    `json:"points"`
-	Kind     string `json:"kind"`
+	ID           int64  `json:"id"`
+	Position     int    `json:"position"`
+	Title        string `json:"title"`
+	Points       int    `json:"points"`
+	Kind         string `json:"kind"`
+	VariantID    *int64 `json:"variantId,omitempty"`
+	VariantTitle string `json:"variantTitle,omitempty"`
 }
 
 // The table is requested by every open page every few seconds, so it is built
@@ -293,8 +348,9 @@ func (s *Server) handleLeaderboard(w http.ResponseWriter, r *http.Request, u *Us
 		return
 	}
 	ctx := r.Context()
-	var published bool
-	if err := s.db.QueryRow(ctx, "SELECT is_published FROM contests WHERE id = $1", id).Scan(&published); err != nil || (!published && !u.IsStaff()) {
+	var published, variantsEnabled bool
+	if err := s.db.QueryRow(ctx, "SELECT is_published, variants_enabled FROM contests WHERE id = $1", id).
+		Scan(&published, &variantsEnabled); err != nil || (!published && !u.IsStaff()) {
 		fail(w, http.StatusNotFound, "not_found")
 		return
 	}
@@ -303,7 +359,7 @@ func (s *Server) handleLeaderboard(w http.ResponseWriter, r *http.Request, u *Us
 		internal(w, r, err)
 		return
 	}
-	body, _ := json.Marshal(map[string]any{"now": time.Now(), "tasks": tasks, "rows": list})
+	body, _ := json.Marshal(map[string]any{"now": time.Now(), "tasks": tasks, "rows": list, "variantsEnabled": variantsEnabled})
 	if published { // drafts are visible to staff only and must not be served from the shared cache
 		s.lbCache.Store(id, &lbEntry{body: body, until: time.Now().Add(lbTTL)})
 	}
@@ -315,15 +371,22 @@ func (s *Server) handleLeaderboard(w http.ResponseWriter, r *http.Request, u *Us
 // buildLeaderboard returns the tasks of a contest and the ranked participants.
 func (s *Server) buildLeaderboard(ctx context.Context, id int64) ([]lbTask, []*lbRow, error) {
 	tasks := []lbTask{}
-	rows, err := s.db.Query(ctx, "SELECT id, position, title, points, kind FROM tasks WHERE contest_id = $1 ORDER BY position, id", id)
+	variantTotals := map[int64]int{}
+	rows, err := s.db.Query(ctx,
+		`SELECT t.id, t.position, t.title, t.points, t.kind, t.variant_id, COALESCE(v.title, '')
+		 FROM tasks t LEFT JOIN exam_variants v ON v.id = t.variant_id
+		 WHERE t.contest_id = $1 ORDER BY COALESCE(v.position, 0), t.position, t.id`, id)
 	if err != nil {
 		return nil, nil, err
 	}
 	for rows.Next() {
 		var t lbTask
-		if err := rows.Scan(&t.ID, &t.Position, &t.Title, &t.Points, &t.Kind); err != nil {
+		if err := rows.Scan(&t.ID, &t.Position, &t.Title, &t.Points, &t.Kind, &t.VariantID, &t.VariantTitle); err != nil {
 			rows.Close()
 			return nil, nil, err
+		}
+		if t.VariantID != nil {
+			variantTotals[*t.VariantID] += t.Points
 		}
 		tasks = append(tasks, t)
 	}
@@ -333,8 +396,11 @@ func (s *Server) buildLeaderboard(ctx context.Context, id int64) ([]lbTask, []*l
 		`SELECT r.user_id, u.last_name, u.first_name, u.middle_name, u.course, u.study_group, r.task_id,
 		        COALESCE(r.manual_score, r.auto_score), r.manual_score IS NOT NULL,
 		        (t.kind = 'text' OR (t.kind = 'script' AND t.checks = '{}'::jsonb)) AND r.manual_score IS NULL,
-		        COALESCE(r.graded_at, r.achieved_at)
+		        COALESCE(r.graded_at, r.achieved_at), COALESCE(a.variant_id, t.variant_id), COALESCE(v.title, tv.title, '')
 		 FROM results r JOIN users u ON u.id = r.user_id JOIN tasks t ON t.id = r.task_id
+		 LEFT JOIN exam_assignments a ON a.contest_id = r.contest_id AND a.user_id = r.user_id
+		 LEFT JOIN exam_variants v ON v.id = a.variant_id
+		 LEFT JOIN exam_variants tv ON tv.id = t.variant_id
 		 WHERE r.contest_id = $1 AND u.role = 'participant'`, id)
 	if err != nil {
 		return nil, nil, err
@@ -344,16 +410,19 @@ func (s *Server) buildLeaderboard(ctx context.Context, id int64) ([]lbTask, []*l
 	list := []*lbRow{}
 	for rows.Next() {
 		var uid, taskID int64
-		var last, first, middle, group string
+		var last, first, middle, group, variant string
+		var variantID *int64
 		var course *int
 		var cell lbCell
 		var at time.Time
-		if err := rows.Scan(&uid, &last, &first, &middle, &course, &group, &taskID, &cell.Score, &cell.Manual, &cell.Pending, &at); err != nil {
+		if err := rows.Scan(&uid, &last, &first, &middle, &course, &group, &taskID, &cell.Score, &cell.Manual, &cell.Pending, &at,
+			&variantID, &variant); err != nil {
 			return nil, nil, err
 		}
 		row := byUser[uid]
 		if row == nil {
-			row = &lbRow{UserID: uid, Name: strings.TrimSpace(last + " " + first + " " + middle), Course: course, Group: group, Cells: map[string]lbCell{}}
+			row = &lbRow{UserID: uid, Name: strings.TrimSpace(last + " " + first + " " + middle), Course: course, Group: group,
+				Variant: variant, Cells: map[string]lbCell{}, variantID: variantID}
 			byUser[uid] = row
 			list = append(list, row)
 		}
@@ -361,6 +430,11 @@ func (s *Server) buildLeaderboard(ctx context.Context, id int64) ([]lbTask, []*l
 		row.Total += cell.Score
 		if cell.Score > 0 && (row.LastAt == nil || at.After(*row.LastAt)) {
 			row.LastAt = &at
+		}
+	}
+	for _, row := range list {
+		if row.variantID != nil {
+			row.VariantTotal = variantTotals[*row.variantID]
 		}
 	}
 	// More points first; on a tie, whoever reached the total earlier.
@@ -387,21 +461,22 @@ func (s *Server) buildLeaderboard(ctx context.Context, id int64) ([]lbTask, []*l
 
 func (s *Server) handleContestSave(w http.ResponseWriter, r *http.Request, u *User) {
 	var q struct {
-		Kind        string    `json:"kind"`
-		Title       string    `json:"title"`
-		Description string    `json:"description"`
-		SchemaID    *int64    `json:"schemaId"`
-		StartsAt    time.Time `json:"startsAt"`
-		EndsAt      time.Time `json:"endsAt"`
-		IsPublished bool      `json:"isPublished"`
-		MaxAttempts *int      `json:"maxAttempts"`
+		Kind            string    `json:"kind"`
+		Title           string    `json:"title"`
+		Description     string    `json:"description"`
+		SchemaID        *int64    `json:"schemaId"`
+		StartsAt        time.Time `json:"startsAt"`
+		EndsAt          time.Time `json:"endsAt"`
+		IsPublished     bool      `json:"isPublished"`
+		MaxAttempts     *int      `json:"maxAttempts"`
+		VariantsEnabled bool      `json:"variantsEnabled"`
 	}
 	if !decode(w, r, &q) {
 		return
 	}
 	q.Title = strings.TrimSpace(q.Title)
 	if q.Kind != KindExam {
-		q.Kind, q.MaxAttempts = KindOlympiad, nil
+		q.Kind, q.MaxAttempts, q.VariantsEnabled = KindOlympiad, nil, false
 	}
 	switch {
 	case q.Title == "":
@@ -416,30 +491,62 @@ func (s *Server) handleContestSave(w http.ResponseWriter, r *http.Request, u *Us
 	}
 	ctx := r.Context()
 	id := pathID(r, "id")
-	var err error
+	tx, err := s.db.Begin(ctx)
+	if err != nil {
+		internal(w, r, err)
+		return
+	}
+	defer tx.Rollback(ctx)
 	schemaChanged := false
 	if r.Method == http.MethodPost {
-		err = s.db.QueryRow(ctx,
-			`INSERT INTO contests (kind, title, description, schema_id, starts_at, ends_at, is_published, max_attempts, created_by)
-			 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id`,
-			q.Kind, q.Title, q.Description, q.SchemaID, q.StartsAt, q.EndsAt, q.IsPublished, q.MaxAttempts, u.ID).Scan(&id)
+		err = tx.QueryRow(ctx,
+			`INSERT INTO contests (kind, title, description, schema_id, starts_at, ends_at, is_published, max_attempts, variants_enabled, created_by)
+			 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING id`,
+			q.Kind, q.Title, q.Description, q.SchemaID, q.StartsAt, q.EndsAt, q.IsPublished, q.MaxAttempts, q.VariantsEnabled, u.ID).Scan(&id)
+		if err == nil && q.VariantsEnabled {
+			_, err = tx.Exec(ctx,
+				`INSERT INTO exam_variants (contest_id, title, position) VALUES ($1, 'Вариант 1', 1)`, id)
+		}
 	} else {
-		// Scripts are a feature of exams: an olympiad cannot keep them.
-		var scripts bool
-		if err := s.db.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM tasks WHERE contest_id = $1 AND kind = 'script')", id).Scan(&scripts); err != nil {
-			internal(w, r, err)
-			return
+		var oldSchema *int64
+		var oldVariants bool
+		err = tx.QueryRow(ctx, "SELECT schema_id, variants_enabled FROM contests WHERE id = $1 FOR UPDATE", id).
+			Scan(&oldSchema, &oldVariants)
+		if err == nil {
+			// Scripts and variants are features of exams: an olympiad cannot keep them.
+			var scripts bool
+			if err = tx.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM tasks WHERE contest_id = $1 AND kind = 'script')", id).Scan(&scripts); err == nil {
+				if scripts && q.Kind != KindExam {
+					fail(w, http.StatusBadRequest, "olympiad_scripts")
+					return
+				}
+			}
+			var variants int
+			if err == nil {
+				err = tx.QueryRow(ctx, "SELECT count(*) FROM exam_variants WHERE contest_id = $1", id).Scan(&variants)
+			}
+			if err == nil && oldVariants && !q.VariantsEnabled && variants > 0 {
+				fail(w, http.StatusBadRequest, "contest_has_variants")
+				return
+			}
+			if err == nil {
+				schemaChanged = (oldSchema == nil) != (q.SchemaID == nil) ||
+					(oldSchema != nil && q.SchemaID != nil && *oldSchema != *q.SchemaID)
+				_, err = tx.Exec(ctx,
+					`UPDATE contests SET kind = $2, title = $3, description = $4, schema_id = $5, starts_at = $6, ends_at = $7,
+					        is_published = $8, max_attempts = $9, variants_enabled = $10 WHERE id = $1`,
+					id, q.Kind, q.Title, q.Description, q.SchemaID, q.StartsAt, q.EndsAt, q.IsPublished, q.MaxAttempts, q.VariantsEnabled)
+			}
+			if err == nil && q.VariantsEnabled && !oldVariants && variants == 0 {
+				// Turning variant mode on with existing tasks keeps them in the first variant.
+				var variantID int64
+				if err = tx.QueryRow(ctx,
+					`INSERT INTO exam_variants (contest_id, title, position) VALUES ($1, 'Вариант 1', 1) RETURNING id`, id).
+					Scan(&variantID); err == nil {
+					_, err = tx.Exec(ctx, "UPDATE tasks SET variant_id = $2 WHERE contest_id = $1", id, variantID)
+				}
+			}
 		}
-		if scripts && q.Kind != KindExam {
-			fail(w, http.StatusBadRequest, "olympiad_scripts")
-			return
-		}
-		err = s.db.QueryRow(ctx,
-			`UPDATE contests c SET kind = $2, title = $3, description = $4, schema_id = $5, starts_at = $6, ends_at = $7, is_published = $8,
-			        max_attempts = $9
-			 FROM (SELECT schema_id FROM contests WHERE id = $1) old
-			 WHERE c.id = $1 RETURNING old.schema_id IS DISTINCT FROM c.schema_id`,
-			id, q.Kind, q.Title, q.Description, q.SchemaID, q.StartsAt, q.EndsAt, q.IsPublished, q.MaxAttempts).Scan(&schemaChanged)
 	}
 	var pgErr *pgconn.PgError
 	switch {
@@ -450,6 +557,10 @@ func (s *Server) handleContestSave(w http.ResponseWriter, r *http.Request, u *Us
 		fail(w, http.StatusBadRequest, "no_schema")
 		return
 	case err != nil:
+		internal(w, r, err)
+		return
+	}
+	if err := tx.Commit(ctx); err != nil {
 		internal(w, r, err)
 		return
 	}

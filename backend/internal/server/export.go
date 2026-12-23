@@ -28,7 +28,9 @@ func (s *Server) handleLeaderboardExport(w http.ResponseWriter, r *http.Request,
 	ctx := r.Context()
 	var title, kind string
 	var starts, ends time.Time
-	if err := s.db.QueryRow(ctx, "SELECT title, kind, starts_at, ends_at FROM contests WHERE id = $1", id).Scan(&title, &kind, &starts, &ends); err != nil {
+	var variantsEnabled bool
+	if err := s.db.QueryRow(ctx, "SELECT title, kind, starts_at, ends_at, variants_enabled FROM contests WHERE id = $1", id).
+		Scan(&title, &kind, &starts, &ends, &variantsEnabled); err != nil {
 		fail(w, http.StatusNotFound, "not_found")
 		return
 	}
@@ -67,15 +69,26 @@ func (s *Server) handleLeaderboardExport(w http.ResponseWriter, r *http.Request,
 		},
 	}
 	max := 0
-	for _, task := range tasks {
-		max += task.Points
-		t.Columns = append(t.Columns, export.Column{Title: "№" + strconv.Itoa(task.Position), Sub: strconv.Itoa(task.Points), Align: export.Center})
+	if variantsEnabled {
+		t.Columns = append(t.Columns,
+			export.Column{Title: "Вариант", Wide: true},
+			export.Column{Title: "Итого", Align: export.Right})
+		t.Notes = append([]string{"Участники разных вариантов получают разные наборы заданий."}, t.Notes...)
+	} else {
+		for _, task := range tasks {
+			max += task.Points
+			t.Columns = append(t.Columns, export.Column{Title: "№" + strconv.Itoa(task.Position), Sub: strconv.Itoa(task.Points), Align: export.Center})
+		}
+		t.Columns = append(t.Columns, export.Column{Title: "Итого", Sub: strconv.Itoa(max), Align: export.Right})
 	}
-	t.Columns = append(t.Columns, export.Column{Title: "Итого", Sub: strconv.Itoa(max), Align: export.Right})
 	for _, row := range list {
 		cells := []export.Cell{export.Int(row.Place), export.Text(row.Name), export.Text(row.Group), export.Text("")}
 		if row.Course != nil {
 			cells[3] = export.Int(*row.Course)
+		}
+		if variantsEnabled {
+			t.Rows = append(t.Rows, append(cells, export.Text(row.Variant), export.Int(row.Total)))
+			continue
 		}
 		for _, task := range tasks {
 			cell, ok := row.Cells[itoa(task.ID)]

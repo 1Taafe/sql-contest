@@ -11,6 +11,7 @@ import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tansta
 import { useTranslation } from 'react-i18next'
 import {
   ApiError, api, get, type ArchiveAddResult, type ArchiveTask, type Contest, type Dbms, type DbSchema, type Task, type TaskKind,
+  type VariantAdminData,
 } from '../api'
 import { errorText, useFormat, useNotify } from '../util'
 import { Loading } from '../App'
@@ -129,14 +130,28 @@ export function ArchivePicker({ contest, contests, selected = [], onClose, onFix
   const [search, setSearch] = useState('')
   const q = useSettled(search.trim())
   const [picked, setPicked] = useState<Set<number>>(() => new Set(selected))
+  const [variantId, setVariantId] = useState('')
   const [result, setResult] = useState<ArchiveAddResult | null>(null)
+  const variantsQ = useQuery({
+    queryKey: ['variants', targetKey],
+    queryFn: () => get<VariantAdminData>(`/admin/contests/${targetKey}/variants`),
+    enabled: !!target?.variantsEnabled,
+  })
+  const variants = variantsQ.data?.variants ?? []
+  useEffect(() => setVariantId(''), [targetKey])
+  const effectiveVariant = variantId || (variants[0] ? String(variants[0].id) : '')
+  const variantReady = !target?.variantsEnabled || (effectiveVariant !== '' && !variantsQ.isLoading)
   const list = useQuery({
     queryKey: ['archive', 'list', q, '', 0, targetKey],
     queryFn: () => listArchive(q, '', 0, targetKey),
     placeholderData: keepPreviousData,
   })
   const add = useMutation({
-    mutationFn: (ids: number[]) => api<ArchiveAddResult>('POST', `/admin/contests/${targetKey}/tasks/from-archive`, { archiveIds: ids }),
+    mutationFn: (ids: number[]) =>
+      api<ArchiveAddResult>('POST', `/admin/contests/${targetKey}/tasks/from-archive`, {
+        archiveIds: ids,
+        variantId: target?.variantsEnabled && effectiveVariant ? Number(effectiveVariant) : null,
+      }),
     onSuccess: (res) => {
       void qc.invalidateQueries({ queryKey: ['contest', String(targetKey)] })
       void qc.invalidateQueries({ queryKey: ['archive'] })
@@ -178,6 +193,29 @@ export function ArchivePicker({ contest, contests, selected = [], onClose, onFix
               </Alert>
             ) : (
               <>
+                {target.variantsEnabled && (
+                  <>
+                    {variants.length === 0 && !variantsQ.isLoading ? (
+                      <Alert severity="warning">{t('variants.addFirst')}</Alert>
+                    ) : (
+                      <TextField
+                        select
+                        size="small"
+                        label={t('variants.variant')}
+                        value={effectiveVariant}
+                        onChange={(e) => setVariantId(e.target.value)}
+                        disabled={variantsQ.isLoading}
+                        sx={{ maxWidth: 360 }}
+                      >
+                        {variants.map((v) => (
+                          <MenuItem key={v.id} value={String(v.id)}>
+                            {v.title}
+                          </MenuItem>
+                        ))}
+                      </TextField>
+                    )}
+                  </>
+                )}
                 <Typography variant="body2" color="text.secondary">
                   {t('archive.pickHint')}
                 </Typography>
@@ -251,7 +289,7 @@ export function ArchivePicker({ contest, contests, selected = [], onClose, onFix
       <DialogActions>
         <Button onClick={onClose}>{result ? t('common.close') : t('common.cancel')}</Button>
         {!result && (
-          <Button variant="contained" startIcon={<UnarchiveIcon />} disabled={!target || add.isPending || picked.size === 0} onClick={() => add.mutate([...picked])}>
+          <Button variant="contained" startIcon={<UnarchiveIcon />} disabled={!target || !variantReady || add.isPending || picked.size === 0} onClick={() => add.mutate([...picked])}>
             {t('archive.addSelected', { count: picked.size })}
           </Button>
         )}
