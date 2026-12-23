@@ -111,8 +111,9 @@ func (s *Server) handleContest(w http.ResponseWriter, r *http.Request, u *User) 
 	}
 	now := time.Now()
 	resp := map[string]any{"now": now, "contest": c}
-	// Tasks and the schema open to signed-in users when the contest starts.
-	if u.IsStaff() || (u != nil && !now.Before(c.StartsAt)) {
+	// Tasks and the schema open to signed-in users while the contest runs;
+	// after it ends only staff can still see them.
+	if u.IsStaff() || (u != nil && !now.Before(c.StartsAt) && !now.After(c.EndsAt)) {
 		var deployed []string
 		var hashes map[string]string
 		if c.SchemaID != nil {

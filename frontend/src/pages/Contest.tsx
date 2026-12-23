@@ -38,7 +38,8 @@ export default function ContestPage() {
   if (q.error || !q.data || !contest) return <Alert severity="error">{errorText(t, q.error)}</Alert>
   const { tasks, schema } = q.data
 
-  const tabs = ['overview', 'tasks', 'leaderboard', ...(isStaff ? ['submissions', 'plagiarism'] : [])]
+  // Finished contests hide the tasks from participants and guests.
+  const tabs = ['overview', ...(isStaff || state !== 'finished' ? ['tasks'] : []), 'leaderboard', ...(isStaff ? ['submissions', 'plagiarism'] : [])]
   const current = tabs.includes(tab) ? tab : 'overview'
   const canSubmit = user?.role === 'participant' && state === 'running'
 
