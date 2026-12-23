@@ -13,9 +13,11 @@ import AccountCircleIcon from '@mui/icons-material/AccountCircle'
 import SettingsIcon from '@mui/icons-material/Settings'
 import LogoutIcon from '@mui/icons-material/Logout'
 import LinkIcon from '@mui/icons-material/Link'
+import KeyIcon from '@mui/icons-material/Key'
 import { useTranslation } from 'react-i18next'
 import { api } from './api'
 import { useMe, useNotify, useRefreshMe, userName } from './util'
+import ChangePasswordDialog from './components/ChangePasswordDialog'
 import Home from './pages/Home'
 import { GoogleFinish, Invite, Login, Register, Verify } from './pages/Auth'
 
@@ -108,6 +110,7 @@ function Header() {
   const { fail } = useNotify()
   const [userMenu, setUserMenu] = useState<HTMLElement | null>(null)
   const [adminMenu, setAdminMenu] = useState<HTMLElement | null>(null)
+  const [passwordOpen, setPasswordOpen] = useState(false)
 
   const logout = async () => {
     setUserMenu(null)
@@ -179,6 +182,17 @@ function Header() {
                     <ListItemText>{t('auth.linkGoogle')}</ListItemText>
                   </MenuItem>
                 )}
+                <MenuItem
+                  onClick={() => {
+                    setUserMenu(null)
+                    setPasswordOpen(true)
+                  }}
+                >
+                  <ListItemIcon>
+                    <KeyIcon fontSize="small" />
+                  </ListItemIcon>
+                  <ListItemText>{t('auth.changePassword')}</ListItemText>
+                </MenuItem>
                 <MenuItem onClick={logout}>
                   <ListItemIcon>
                     <LogoutIcon fontSize="small" />
@@ -186,6 +200,7 @@ function Header() {
                   <ListItemText>{t('auth.logout')}</ListItemText>
                 </MenuItem>
               </Menu>
+              {passwordOpen && <ChangePasswordDialog hasPassword={user.hasPassword} onClose={() => setPasswordOpen(false)} />}
             </>
           ) : (
             <>

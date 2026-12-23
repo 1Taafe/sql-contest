@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math/big"
 	"net/http"
 	"strings"
 	"sync"
@@ -41,18 +42,19 @@ type User struct {
 	IsActive      bool      `json:"isActive"`
 	EmailVerified bool      `json:"emailVerified"`
 	GoogleLinked  bool      `json:"googleLinked"`
+	HasPassword   bool      `json:"hasPassword"`
 	CreatedAt     time.Time `json:"createdAt"`
 }
 
 func (u *User) IsStaff() bool { return u != nil && (u.Role == RoleAdmin || u.Role == RoleObserver) }
 
 const userColumns = `u.id, COALESCE(u.email, ''), u.role, u.last_name, u.first_name, u.middle_name, u.course, u.study_group,
-	u.is_active, u.email_verified_at IS NOT NULL, u.google_id IS NOT NULL, u.created_at`
+	u.is_active, u.email_verified_at IS NOT NULL, u.google_id IS NOT NULL, u.password_hash IS NOT NULL, u.created_at`
 
 func scanUser(row pgx.Row, extra ...any) (*User, error) {
 	u := &User{}
 	dest := append([]any{&u.ID, &u.Email, &u.Role, &u.LastName, &u.FirstName, &u.MiddleName, &u.Course, &u.Group,
-		&u.IsActive, &u.EmailVerified, &u.GoogleLinked, &u.CreatedAt}, extra...)
+		&u.IsActive, &u.EmailVerified, &u.GoogleLinked, &u.HasPassword, &u.CreatedAt}, extra...)
 	return u, row.Scan(dest...)
 }
 
@@ -170,6 +172,87 @@ func (s *Server) checkPassword(hash, password string) bool {
 	return bcrypt.CompareHashAndPassword([]byte(hash), []byte(password)) == nil
 }
 
+func validPassword(password string) bool {
+	return utf8.RuneCountInString(password) >= 8 && len(password) <= 72
+}
+
+// newRandomPassword returns a 12-character password without characters that
+// are easy to confuse when it is read aloud or copied by hand.
+func newRandomPassword() string {
+	const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789"
+	out := make([]byte, 12)
+	limit := big.NewInt(int64(len(alphabet)))
+	for i := range out {
+		n, err := rand.Int(rand.Reader, limit)
+		if err != nil {
+			panic(err)
+		}
+		out[i] = alphabet[n.Int64()]
+	}
+	return string(out)
+}
+
+func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request, u *User) {
+	var q struct {
+		OldPassword string `json:"oldPassword"`
+		NewPassword string `json:"newPassword"`
+	}
+	if !decode(w, r, &q) {
+		return
+	}
+	if !s.limiter.allow("change-password:"+itoa(u.ID), time.Second) {
+		fail(w, http.StatusTooManyRequests, "rate_limited")
+		return
+	}
+	if !validPassword(q.NewPassword) {
+		fail(w, http.StatusBadRequest, "weak_password")
+		return
+	}
+	ctx := r.Context()
+	var hash string
+	err := s.db.QueryRow(ctx, "SELECT COALESCE(password_hash, '') FROM users WHERE id = $1 AND is_active", u.ID).Scan(&hash)
+	if errors.Is(err, pgx.ErrNoRows) {
+		fail(w, http.StatusUnauthorized, "unauthorized")
+		return
+	}
+	if err != nil {
+		internal(w, r, err)
+		return
+	}
+	if hash != "" && !s.checkPassword(hash, q.OldPassword) {
+		fail(w, http.StatusBadRequest, "invalid_old_password")
+		return
+	}
+	newHash, err := s.hashPassword(q.NewPassword)
+	if err != nil {
+		internal(w, r, err)
+		return
+	}
+	tx, err := s.db.Begin(ctx)
+	if err != nil {
+		internal(w, r, err)
+		return
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, "UPDATE users SET password_hash = $2 WHERE id = $1", u.ID, newHash); err != nil {
+		internal(w, r, err)
+		return
+	}
+	if c, err := r.Cookie(sessionCookie); err == nil && c.Value != "" {
+		key := sha256.Sum256([]byte(c.Value))
+		if _, err := tx.Exec(ctx, "DELETE FROM sessions WHERE user_id = $1 AND token_hash <> $2", u.ID, key[:]); err != nil {
+			internal(w, r, err)
+			return
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		internal(w, r, err)
+		return
+	}
+	s.sessions.clear()
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
 // --- registration and login ---
 
 type registerReq struct {
@@ -191,7 +274,7 @@ func (q *registerReq) normalize() string {
 	switch {
 	case len(q.Email) > 254 || at < 1 || !strings.Contains(q.Email[at+1:], ".") || strings.ContainsAny(q.Email, " \t\r\n<>"):
 		return "invalid_email"
-	case utf8.RuneCountInString(q.Password) < 8 || len(q.Password) > 72:
+	case !validPassword(q.Password):
 		return "weak_password"
 	case q.LastName == "" || q.FirstName == "" || len(q.LastName) > 100 || len(q.FirstName) > 100 || len(q.MiddleName) > 100:
 		return "invalid_name"

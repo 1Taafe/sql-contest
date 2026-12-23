@@ -196,6 +196,7 @@ func (s *Server) Handler() http.Handler {
 	api("GET /auth/google/link", accStaff, s.handleGoogleLinkStart)
 	api("GET /auth/google/link-user/{id}", accAdmin, s.handleGoogleLinkUserStart)
 	api("POST /auth/google/profile", accAuthed, s.handleGoogleProfile)
+	api("POST /auth/change-password", accAuthed, s.handleChangePassword)
 
 	api("GET /contests", accPublic, s.handleContests)
 	api("GET /contests/{id}", accPublic, s.handleContest)
@@ -231,6 +232,7 @@ func (s *Server) Handler() http.Handler {
 	api("DELETE /admin/archive/{id}", accAdmin, s.handleArchiveDelete)
 	api("GET /admin/users", accAdmin, s.handleUsers)
 	api("PATCH /admin/users/{id}", accAdmin, s.handleUserUpdate)
+	api("POST /admin/users/{id}/reset-password", accAdmin, s.handleAdminResetPassword)
 	api("GET /admin/user-changes", accAdmin, s.handleUserChanges)
 	api("GET /admin/invites", accAdmin, s.handleInvites)
 	api("POST /admin/invites", accAdmin, s.handleInviteCreate)

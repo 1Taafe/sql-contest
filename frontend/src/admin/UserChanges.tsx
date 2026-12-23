@@ -16,6 +16,7 @@ const labels: Record<string, string> = {
   group: 'auth.group',
   role: 'users.role',
   isActive: 'users.active',
+  password: 'users.password',
 }
 const pageSize = 50
 
@@ -26,6 +27,7 @@ function Changes({ entry }: { entry: UserChange }) {
     if (v === null || v === '') return '—'
     if (field === 'role') return t(`roles.${v}`)
     if (field === 'isActive') return t(v ? 'users.on' : 'users.off')
+    if (field === 'password') return t('users.passwordResetValue')
     return String(v)
   }
   return (

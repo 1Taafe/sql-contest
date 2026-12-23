@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -822,6 +823,65 @@ func (s *Server) handleUserUpdate(w http.ResponseWriter, r *http.Request, u *Use
 	s.sessions.clear()
 	s.lbCache.Clear()
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+// handleAdminResetPassword replaces the password of a user with a generated
+// one. The new password is returned once to the administrator and is stored
+// only as a bcrypt hash.
+func (s *Server) handleAdminResetPassword(w http.ResponseWriter, r *http.Request, u *User) {
+	id := pathID(r, "id")
+	ctx := r.Context()
+	var exists bool
+	if err := s.db.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM users WHERE id = $1)", id).Scan(&exists); err != nil {
+		internal(w, r, err)
+		return
+	}
+	if !exists {
+		fail(w, http.StatusNotFound, "not_found")
+		return
+	}
+	password := newRandomPassword()
+	hash, err := s.hashPassword(password)
+	if err != nil {
+		internal(w, r, err)
+		return
+	}
+	tx, err := s.db.Begin(ctx)
+	if err != nil {
+		internal(w, r, err)
+		return
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, "UPDATE users SET password_hash = $2 WHERE id = $1", id, hash); err != nil {
+		internal(w, r, err)
+		return
+	}
+	changes, _ := json.Marshal([]userChange{{Field: "password", New: "reset"}})
+	if _, err := tx.Exec(ctx, "INSERT INTO user_changes (user_id, changed_by, changes) VALUES ($1, $2, $3::jsonb)",
+		id, u.ID, string(changes)); err != nil {
+		internal(w, r, err)
+		return
+	}
+	// End the sessions of the account: if the administrator resets their own
+	// password, only the current session is kept so the page does not break.
+	if id == u.ID {
+		if c, err := r.Cookie(sessionCookie); err == nil && c.Value != "" {
+			key := sha256.Sum256([]byte(c.Value))
+			if _, err := tx.Exec(ctx, "DELETE FROM sessions WHERE user_id = $1 AND token_hash <> $2", id, key[:]); err != nil {
+				internal(w, r, err)
+				return
+			}
+		}
+	} else if _, err := tx.Exec(ctx, "DELETE FROM sessions WHERE user_id = $1", id); err != nil {
+		internal(w, r, err)
+		return
+	}
+	if err := tx.Commit(ctx); err != nil {
+		internal(w, r, err)
+		return
+	}
+	s.sessions.clear()
+	writeJSON(w, http.StatusOK, map[string]string{"password": password})
 }
 
 type userChangeDTO struct {

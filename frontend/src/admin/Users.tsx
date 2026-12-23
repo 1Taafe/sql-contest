@@ -1,9 +1,10 @@
 import { useMemo, useState } from 'react'
 import {
-  Alert, Button, Chip, Dialog, DialogActions, DialogContent, DialogTitle, Divider, IconButton, MenuItem, Paper, Stack, Switch, Tab, Table,
+  Alert, Box, Button, Chip, Dialog, DialogActions, DialogContent, DialogTitle, Divider, IconButton, MenuItem, Paper, Stack, Switch, Tab, Table,
   TableBody, TableCell, TableContainer, TableHead, TablePagination, TableRow, Tabs, TextField, Tooltip, Typography,
 } from '@mui/material'
 import EditIcon from '@mui/icons-material/Edit'
+import KeyIcon from '@mui/icons-material/Key'
 import LinkIcon from '@mui/icons-material/Link'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
@@ -15,8 +16,62 @@ import UserChanges from './UserChanges'
 const roles: Role[] = ['participant', 'observer', 'admin']
 const pageSize = 50
 
+/** Shows the generated password once, right after an administrator resets it. */
+function ResetPasswordDialog({ user, password, onClose }: { user: User; password: string; onClose: () => void }) {
+  const { t } = useTranslation()
+  const { notify } = useNotify()
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(password)
+      notify(t('users.passwordCopied'))
+    } catch {
+      // Clipboards may be unavailable in insecure contexts; the password stays selectable.
+    }
+  }
+  return (
+    <Dialog
+      open
+      onClose={(_, reason) => {
+        if (reason === 'backdropClick' || reason === 'escapeKeyDown') return
+        onClose()
+      }}
+      maxWidth="xs"
+      fullWidth
+    >
+      <DialogTitle>{t('users.resetPasswordTitle')}</DialogTitle>
+      <DialogContent dividers>
+        <Stack spacing={2}>
+          <Typography variant="subtitle1">{t('users.resetPasswordFor', { name: userName(user) })}</Typography>
+          <Box
+            sx={{
+              p: 2, border: 1, borderColor: 'divider', borderRadius: 1, textAlign: 'center', userSelect: 'all',
+              fontFamily: 'monospace', fontSize: '1.4rem', letterSpacing: 1,
+            }}
+          >
+            {password}
+          </Box>
+          <Alert severity="warning">{t('users.resetPasswordWarning')}</Alert>
+        </Stack>
+      </DialogContent>
+      <DialogActions>
+        <Button onClick={copy}>{t('users.copyPassword')}</Button>
+        <Button variant="contained" onClick={onClose}>
+          {t('common.close')}
+        </Button>
+      </DialogActions>
+    </Dialog>
+  )
+}
+
 /** Edits the name, course and group of a user and shows the history of changes. */
-function UserDialog({ user, onClose }: { user: User; onClose: () => void }) {
+function UserDialog({
+  user, onClose, onResetPassword, resetting,
+}: {
+  user: User
+  onClose: () => void
+  onResetPassword: (user: User) => void
+  resetting: boolean
+}) {
   const { t } = useTranslation()
   const qc = useQueryClient()
   const { googleEnabled } = useMe()
@@ -96,6 +151,24 @@ function UserDialog({ user, onClose }: { user: User; onClose: () => void }) {
             multiline
             minRows={2}
           />
+          <Divider />
+          <Stack direction={{ xs: 'column', sm: 'row' }} spacing={2} sx={{ alignItems: { sm: 'center' } }}>
+            <Stack sx={{ flexGrow: 1 }}>
+              <Typography variant="subtitle1">{t('users.password')}</Typography>
+              <Typography variant="body2" color="text.secondary">
+                {t('users.resetPasswordHint')}
+              </Typography>
+            </Stack>
+            <Button
+              variant="outlined"
+              color="warning"
+              startIcon={<KeyIcon />}
+              disabled={resetting}
+              onClick={() => onResetPassword(user)}
+            >
+              {t('users.resetPassword')}
+            </Button>
+          </Stack>
           {!participant && (
             <>
               <Divider />
@@ -149,6 +222,7 @@ export default function Users() {
   const [page, setPage] = useState(0)
   const [tab, setTab] = useState<'users' | 'changes'>('users')
   const [editing, setEditing] = useState<User | null>(null)
+  const [resetResult, setResetResult] = useState<{ user: User; password: string } | null>(null)
   const q = useQuery({
     queryKey: ['users'],
     queryFn: () => get<User[]>('/admin/users'),
@@ -158,6 +232,18 @@ export default function Users() {
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['users'] })
       qc.invalidateQueries({ queryKey: ['userChanges'] })
+    },
+    onError: fail,
+  })
+  const resetPassword = useMutation({
+    mutationFn: (u: User) =>
+      api<{ password: string }>('POST', `/admin/users/${u.id}/reset-password`).then((r) => ({ user: u, password: r.password })),
+    onSuccess: (res) => {
+      setResetResult(res)
+      setEditing(null)
+      qc.invalidateQueries({ queryKey: ['users'] })
+      qc.invalidateQueries({ queryKey: ['userChanges'] })
+      qc.invalidateQueries({ queryKey: ['me'] })
     },
     onError: fail,
   })
@@ -306,7 +392,19 @@ export default function Users() {
                             </span>
                           </Tooltip>
                         </TableCell>
-                        <TableCell align="right" sx={{ width: '1%' }}>
+                        <TableCell align="right" sx={{ width: '1%', whiteSpace: 'nowrap' }}>
+                          <Tooltip title={t('users.resetPassword')}>
+                            <span>
+                              <IconButton
+                                size="small"
+                                disabled={resetPassword.isPending}
+                                onClick={() => resetPassword.mutate(u)}
+                                aria-label={t('users.resetPassword')}
+                              >
+                                <KeyIcon fontSize="small" />
+                              </IconButton>
+                            </span>
+                          </Tooltip>
                           <Tooltip title={t('users.edit')}>
                             <IconButton size="small" onClick={() => setEditing(u)} aria-label={t('users.edit')}>
                               <EditIcon fontSize="small" />
@@ -333,7 +431,18 @@ export default function Users() {
           </Typography>
         </>
       )}
-      {editing && <UserDialog key={editing.id} user={editing} onClose={() => setEditing(null)} />}
+      {editing && (
+        <UserDialog
+          key={editing.id}
+          user={editing}
+          onClose={() => setEditing(null)}
+          onResetPassword={(u) => resetPassword.mutate(u)}
+          resetting={resetPassword.isPending}
+        />
+      )}
+      {resetResult && (
+        <ResetPasswordDialog user={resetResult.user} password={resetResult.password} onClose={() => setResetResult(null)} />
+      )}
     </Stack>
   )
 }

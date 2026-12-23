@@ -54,6 +54,7 @@ export interface User {
   isActive: boolean
   emailVerified: boolean
   googleLinked: boolean
+  hasPassword: boolean
   createdAt: string
 }
 
