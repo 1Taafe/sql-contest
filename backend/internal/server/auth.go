@@ -40,18 +40,19 @@ type User struct {
 	Group         string    `json:"group"`
 	IsActive      bool      `json:"isActive"`
 	EmailVerified bool      `json:"emailVerified"`
+	GoogleLinked  bool      `json:"googleLinked"`
 	CreatedAt     time.Time `json:"createdAt"`
 }
 
 func (u *User) IsStaff() bool { return u != nil && (u.Role == RoleAdmin || u.Role == RoleObserver) }
 
-const userColumns = `u.id, u.email, u.role, u.last_name, u.first_name, u.middle_name, u.course, u.study_group,
-	u.is_active, u.email_verified_at IS NOT NULL, u.created_at`
+const userColumns = `u.id, COALESCE(u.email, ''), u.role, u.last_name, u.first_name, u.middle_name, u.course, u.study_group,
+	u.is_active, u.email_verified_at IS NOT NULL, u.google_id IS NOT NULL, u.created_at`
 
 func scanUser(row pgx.Row, extra ...any) (*User, error) {
 	u := &User{}
 	dest := append([]any{&u.ID, &u.Email, &u.Role, &u.LastName, &u.FirstName, &u.MiddleName, &u.Course, &u.Group,
-		&u.IsActive, &u.EmailVerified, &u.CreatedAt}, extra...)
+		&u.IsActive, &u.EmailVerified, &u.GoogleLinked, &u.CreatedAt}, extra...)
 	return u, row.Scan(dest...)
 }
 

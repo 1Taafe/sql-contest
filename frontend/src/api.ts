@@ -53,6 +53,7 @@ export interface User {
   group: string
   isActive: boolean
   emailVerified: boolean
+  googleLinked: boolean
   createdAt: string
 }
 

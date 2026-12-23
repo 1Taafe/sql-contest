@@ -839,7 +839,7 @@ type userChangeDTO struct {
 func (s *Server) handleUserChanges(w http.ResponseWriter, r *http.Request, _ *User) {
 	userID := queryInt(r, "userId", 0)
 	rows, err := s.db.Query(r.Context(),
-		`SELECT c.id, c.user_id, concat_ws(' ', NULLIF(u.last_name, ''), NULLIF(u.first_name, ''), NULLIF(u.middle_name, '')), u.email,
+		`SELECT c.id, c.user_id, concat_ws(' ', NULLIF(u.last_name, ''), NULLIF(u.first_name, ''), NULLIF(u.middle_name, '')), COALESCE(u.email, ''),
 		        COALESCE(concat_ws(' ', NULLIF(b.last_name, ''), NULLIF(b.first_name, ''), NULLIF(b.middle_name, '')), ''),
 		        c.changed_at, c.changes, c.comment
 		 FROM user_changes c JOIN users u ON u.id = c.user_id LEFT JOIN users b ON b.id = c.changed_by
@@ -873,7 +873,7 @@ type inviteDTO struct {
 
 func (s *Server) handleInvites(w http.ResponseWriter, r *http.Request, _ *User) {
 	rows, err := s.db.Query(r.Context(),
-		`SELECT i.id, CASE WHEN i.used_at IS NULL THEN i.code ELSE '' END, i.role, i.created_at, i.used_at, u.email
+		`SELECT i.id, CASE WHEN i.used_at IS NULL THEN i.code ELSE '' END, i.role, i.created_at, i.used_at, COALESCE(u.email, '')
 		 FROM invites i LEFT JOIN users u ON u.id = i.used_by ORDER BY i.id DESC LIMIT 500`)
 	if err != nil {
 		internal(w, r, err)

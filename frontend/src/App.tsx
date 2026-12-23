@@ -1,5 +1,5 @@
 import { Component, lazy, Suspense, useEffect, useState, type ReactNode } from 'react'
-import { Link as RouterLink, Navigate, Outlet, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
+import { Link as RouterLink, Navigate, Outlet, Route, Routes, useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 import {
   Alert, AppBar, Box, Button, CircularProgress, Container, Divider, IconButton, ListItemIcon, ListItemText, Menu, MenuItem, Toolbar, Tooltip,
   Typography,
@@ -12,6 +12,7 @@ import BrightnessAutoIcon from '@mui/icons-material/BrightnessAuto'
 import AccountCircleIcon from '@mui/icons-material/AccountCircle'
 import SettingsIcon from '@mui/icons-material/Settings'
 import LogoutIcon from '@mui/icons-material/Logout'
+import LinkIcon from '@mui/icons-material/Link'
 import { useTranslation } from 'react-i18next'
 import { api } from './api'
 import { useMe, useNotify, useRefreshMe, userName } from './util'
@@ -101,7 +102,7 @@ const adminLinks = [
 
 function Header() {
   const { t } = useTranslation()
-  const { user, isAdmin } = useMe()
+  const { user, isAdmin, isStaff, googleEnabled } = useMe()
   const refresh = useRefreshMe()
   const navigate = useNavigate()
   const { fail } = useNotify()
@@ -159,15 +160,25 @@ function Header() {
               <Menu anchorEl={userMenu} open={!!userMenu} onClose={() => setUserMenu(null)}>
                 <Box sx={{ px: 2, py: 1 }}>
                   <Typography variant="subtitle2">{userName(user)}</Typography>
-                  <Typography variant="body2" color="text.secondary">
-                    {user.email}
-                  </Typography>
+                  {user.email && (
+                    <Typography variant="body2" color="text.secondary">
+                      {user.email}
+                    </Typography>
+                  )}
                   <Typography variant="body2" color="text.secondary">
                     {t(`roles.${user.role}`)}
                     {user.role === 'participant' && ` · ${t('auth.courseGroup', { course: user.course, group: user.group })}`}
                   </Typography>
                 </Box>
                 <Divider />
+                {isStaff && googleEnabled && !user.googleLinked && (
+                  <MenuItem component="a" href="/api/auth/google/link" onClick={() => setUserMenu(null)}>
+                    <ListItemIcon>
+                      <LinkIcon fontSize="small" />
+                    </ListItemIcon>
+                    <ListItemText>{t('auth.linkGoogle')}</ListItemText>
+                  </MenuItem>
+                )}
                 <MenuItem onClick={logout}>
                   <ListItemIcon>
                     <LogoutIcon fontSize="small" />
@@ -207,9 +218,14 @@ function NotFound() {
 
 /** All regular pages: header and container. */
 function AppLayout() {
+  const { t } = useTranslation()
   const { loading, user } = useMe()
+  const { notify } = useNotify()
   const location = useLocation()
   const navigate = useNavigate()
+  const [params] = useSearchParams()
+  const googleLinked = params.get('googleLinked')
+  const googleError = params.get('googleError')
   // A participant who signed in with Google for the first time completes the
   // profile before anything else.
   useEffect(() => {
@@ -217,6 +233,21 @@ function AppLayout() {
       navigate('/google', { replace: true })
     }
   }, [loading, user, location.pathname, navigate])
+  // The Google callback returns with a status in the query string; show it and
+  // remove the parameters so a reload does not repeat the message. Login and
+  // invite pages show the error themselves next to the form.
+  useEffect(() => {
+    const pageShowsError = location.pathname === '/login' || location.pathname === '/invite'
+    const showGoogleError = !!googleError && !pageShowsError
+    if (!googleLinked && !showGoogleError) return
+    if (googleLinked) notify(t('auth.googleLinked'), 'success')
+    if (showGoogleError) notify(t(`errors.${googleError}`, { defaultValue: t('errors.unknown', { code: googleError }) }), 'error')
+    const next = new URLSearchParams(params)
+    if (googleLinked) next.delete('googleLinked')
+    if (showGoogleError) next.delete('googleError')
+    const search = next.toString()
+    navigate({ pathname: location.pathname, search: search ? `?${search}` : '', hash: location.hash }, { replace: true })
+  }, [googleLinked, googleError, params, notify, navigate, t, location.pathname, location.hash])
   return (
     <Box sx={{ minHeight: '100vh', display: 'flex', flexDirection: 'column' }}>
       <Header />

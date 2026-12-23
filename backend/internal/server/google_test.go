@@ -2,6 +2,8 @@ package server
 
 import (
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
@@ -31,6 +33,22 @@ func TestGoogleRedirectURI(t *testing.T) {
 	}
 	if s.googleAppURL("/google") != "http://localhost:8080/google" {
 		t.Fatalf("app url: %s", s.googleAppURL("/google"))
+	}
+}
+
+func TestGoogleFlowCookieIsSigned(t *testing.T) {
+	s := &Server{cfg: &config.Config{GoogleClientSecret: "secret"}}
+	flow := googleFlow{State: "state", Mode: "invite", Invite: "ABCD-EFGH-IJKL-MNOP", UserID: 3, ActorID: 7}
+	req := httptest.NewRequest(http.MethodGet, "/api/auth/google/callback", nil)
+	req.AddCookie(&http.Cookie{Name: oauthStateCookie, Value: s.encodeGoogleFlow(flow)})
+	got, ok := s.readGoogleFlow(req)
+	if !ok || got == nil || *got != flow {
+		t.Fatalf("round trip failed: ok=%v flow=%+v", ok, got)
+	}
+	tampered := httptest.NewRequest(http.MethodGet, "/api/auth/google/callback", nil)
+	tampered.AddCookie(&http.Cookie{Name: oauthStateCookie, Value: s.encodeGoogleFlow(flow) + "x"})
+	if _, ok := s.readGoogleFlow(tampered); ok {
+		t.Fatal("tampered flow cookie was accepted")
 	}
 }
 

@@ -75,15 +75,15 @@ function GoogleLogo() {
   )
 }
 
-/** Sends the participant to Google's consent screen; the server drives the rest. */
-export function GoogleButton({ label }: { label: string }) {
+/** Sends the user to Google's consent screen; the server drives the rest. */
+export function GoogleButton({ label, href = '/api/auth/google/start' }: { label: string; href?: string }) {
   return (
     <Button
       fullWidth
       size="large"
       variant="outlined"
       sx={{ justifyContent: 'center', textTransform: 'none' }}
-      href="/api/auth/google/start"
+      href={href}
     >
       <GoogleLogo />
       {label}
@@ -365,6 +365,9 @@ function NameFields({
 /** First sign-in of an administrator or observer: the invite code, then the account details. */
 export function Invite() {
   const { t } = useTranslation()
+  const [params] = useSearchParams()
+  const { googleEnabled } = useMe()
+  const googleError = params.get('googleError')
   const [code, setCode] = useState('')
   const [role, setRole] = useState<Role | null>(null)
   const [profile, setProfile] = useState(emptyProfile)
@@ -398,6 +401,7 @@ export function Invite() {
         <Typography variant="body2" color="text.secondary">
           {t('auth.inviteHint')}
         </Typography>
+        {googleError && <Alert severity="error">{t(`errors.${googleError}`, { defaultValue: googleError })}</Alert>}
         {checkError && <Alert severity="error">{checkError}</Alert>}
         <TextField
           label={t('auth.inviteCode')}
@@ -418,7 +422,14 @@ export function Invite() {
   return (
     <AuthCard title={t('auth.inviteTitle')} onSubmit={submit(() => api('POST', '/auth/invite/register', { ...profile, code }))}>
       <Alert severity="info">{t('auth.inviteRole', { role: t(`roles.${role}`) })}</Alert>
+      {googleError && <Alert severity="error">{t(`errors.${googleError}`, { defaultValue: googleError })}</Alert>}
       {error && <Alert severity="error">{error}</Alert>}
+      {googleEnabled && (
+        <>
+          <GoogleButton label={t('auth.inviteGoogle')} href={`/api/auth/google/invite?code=${encodeURIComponent(code.trim().toUpperCase())}`} />
+          <OrDivider />
+        </>
+      )}
       <ProfileFields value={profile} onChange={setProfile} />
       <Button type="submit" variant="contained" size="large" disabled={busy || !complete}>
         {t('auth.createAccount')}

@@ -45,7 +45,7 @@ func (s *Server) handleSubmissions(w http.ResponseWriter, r *http.Request, _ *Us
 	args := []any{pathID(r, "id"), queryInt(r, "taskId", 0), queryInt(r, "userId", 0), q.Get("status"), "%" + strings.ToLower(strings.TrimSpace(q.Get("q"))) + "%"}
 	where := ` FROM submissions s JOIN users u ON u.id = s.user_id JOIN tasks t ON t.id = s.task_id
 		WHERE s.contest_id = $1 AND ($2 = 0 OR s.task_id = $2) AND ($3 = 0 OR s.user_id = $3) AND ($4 = '' OR s.status = $4)
-		  AND lower(u.last_name || ' ' || u.first_name || ' ' || u.study_group || ' ' || u.email) LIKE $5`
+		  AND lower(u.last_name || ' ' || u.first_name || ' ' || u.study_group || ' ' || COALESCE(u.email, '')) LIKE $5`
 	var total int
 	if err := s.db.QueryRow(r.Context(), "SELECT count(*)"+where, args...).Scan(&total); err != nil {
 		internal(w, r, err)

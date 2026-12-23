@@ -73,7 +73,7 @@ export default function Invites() {
                   <TableCell>
                     {inv.usedAt ? (
                       <Typography variant="body2" color="text.secondary">
-                        {t('invites.usedBy', { email: inv.usedBy ?? '?', date: fmt.dateTime(inv.usedAt) })}
+                        {t('invites.usedBy', { email: inv.usedBy || '—', date: fmt.dateTime(inv.usedAt) })}
                       </Typography>
                     ) : (
                       <Chip size="small" color="success" variant="outlined" label={t('invites.unused')} />

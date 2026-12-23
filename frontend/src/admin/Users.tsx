@@ -1,9 +1,10 @@
 import { useMemo, useState } from 'react'
 import {
-  Alert, Button, Dialog, DialogActions, DialogContent, DialogTitle, Divider, IconButton, MenuItem, Paper, Stack, Switch, Tab, Table,
+  Alert, Button, Chip, Dialog, DialogActions, DialogContent, DialogTitle, Divider, IconButton, MenuItem, Paper, Stack, Switch, Tab, Table,
   TableBody, TableCell, TableContainer, TableHead, TablePagination, TableRow, Tabs, TextField, Tooltip, Typography,
 } from '@mui/material'
 import EditIcon from '@mui/icons-material/Edit'
+import LinkIcon from '@mui/icons-material/Link'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import { api, get, type Role, type User } from '../api'
@@ -18,6 +19,7 @@ const pageSize = 50
 function UserDialog({ user, onClose }: { user: User; onClose: () => void }) {
   const { t } = useTranslation()
   const qc = useQueryClient()
+  const { googleEnabled } = useMe()
   const { notify, fail } = useNotify()
   const [lastName, setLastName] = useState(user.lastName)
   const [firstName, setFirstName] = useState(user.firstName)
@@ -58,7 +60,7 @@ function UserDialog({ user, onClose }: { user: User; onClose: () => void }) {
       <DialogTitle>
         {userName(user)}
         <Typography variant="body2" color="text.secondary">
-          {user.email} · {t(`roles.${user.role}`)}
+          {user.email || '—'} · {t(`roles.${user.role}`)}
         </Typography>
       </DialogTitle>
       <DialogContent dividers>
@@ -94,6 +96,33 @@ function UserDialog({ user, onClose }: { user: User; onClose: () => void }) {
             multiline
             minRows={2}
           />
+          {!participant && (
+            <>
+              <Divider />
+              <Stack direction={{ xs: 'column', sm: 'row' }} spacing={2} sx={{ alignItems: { sm: 'center' } }}>
+                <Stack sx={{ flexGrow: 1 }}>
+                  <Typography variant="subtitle1">{t('users.google')}</Typography>
+                  <Typography variant="body2" color="text.secondary">
+                    {user.googleLinked
+                      ? t('users.googleLinkedText')
+                      : user.email
+                        ? t('users.googleLinkEmailHint')
+                        : t('users.googleLinkHint')}
+                  </Typography>
+                </Stack>
+                {!user.googleLinked && !user.email && googleEnabled && (
+                  <Button
+                    variant="outlined"
+                    component="a"
+                    href={`/api/auth/google/link-user/${user.id}`}
+                    startIcon={<LinkIcon />}
+                  >
+                    {t('users.linkGoogle')}
+                  </Button>
+                )}
+              </Stack>
+            </>
+          )}
           <Divider />
           <Typography variant="subtitle1">{t('users.history')}</Typography>
           <UserChanges userId={user.id} />
@@ -113,7 +142,7 @@ export default function Users() {
   const { t } = useTranslation()
   const fmt = useFormat()
   const qc = useQueryClient()
-  const { user: me } = useMe()
+  const { user: me, googleEnabled } = useMe()
   const { fail } = useNotify()
   const [search, setSearch] = useState('')
   const [role, setRole] = useState('')
@@ -192,6 +221,7 @@ export default function Users() {
                     <TableRow>
                       <TableCell>{t('users.name')}</TableCell>
                       <TableCell>{t('auth.email')}</TableCell>
+                      <TableCell align="center">{t('users.google')}</TableCell>
                       <TableCell align="center">{t('auth.course')}</TableCell>
                       <TableCell>{t('auth.group')}</TableCell>
                       <TableCell>{t('users.role')}</TableCell>
@@ -204,7 +234,27 @@ export default function Users() {
                     {visible.map((u) => (
                       <TableRow key={u.id} hover sx={u.isActive ? undefined : { opacity: 0.55 }}>
                         <TableCell>{userName(u)}</TableCell>
-                        <TableCell>{u.email}</TableCell>
+                        <TableCell>{u.email || '—'}</TableCell>
+                        <TableCell align="center">
+                          {u.googleLinked ? (
+                            <Chip size="small" color="success" variant="outlined" label={t('users.googleLinkedShort')} />
+                          ) : u.role !== 'participant' && !u.email && googleEnabled ? (
+                            <Tooltip title={t('users.linkGoogle')}>
+                              <IconButton
+                                size="small"
+                                component="a"
+                                href={`/api/auth/google/link-user/${u.id}`}
+                                aria-label={t('users.linkGoogle')}
+                              >
+                                <LinkIcon fontSize="small" />
+                              </IconButton>
+                            </Tooltip>
+                          ) : (
+                            <Typography variant="body2" color="text.secondary">
+                              —
+                            </Typography>
+                          )}
+                        </TableCell>
                         <TableCell align="center">{u.course ?? ''}</TableCell>
                         <TableCell>{u.group}</TableCell>
                         <TableCell>
