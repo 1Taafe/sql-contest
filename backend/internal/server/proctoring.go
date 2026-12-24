@@ -304,7 +304,7 @@ func (s *Server) handleProctorStop(w http.ResponseWriter, r *http.Request, u *Us
 	}
 	reason := strings.TrimSpace(q.Reason)
 	switch reason {
-	case "screen_stopped", "page_left", "contest_finished":
+	case "screen_stopped", "page_left", "wrong_surface", "contest_finished":
 	default:
 		reason = "screen_stopped"
 	}

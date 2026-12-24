@@ -83,8 +83,6 @@ export interface Me {
   runIntervalMs: number
   /** SUBMIT_INTERVAL: the minimum pause between two submissions of a participant. */
   submitIntervalMs: number
-  /** How many days screen snapshots are kept after a contest ends. */
-  proctorRetentionDays: number
 }
 
 /** An exam (control work) may contain script tasks and limit the attempts per task. */

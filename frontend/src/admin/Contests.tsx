@@ -11,7 +11,7 @@ import ListAltIcon from '@mui/icons-material/ListAlt'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import { api, get, type Contest, type ContestKind, type DbSchema } from '../api'
-import { contestState, errorText, toLocalInput, useFormat, useMe, useNotify, useNow } from '../util'
+import { contestState, errorText, toLocalInput, useFormat, useNotify, useNow } from '../util'
 import { Loading } from '../App'
 
 export function ContestDialog({ contest, kind: initialKind = 'olympiad', onClose }: { contest: Contest | null; kind?: ContestKind; onClose: () => void }) {
@@ -19,7 +19,6 @@ export function ContestDialog({ contest, kind: initialKind = 'olympiad', onClose
   const qc = useQueryClient()
   const navigate = useNavigate()
   const { notify, fail } = useNotify()
-  const { proctorRetentionDays } = useMe()
   const defaultStart = () => {
     const d = new Date(Date.now() + 24 * 3600 * 1000)
     d.setMinutes(0, 0, 0)
@@ -154,7 +153,7 @@ export function ContestDialog({ contest, kind: initialKind = 'olympiad', onClose
               value={proctorInterval}
               onChange={(e) => setProctorInterval(e.target.value)}
               error={!validProctorInterval}
-              helperText={validProctorInterval ? t('admin.proctoringIntervalHint', { days: proctorRetentionDays }) : t('errors.invalid_proctoring_interval')}
+              helperText={validProctorInterval ? t('admin.proctoringIntervalHint') : t('errors.invalid_proctoring_interval')}
               slotProps={{ htmlInput: { min: 5, max: 300 }, inputLabel: { shrink: true } }}
               sx={{ maxWidth: 360 }}
             />

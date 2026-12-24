@@ -20,7 +20,6 @@ export function useMe() {
     registrationDomains: q.data?.registrationDomains ?? [],
     runIntervalMs: q.data?.runIntervalMs ?? 0,
     submitIntervalMs: q.data?.submitIntervalMs ?? 0,
-    proctorRetentionDays: q.data?.proctorRetentionDays ?? 3,
     isStaff: user?.role === 'admin' || user?.role === 'observer',
     isAdmin: user?.role === 'admin',
   }

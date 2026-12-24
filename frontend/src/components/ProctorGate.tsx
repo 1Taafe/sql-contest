@@ -2,18 +2,15 @@ import { useEffect, useState } from 'react'
 import { Alert, AlertTitle, Box, Button, Checkbox, FormControlLabel, Stack, Typography } from '@mui/material'
 import ScreenShareIcon from '@mui/icons-material/ScreenShare'
 import { useTranslation } from 'react-i18next'
-import type { Contest } from '../api'
 import type { ProctorController } from '../proctor'
-import { readStored, useMe, writeStored } from '../util'
+import { readStored, writeStored } from '../util'
 
 /** Mandatory consent screen shown before a proctored contest opens its tasks. */
-export default function ProctorGate({ contest, proctor, consentKey }: {
-  contest: Contest
+export default function ProctorGate({ proctor, consentKey }: {
   proctor: ProctorController
   consentKey: string
 }) {
   const { t } = useTranslation()
-  const { proctorRetentionDays } = useMe()
   const [consent, setConsent] = useState(false)
   const supported = typeof navigator !== 'undefined' && !!navigator.mediaDevices?.getDisplayMedia
   const requesting = proctor.phase === 'requesting'
@@ -47,10 +44,10 @@ export default function ProctorGate({ contest, proctor, consentKey }: {
         </Typography>
         <Box component="ul" sx={{ pl: 2.5, my: 1 }}>
           <Typography component="li" variant="body2" sx={{ mb: 0.5 }}>
-            {t('proctor.consentPointCapture', { seconds: contest.proctoringIntervalSec })}
+            {t('proctor.consentPointFullScreen')}
           </Typography>
           <Typography component="li" variant="body2" sx={{ mb: 0.5 }}>
-            {t('proctor.consentPointStore', { days: proctorRetentionDays })}
+            {t('proctor.consentPointKeepOn')}
           </Typography>
           <Typography component="li" variant="body2" sx={{ mb: 0.5 }}>
             {t('proctor.consentPointStop')}

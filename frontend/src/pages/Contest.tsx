@@ -137,7 +137,7 @@ export default function ContestPage() {
           )}
           {contest.proctoringEnabled && state !== 'finished' && (
             <Alert severity={isParticipant && state === 'running' ? 'warning' : 'info'}>
-              {t('proctor.overviewNotice', { seconds: contest.proctoringIntervalSec })}
+              {t('proctor.overviewNotice')}
             </Alert>
           )}
           {!user && <Alert severity="info">{t('contest.loginToSolve', { context: contest.kind })}</Alert>}
@@ -160,14 +160,14 @@ export default function ContestPage() {
 
       {current === 'tasks' &&
         (isParticipant && contest.proctoringEnabled && state === 'running' && !proctor.active ? (
-          <ProctorGate contest={contest} proctor={proctor} consentKey={`proctor-consent:${user?.id}:${contest.id}`} />
+          <ProctorGate proctor={proctor} consentKey={`proctor-consent:${user?.id}:${contest.id}`} />
         ) : tasks ? (
           <Stack spacing={2}>
             {isParticipant && contest.proctoringEnabled && state === 'running' && proctor.active && (
               <Alert severity={proctor.errorCode ? 'warning' : 'info'} variant="outlined">
                 {proctor.errorCode
                   ? t(`errors.${proctor.errorCode}`, { defaultValue: t('errors.unknown', { code: proctor.errorCode }) })
-                  : t('proctor.activeNotice', { seconds: contest.proctoringIntervalSec })}
+                  : t('proctor.activeNotice')}
               </Alert>
             )}
             <Tasks contest={contest} tasks={tasks} schema={schema} canSubmit={canSubmit} state={state} />

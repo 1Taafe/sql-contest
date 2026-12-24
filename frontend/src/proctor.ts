@@ -34,6 +34,7 @@ export function useProctorCapture(contestId: number, enabled: boolean, intervalS
   const hbTimerRef = useRef<number | undefined>(undefined)
   const snapTimerRef = useRef<number | undefined>(undefined)
   const firstSnapTimerRef = useRef<number | undefined>(undefined)
+  const surfaceTimerRef = useRef<number | undefined>(undefined)
   const contestIdRef = useRef(contestId)
   const enabledRef = useRef(enabled)
   const intervalRef = useRef(intervalSec)
@@ -46,9 +47,11 @@ export function useProctorCapture(contestId: number, enabled: boolean, intervalS
     if (hbTimerRef.current !== undefined) window.clearInterval(hbTimerRef.current)
     if (snapTimerRef.current !== undefined) window.clearInterval(snapTimerRef.current)
     if (firstSnapTimerRef.current !== undefined) window.clearTimeout(firstSnapTimerRef.current)
+    if (surfaceTimerRef.current !== undefined) window.clearInterval(surfaceTimerRef.current)
     hbTimerRef.current = undefined
     snapTimerRef.current = undefined
     firstSnapTimerRef.current = undefined
+    surfaceTimerRef.current = undefined
   }
 
   const endStream = useCallback((reason: string, keepalive = false) => {
@@ -89,6 +92,18 @@ export function useProctorCapture(contestId: number, enabled: boolean, intervalS
     }
   }, [])
 
+  /** Only the whole screen is allowed; a window or tab is not accepted. */
+  const enforceFullScreen = useCallback((): boolean => {
+    const stream = streamRef.current
+    if (!stream) return false
+    const track = stream.getVideoTracks()[0]
+    if (track && track.getSettings().displaySurface === 'monitor') return true
+    endStream('wrong_surface')
+    setStoppedWarning(true)
+    setPhase('gate')
+    return false
+  }, [endStream])
+
   const restartSession = useCallback(async (): Promise<boolean> => {
     const id = contestIdRef.current
     if (!id || !streamRef.current) return false
@@ -114,6 +129,7 @@ export function useProctorCapture(contestId: number, enabled: boolean, intervalS
 
   const sendHeartbeat = useCallback(async () => {
     if (!sessionRef.current || !streamRef.current) return
+    if (!enforceFullScreen()) return
     const id = contestIdRef.current
     try {
       await api('POST', `/contests/${id}/proctor/heartbeat`, {})
@@ -132,10 +148,11 @@ export function useProctorCapture(contestId: number, enabled: boolean, intervalS
         setErrorCode('network')
       }
     }
-  }, [endStream, restartSession])
+  }, [enforceFullScreen, endStream, restartSession])
 
   const takeSnapshot = useCallback(async () => {
     if (!sessionRef.current || snapshotBusyRef.current) return
+    if (!enforceFullScreen()) return
     const video = videoRef.current
     if (!video || video.readyState < 2 || video.videoWidth === 0 || video.videoHeight === 0) return
     const id = contestIdRef.current
@@ -179,7 +196,7 @@ export function useProctorCapture(contestId: number, enabled: boolean, intervalS
     } finally {
       snapshotBusyRef.current = false
     }
-  }, [endStream, restartSession])
+  }, [enforceFullScreen, endStream, restartSession])
 
   const start = useCallback(() => {
     if (!enabledRef.current || busyRef.current || sessionRef.current) return
@@ -194,10 +211,18 @@ export function useProctorCapture(contestId: number, enabled: boolean, intervalS
       let stream: MediaStream
       try {
         // Must be called directly from the click: the browser needs a user gesture.
-        stream = await navigator.mediaDevices.getDisplayMedia({
-          video: { frameRate: { ideal: 5, max: 10 } },
+        const constraints: DisplayMediaStreamOptions & {
+          selfBrowserSurface?: 'include' | 'exclude'
+          surfaceSwitching?: 'include' | 'exclude'
+          monitorTypeSurfaces?: 'include' | 'exclude'
+        } = {
+          video: { displaySurface: 'monitor', frameRate: { ideal: 5, max: 10 } },
           audio: false,
-        })
+          selfBrowserSurface: 'exclude',
+          surfaceSwitching: 'exclude',
+          monitorTypeSurfaces: 'include',
+        }
+        stream = await navigator.mediaDevices.getDisplayMedia(constraints)
       } catch (e) {
         busyRef.current = false
         setPhase('gate')
@@ -205,6 +230,14 @@ export function useProctorCapture(contestId: number, enabled: boolean, intervalS
         if (name === 'NotAllowedError' || name === 'AbortError') setErrorCode('proctor_permission_denied')
         else if (name === 'NotSupportedError') setErrorCode('proctor_unsupported')
         else setErrorCode('proctor_capture_failed')
+        return
+      }
+      const track = stream.getVideoTracks()[0]
+      if (!track || track.getSettings().displaySurface !== 'monitor') {
+        stream.getTracks().forEach((t) => t.stop())
+        busyRef.current = false
+        setPhase('gate')
+        setErrorCode('proctor_fullscreen_required')
         return
       }
       if (!enabledRef.current) {
@@ -251,14 +284,19 @@ export function useProctorCapture(contestId: number, enabled: boolean, intervalS
       videoRef.current = video
       void video.play().catch(() => setErrorCode('proctor_capture_failed'))
 
-      const track = stream.getVideoTracks()[0]
-      if (track) {
-        track.onended = () => {
-          endStream('screen_stopped')
+      track.onended = () => {
+        endStream('screen_stopped')
+        setStoppedWarning(true)
+        setPhase('gate')
+      }
+      track.addEventListener('configurationchange', () => {
+        if (streamRef.current !== stream) return
+        if (track.getSettings().displaySurface !== 'monitor') {
+          endStream('wrong_surface')
           setStoppedWarning(true)
           setPhase('gate')
         }
-      }
+      })
       setPhase('active')
       void sendHeartbeat()
       firstSnapTimerRef.current = window.setTimeout(() => {
@@ -271,8 +309,11 @@ export function useProctorCapture(contestId: number, enabled: boolean, intervalS
       hbTimerRef.current = window.setInterval(() => {
         void sendHeartbeat()
       }, 15_000)
+      surfaceTimerRef.current = window.setInterval(() => {
+        enforceFullScreen()
+      }, 1000)
     })()
-  }, [endStream, restartSession, sendHeartbeat, takeSnapshot])
+  }, [endStream, enforceFullScreen, restartSession, sendHeartbeat, takeSnapshot])
 
   // Close the stream when the contest stops needing it, the contest changes,
   // or the page is left.
