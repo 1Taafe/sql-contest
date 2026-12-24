@@ -56,7 +56,6 @@ function TelemetryPanel({ detail }: { detail: SubmissionDetail }) {
   const { t } = useTranslation()
   const tel = detail.telemetry
   const flags = detail.submission.suspicion?.flags ?? []
-  if (!tel && !flags.length) return null
   return (
     <Paper variant="outlined" sx={{ p: 2 }}>
       <Stack direction="row" spacing={1} sx={{ alignItems: 'center', mb: flags.length ? 1 : 0 }}>

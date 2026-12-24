@@ -295,7 +295,7 @@ export interface SuspicionInfo {
   flags?: string[]
 }
 
-/** Editing telemetry reported by the SQL editor with a submission. */
+/** Answer and page-leave telemetry reported with a submission. */
 export interface TelemetryInfo {
   typedChars: number
   pastedChars: number

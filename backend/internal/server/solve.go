@@ -493,13 +493,13 @@ func (s *Server) handleSubmit(w http.ResponseWriter, r *http.Request, u *User) {
 		q.DBMS = ""
 	}
 
-	// Editing telemetry of the SQL editor: stored with the submission and
-	// turned into suspicion flags for the jury. Never shown to participants.
+	// Answer and page-leave telemetry: stored with the submission and turned
+	// into suspicion flags for the jury. Never shown to participants.
 	var telemetry, suspicion []byte
-	if q.Telemetry != nil && (t.Kind == "sql" || t.Kind == "script") {
+	if q.Telemetry != nil {
 		q.Telemetry.sane()
 		telemetry = marshalJSON(q.Telemetry)
-		if sus := computeSuspicion(q.Telemetry, len([]rune(q.Answer))); sus != nil {
+		if sus := computeSuspicion(q.Telemetry, len([]rune(q.Answer)), t.Kind); sus != nil {
 			suspicion = marshalJSON(sus)
 		}
 	}

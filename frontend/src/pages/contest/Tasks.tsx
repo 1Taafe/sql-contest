@@ -103,9 +103,12 @@ function Solve({ contest, task, canSubmit, state }: { contest: Contest; task: Ta
     return available.includes(saved) ? saved : (available[0] ?? '')
   })
   const [out, setOut] = useState<RunOutcome | SubmitOutcome | ScriptOutcome | null>(null)
-  // How the query gets into the editor; one tracker per task (Solve is keyed by task id).
+  // How the answer gets into the editor; one persisted tracker per task so
+  // switching tasks or reloading the page does not drop the collected data.
   const trackerRef = useRef<EditorTracker | null>(null)
-  if (!trackerRef.current) trackerRef.current = new EditorTracker()
+  if (!trackerRef.current) {
+    trackerRef.current = new EditorTracker(`telemetry:${user?.id ?? 0}:${contest.id}:${task.id}`)
+  }
   const tracker = trackerRef.current
   const isSql = task.kind === 'sql' || task.kind === 'script'
   const isScript = task.kind === 'script'
@@ -123,11 +126,19 @@ function Solve({ contest, task, canSubmit, state }: { contest: Contest; task: Ta
     if (isChoice) writeStored(choiceDraftKey, selected.length ? JSON.stringify(selected) : '')
   }, [choiceDraftKey, isChoice, selected])
 
-  // Count the times the participant left the tab while solving.
+  // Count the times the participant left the tab or switched to another window.
   useEffect(() => {
     const onVis = () => tracker.visibility(document.hidden)
+    const onFocus = () => tracker.focus(true)
+    const onBlur = () => tracker.focus(false)
     document.addEventListener('visibilitychange', onVis)
-    return () => document.removeEventListener('visibilitychange', onVis)
+    window.addEventListener('focus', onFocus)
+    window.addEventListener('blur', onBlur)
+    return () => {
+      document.removeEventListener('visibilitychange', onVis)
+      window.removeEventListener('focus', onFocus)
+      window.removeEventListener('blur', onBlur)
+    }
   }, [tracker])
 
   const subs = useQuery({
@@ -143,12 +154,13 @@ function Solve({ contest, task, canSubmit, state }: { contest: Contest; task: Ta
     onError: fail,
   })
   const submit = useMutation({
-    // Telemetry goes with the submission: the jury sees how the query was written.
+    // Telemetry goes with the submission: the jury sees how the query was written
+    // and whether the participant left the task page.
     mutationFn: () =>
       api<SubmitOutcome>('POST', `/tasks/${task.id}/submit`, {
         dbms: isChoice ? '' : dbms,
         answer,
-        ...(isSql ? { telemetry: tracker.snapshot() } : {}),
+        telemetry: tracker.snapshot(),
       }),
     onMutate: () => startPause('submit', submitIntervalMs),
     onSuccess: (res) => {
@@ -287,7 +299,16 @@ function Solve({ contest, task, canSubmit, state }: { contest: Contest; task: Ta
             minRows={5}
             maxRows={20}
             value={text}
-            onChange={(e) => setText(e.target.value)}
+            onChange={(e) => {
+              const next = e.target.value
+              const delta = next.length - text.length
+              if (delta > 0) {
+                const inputType = (e.nativeEvent as InputEvent).inputType ?? ''
+                const pasted = inputType === 'insertFromPaste' || inputType === 'insertFromDrop' || inputType === 'insertReplacementText'
+                tracker.record(delta, pasted)
+              }
+              setText(next)
+            }}
             placeholder={t('task.textPlaceholder')}
             helperText={t('task.textHint')}
           />

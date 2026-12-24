@@ -2,8 +2,8 @@ package server
 
 import "encoding/json"
 
-// editorTelemetry is what the participant's SQL editor reports with each
-// submission: how the query got into the editor and how attentive the
+// editorTelemetry is what the participant's task page reports with each
+// submission: how the answer got into the editor and how attentive the
 // participant was. It is a hint for the jury, not a proof: a determined
 // participant can fake anything coming from the browser.
 type editorTelemetry struct {
@@ -23,17 +23,19 @@ type suspicionInfo struct {
 	Flags []string `json:"flags,omitempty"`
 }
 
+const maxTelemetryMs = 24 * 60 * 60 * 1000
+
 func (t *editorTelemetry) sane() {
 	t.TypedChars = clampCount(t.TypedChars)
 	t.PastedChars = clampCount(t.PastedChars)
 	t.PasteCount = min(clampCount(t.PasteCount), 10_000)
 	t.MaxPaste = clampCount(t.MaxPaste)
-	t.ActiveMs = int64(clampCount(int(t.ActiveMs)))
-	t.HiddenMs = int64(clampCount(int(t.HiddenMs)))
+	t.ActiveMs = clampMs(t.ActiveMs)
+	t.HiddenMs = clampMs(t.HiddenMs)
 	t.Switches = min(clampCount(t.Switches), 100_000)
 	if t.FirstInputMs != nil {
-		v := min(clampCount(int(*t.FirstInputMs)), 24*60*60*1000)
-		*t.FirstInputMs = int64(v)
+		v := clampMs(*t.FirstInputMs)
+		*t.FirstInputMs = v
 	}
 }
 
@@ -48,29 +50,43 @@ func clampCount(v int) int {
 	return v
 }
 
+// clampMs keeps a client-supplied duration within believable bounds.
+func clampMs(v int64) int64 {
+	if v < 0 {
+		return 0
+	}
+	if v > maxTelemetryMs {
+		return maxTelemetryMs
+	}
+	return v
+}
+
 // computeSuspicion derives the flags from the telemetry of one submission.
-// answerLen is the length of the submitted query.
-func computeSuspicion(t *editorTelemetry, answerLen int) *suspicionInfo {
+// answerLen is the length of the submitted answer and kind is the task kind:
+// choice answers have no typed text, so input flags do not apply to them.
+func computeSuspicion(t *editorTelemetry, answerLen int, kind string) *suspicionInfo {
 	if t == nil {
 		return nil
 	}
 	var flags []string
 	total := t.TypedChars + t.PastedChars
-	switch {
-	case total == 0 && answerLen > 60:
-		// The editor did not report any input: old client, a hand-crafted
-		// request, or the answer came from somewhere else entirely.
-		flags = append(flags, "no_input")
-	case t.PastedChars > 0 && total > 80 && t.PastedChars*5 >= total*4:
-		flags = append(flags, "mostly_pasted")
-	}
-	if t.MaxPaste >= 60 {
-		flags = append(flags, "large_paste")
-	}
-	// Faster than ~33 typed characters per second is not human typing;
-	// pasted text is excluded — it never takes long by nature.
-	if t.TypedChars > 100 && t.ActiveMs > 0 && t.ActiveMs < int64(t.TypedChars)*30 {
-		flags = append(flags, "typing_too_fast")
+	if kind != "choice" {
+		switch {
+		case total == 0 && answerLen > 60:
+			// The editor did not report any input: old client, a hand-crafted
+			// request, or the answer came from somewhere else entirely.
+			flags = append(flags, "no_input")
+		case t.PastedChars > 0 && total > 80 && t.PastedChars*5 >= total*4:
+			flags = append(flags, "mostly_pasted")
+		}
+		if t.MaxPaste >= 60 {
+			flags = append(flags, "large_paste")
+		}
+		// Faster than ~33 typed characters per second is not human typing;
+		// pasted text is excluded — it never takes long by nature.
+		if t.TypedChars > 100 && t.ActiveMs > 0 && t.ActiveMs < int64(t.TypedChars)*30 {
+			flags = append(flags, "typing_too_fast")
+		}
 	}
 	if t.Switches >= 12 || t.HiddenMs >= 10*60*1000 {
 		flags = append(flags, "away_often")
