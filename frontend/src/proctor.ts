@@ -12,6 +12,17 @@ export interface ProctorController {
   start: () => void
 }
 
+/** Only the whole screen is accepted; a window or a browser tab is not. */
+function displaysWholeScreen(track: MediaStreamTrack | undefined): boolean {
+  if (!track) return false
+  try {
+    const settings = track.getSettings() as MediaTrackSettings & { displaySurface?: string }
+    return settings.displaySurface === 'monitor'
+  } catch {
+    return false
+  }
+}
+
 /**
  * Runs screen capture for one contest: asks the browser for a screen, opens a
  * proctor session on the server, keeps it alive and uploads compressed
@@ -96,8 +107,7 @@ export function useProctorCapture(contestId: number, enabled: boolean, intervalS
   const enforceFullScreen = useCallback((): boolean => {
     const stream = streamRef.current
     if (!stream) return false
-    const track = stream.getVideoTracks()[0]
-    if (track && track.getSettings().displaySurface === 'monitor') return true
+    if (displaysWholeScreen(stream.getVideoTracks()[0])) return true
     endStream('wrong_surface')
     setStoppedWarning(true)
     setPhase('gate')
@@ -208,110 +218,120 @@ export function useProctorCapture(contestId: number, enabled: boolean, intervalS
     setPhase('requesting')
     setErrorCode(null)
     void (async () => {
-      let stream: MediaStream
+      let stream: MediaStream | null = null
+      let activated = false
       try {
-        // Must be called directly from the click: the browser needs a user gesture.
-        const constraints: DisplayMediaStreamOptions & {
-          selfBrowserSurface?: 'include' | 'exclude'
-          surfaceSwitching?: 'include' | 'exclude'
-          monitorTypeSurfaces?: 'include' | 'exclude'
-        } = {
-          video: { displaySurface: 'monitor', frameRate: { ideal: 5, max: 10 } },
-          audio: false,
-          selfBrowserSurface: 'exclude',
-          surfaceSwitching: 'exclude',
-          monitorTypeSurfaces: 'include',
+        try {
+          // Must be called directly from the click: the browser needs a user gesture.
+          const constraints: DisplayMediaStreamOptions & {
+            selfBrowserSurface?: 'include' | 'exclude'
+            surfaceSwitching?: 'include' | 'exclude'
+            monitorTypeSurfaces?: 'include' | 'exclude'
+          } = {
+            video: { displaySurface: 'monitor', frameRate: { ideal: 5, max: 10 } },
+            audio: false,
+            selfBrowserSurface: 'exclude',
+            surfaceSwitching: 'exclude',
+            monitorTypeSurfaces: 'include',
+          }
+          stream = await navigator.mediaDevices.getDisplayMedia(constraints)
+        } catch (e) {
+          const name = e instanceof DOMException ? e.name : ''
+          if (name === 'NotAllowedError' || name === 'AbortError') setErrorCode('proctor_permission_denied')
+          else if (name === 'NotSupportedError') setErrorCode('proctor_unsupported')
+          else setErrorCode('proctor_capture_failed')
+          return
         }
-        stream = await navigator.mediaDevices.getDisplayMedia(constraints)
-      } catch (e) {
-        busyRef.current = false
-        setPhase('gate')
-        const name = e instanceof DOMException ? e.name : ''
-        if (name === 'NotAllowedError' || name === 'AbortError') setErrorCode('proctor_permission_denied')
-        else if (name === 'NotSupportedError') setErrorCode('proctor_unsupported')
-        else setErrorCode('proctor_capture_failed')
-        return
-      }
-      const track = stream.getVideoTracks()[0]
-      if (!track || track.getSettings().displaySurface !== 'monitor') {
-        stream.getTracks().forEach((t) => t.stop())
-        busyRef.current = false
-        setPhase('gate')
-        setErrorCode('proctor_fullscreen_required')
-        return
-      }
-      if (!enabledRef.current) {
-        stream.getTracks().forEach((t) => t.stop())
-        busyRef.current = false
-        setPhase('gate')
-        return
-      }
-      const id = contestIdRef.current
-      try {
-        await api('POST', `/contests/${id}/proctor/start`, { consent: true })
-      } catch (e) {
-        stream.getTracks().forEach((t) => t.stop())
-        busyRef.current = false
-        setPhase('gate')
-        if (e instanceof ApiError) setErrorCode(e.code)
-        else setErrorCode('proctor_capture_failed')
-        return
-      }
-      busyRef.current = false
-      // If the contest ended while the browser prompt was open, close the session quietly.
-      if (!enabledRef.current) {
+        const track = stream.getVideoTracks()[0]
+        // Selecting a window or a tab must just show an error and leave the page as it is.
+        if (!displaysWholeScreen(track)) {
+          stream.getTracks().forEach((t) => t.stop())
+          stream = null
+          setErrorCode('proctor_fullscreen_required')
+          return
+        }
+        if (!enabledRef.current) {
+          stream.getTracks().forEach((t) => t.stop())
+          stream = null
+          return
+        }
+        const id = contestIdRef.current
+        try {
+          await api('POST', `/contests/${id}/proctor/start`, { consent: true })
+        } catch (e) {
+          stream.getTracks().forEach((t) => t.stop())
+          stream = null
+          setErrorCode(e instanceof ApiError ? e.code : 'proctor_capture_failed')
+          return
+        }
+        // If the contest ended while the browser prompt was open, close the session quietly.
+        if (!enabledRef.current) {
+          streamRef.current = stream
+          sessionRef.current = true
+          sessionContestRef.current = id
+          stream = null
+          endStream('contest_finished')
+          return
+        }
+
         streamRef.current = stream
-        sessionRef.current = true
         sessionContestRef.current = id
-        endStream('contest_finished')
-        setPhase('gate')
-        return
-      }
+        sessionRef.current = true
+        stream = null // owned by streamRef from here
+        setStoppedWarning(false)
 
-      streamRef.current = stream
-      sessionContestRef.current = id
-      sessionRef.current = true
-      setStoppedWarning(false)
+        const video = document.createElement('video')
+        video.muted = true
+        video.playsInline = true
+        video.autoplay = true
+        video.setAttribute('aria-hidden', 'true')
+        video.style.cssText = 'position:fixed;left:-10px;top:-10px;width:1px;height:1px;opacity:0;pointer-events:none'
+        video.srcObject = streamRef.current
+        document.body.appendChild(video)
+        videoRef.current = video
+        void video.play().catch(() => setErrorCode('proctor_capture_failed'))
 
-      const video = document.createElement('video')
-      video.muted = true
-      video.playsInline = true
-      video.autoplay = true
-      video.setAttribute('aria-hidden', 'true')
-      video.style.cssText = 'position:fixed;left:-10px;top:-10px;width:1px;height:1px;opacity:0;pointer-events:none'
-      video.srcObject = stream
-      document.body.appendChild(video)
-      videoRef.current = video
-      void video.play().catch(() => setErrorCode('proctor_capture_failed'))
-
-      track.onended = () => {
-        endStream('screen_stopped')
-        setStoppedWarning(true)
-        setPhase('gate')
-      }
-      track.addEventListener('configurationchange', () => {
-        if (streamRef.current !== stream) return
-        if (track.getSettings().displaySurface !== 'monitor') {
-          endStream('wrong_surface')
+        const activeStream = streamRef.current
+        track.onended = () => {
+          endStream('screen_stopped')
           setStoppedWarning(true)
           setPhase('gate')
         }
-      })
-      setPhase('active')
-      void sendHeartbeat()
-      firstSnapTimerRef.current = window.setTimeout(() => {
-        void takeSnapshot()
-      }, 1000)
-      const snapMs = Math.max(5, intervalRef.current) * 1000
-      snapTimerRef.current = window.setInterval(() => {
-        void takeSnapshot()
-      }, snapMs)
-      hbTimerRef.current = window.setInterval(() => {
+        track.addEventListener('configurationchange', () => {
+          if (streamRef.current !== activeStream) return
+          if (!displaysWholeScreen(track)) {
+            endStream('wrong_surface')
+            setStoppedWarning(true)
+            setPhase('gate')
+          }
+        })
+        activated = true
+        setPhase('active')
         void sendHeartbeat()
-      }, 15_000)
-      surfaceTimerRef.current = window.setInterval(() => {
-        enforceFullScreen()
-      }, 1000)
+        firstSnapTimerRef.current = window.setTimeout(() => {
+          void takeSnapshot()
+        }, 1000)
+        const snapMs = Math.max(5, intervalRef.current) * 1000
+        snapTimerRef.current = window.setInterval(() => {
+          void takeSnapshot()
+        }, snapMs)
+        hbTimerRef.current = window.setInterval(() => {
+          void sendHeartbeat()
+        }, 15_000)
+        surfaceTimerRef.current = window.setInterval(() => {
+          enforceFullScreen()
+        }, 1000)
+      } catch (e) {
+        if (streamRef.current) {
+          endStream('proctor_capture_failed')
+        } else if (stream) {
+          stream.getTracks().forEach((t) => t.stop())
+        }
+        setErrorCode(e instanceof ApiError ? e.code : 'proctor_capture_failed')
+      } finally {
+        busyRef.current = false
+        if (!activated) setPhase('gate')
+      }
     })()
   }, [endStream, enforceFullScreen, restartSession, sendHeartbeat, takeSnapshot])
 

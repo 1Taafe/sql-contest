@@ -31,13 +31,13 @@ function ContestCard({ contest, state, now }: { contest: Contest; state: Contest
             <Chip color="info" size="small" sx={{ mb: 1 }} label={t('contest.startsIn', { left: fmt.left(new Date(contest.startsAt).getTime() - now) })} />
           )}
           <Stack spacing={0.5} sx={{ color: 'text.secondary' }}>
-            <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
-              <EventIcon fontSize="small" />
+            <Stack direction="row" spacing={1} sx={{ alignItems: 'flex-start' }}>
+              <EventIcon fontSize="small" sx={{ mt: '2px' }} />
               <Typography variant="body2">
                 {fmt.dateTime(contest.startsAt)} — {fmt.dateTime(contest.endsAt)}
               </Typography>
             </Stack>
-            <Stack direction="row" spacing={2}>
+            <Stack direction="row" spacing={2} useFlexGap sx={{ flexWrap: 'wrap', rowGap: 0.5 }}>
               <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
                 <AssignmentIcon fontSize="small" />
                 <Typography variant="body2">{t('contest.tasksCount', { count: contest.taskCount })}</Typography>
@@ -115,7 +115,7 @@ function KindSection({ kind, contests, now }: { kind: ContestKind; contests: Con
             <Typography variant="h6" color="text.secondary" sx={{ mb: 1.5 }}>
               {t(`home.${state}`)}
             </Typography>
-            <Box sx={{ display: 'grid', gap: 2, gridTemplateColumns: 'repeat(auto-fill, minmax(320px, 1fr))' }}>
+            <Box sx={{ display: 'grid', gap: 2, gridTemplateColumns: 'repeat(auto-fill, minmax(min(100%, 320px), 1fr))' }}>
               {groups[state].map((c) => (
                 <ContestCard key={c.id} contest={c} state={state} now={now} />
               ))}

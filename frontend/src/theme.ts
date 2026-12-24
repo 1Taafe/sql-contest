@@ -145,6 +145,30 @@ export function createAppTheme(id: ColorThemeId, locale: Localization): Theme {
       },
       shape: { borderRadius: 10 },
       typography: { button: { textTransform: 'none' } },
+      components: {
+        MuiButton: {
+          styleOverrides: {
+            // Keep labels on one line and the same height in action rows; the
+            // row wraps as a whole instead of squeezing individual buttons.
+            root: { whiteSpace: 'nowrap', flexShrink: 0 },
+          },
+        },
+        MuiIconButton: {
+          styleOverrides: {
+            root: { flexShrink: 0 },
+          },
+        },
+        MuiTablePagination: {
+          styleOverrides: {
+            toolbar: {
+              flexWrap: 'wrap',
+              justifyContent: 'flex-end',
+              rowGap: 4,
+              '@media (max-width:600px)': { justifyContent: 'center' },
+            },
+          },
+        },
+      },
     },
     locale,
   )

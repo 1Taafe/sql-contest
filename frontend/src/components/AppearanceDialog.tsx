@@ -1,4 +1,4 @@
-import { Box, Button, Dialog, DialogActions, DialogContent, DialogTitle, IconButton, Paper, Stack, ToggleButton, ToggleButtonGroup, Typography } from '@mui/material'
+import { Box, Button, Dialog, DialogActions, DialogContent, DialogTitle, IconButton, Paper, Stack, ToggleButton, Typography } from '@mui/material'
 import { useColorScheme } from '@mui/material/styles'
 import CloseIcon from '@mui/icons-material/Close'
 import CheckCircleIcon from '@mui/icons-material/CheckCircle'
@@ -30,29 +30,29 @@ export default function AppearanceDialog({ onClose }: { onClose: () => void }) {
             <Typography variant="subtitle2" sx={{ mb: 1 }}>
               {t('theme.mode')}
             </Typography>
-            <ToggleButtonGroup
-              exclusive
-              fullWidth
-              size="small"
-              value={currentMode}
-              onChange={(_, value) => {
-                if (value === 'system' || value === 'light' || value === 'dark') setMode(value)
-              }}
+            <Box
+              role="group"
               aria-label={t('theme.mode')}
+              sx={{ display: 'grid', gap: 1, gridTemplateColumns: { xs: '1fr', sm: 'repeat(3, minmax(0, 1fr))' } }}
             >
-              <ToggleButton value="system">
-                <BrightnessAutoIcon fontSize="small" sx={{ mr: 0.75 }} />
-                {t('theme.modeSystem')}
-              </ToggleButton>
-              <ToggleButton value="light">
-                <LightModeIcon fontSize="small" sx={{ mr: 0.75 }} />
-                {t('theme.modeLight')}
-              </ToggleButton>
-              <ToggleButton value="dark">
-                <DarkModeIcon fontSize="small" sx={{ mr: 0.75 }} />
-                {t('theme.modeDark')}
-              </ToggleButton>
-            </ToggleButtonGroup>
+              {([
+                ['system', t('theme.modeSystem'), <BrightnessAutoIcon key="icon" fontSize="small" sx={{ mr: 0.75 }} />],
+                ['light', t('theme.modeLight'), <LightModeIcon key="icon" fontSize="small" sx={{ mr: 0.75 }} />],
+                ['dark', t('theme.modeDark'), <DarkModeIcon key="icon" fontSize="small" sx={{ mr: 0.75 }} />],
+              ] as const).map(([value, label, icon]) => (
+                <ToggleButton
+                  key={value}
+                  value={value}
+                  size="small"
+                  selected={currentMode === value}
+                  onChange={() => setMode(value)}
+                  sx={{ justifyContent: 'flex-start', py: 1 }}
+                >
+                  {icon}
+                  {label}
+                </ToggleButton>
+              ))}
+            </Box>
           </Box>
 
           <Box>

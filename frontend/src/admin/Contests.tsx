@@ -13,6 +13,7 @@ import { useTranslation } from 'react-i18next'
 import { api, get, type Contest, type ContestKind, type DbSchema } from '../api'
 import { contestState, errorText, toLocalInput, useFormat, useNotify, useNow } from '../util'
 import { Loading } from '../App'
+import PageHeader from '../components/PageHeader'
 
 export function ContestDialog({ contest, kind: initialKind = 'olympiad', onClose }: { contest: Contest | null; kind?: ContestKind; onClose: () => void }) {
   const { t } = useTranslation()
@@ -199,14 +200,14 @@ export default function Contests({ kind }: { kind: ContestKind }) {
 
   return (
     <Stack spacing={2}>
-      <Stack direction="row" sx={{ alignItems: 'center' }}>
-        <Typography variant="h4" sx={{ flexGrow: 1 }}>
-          {t(kind === 'exam' ? 'nav.exams' : 'nav.contests')}
-        </Typography>
-        <Button variant="contained" startIcon={<AddIcon />} onClick={() => setEditing(null)}>
-          {t('admin.createContest', { context: kind })}
-        </Button>
-      </Stack>
+      <PageHeader
+        title={<Typography variant="h4">{t(kind === 'exam' ? 'nav.exams' : 'nav.contests')}</Typography>}
+        actions={
+          <Button variant="contained" startIcon={<AddIcon />} onClick={() => setEditing(null)}>
+            {t('admin.createContest', { context: kind })}
+          </Button>
+        }
+      />
       {q.error && <Alert severity="error">{errorText(t, q.error)}</Alert>}
       {q.isLoading ? (
         <Loading />
@@ -235,7 +236,7 @@ export default function Contests({ kind }: { kind: ContestKind }) {
                   <TableCell>{fmt.dateTime(c.startsAt)}</TableCell>
                   <TableCell>{fmt.dateTime(c.endsAt)}</TableCell>
                   <TableCell>
-                    <Stack direction="row" spacing={1}>
+                    <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap' }}>
                       <Chip size="small" label={t(`admin.states.${contestState(c, now)}`)} color={contestState(c, now) === 'running' ? 'success' : 'default'} />
                       {c.variantsEnabled && <Chip size="small" color="secondary" variant="outlined" label={t('admin.variantsBadge')} />}
                       {c.proctoringEnabled && <Chip size="small" color="warning" variant="outlined" label={t('admin.proctoringBadge')} />}

@@ -130,14 +130,16 @@ function GradeForm({ contestId, detail, onDone }: { contestId: number; detail: S
           slotProps={{ htmlInput: { min: 0, max: task.points } }}
         />
         <TextField size="small" label={t('sub.comment')} value={comment} onChange={(e) => setComment(e.target.value)} sx={{ flexGrow: 1 }} multiline maxRows={4} />
-        <Button variant="contained" disabled={!valid || save.isPending} onClick={() => save.mutate(value)}>
-          {t('common.save')}
-        </Button>
-        {grade.manualScore !== null && (
-          <Button disabled={save.isPending} onClick={() => save.mutate(null)} sx={{ whiteSpace: 'nowrap' }}>
-            {t('sub.resetGrade')}
+        <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap', alignItems: 'center', rowGap: 1 }}>
+          <Button variant="contained" disabled={!valid || save.isPending} onClick={() => save.mutate(value)}>
+            {t('common.save')}
           </Button>
-        )}
+          {grade.manualScore !== null && (
+            <Button disabled={save.isPending} onClick={() => save.mutate(null)}>
+              {t('sub.resetGrade')}
+            </Button>
+          )}
+        </Stack>
       </Stack>
     </Paper>
   )
@@ -250,7 +252,7 @@ export function SubmissionDialog({ contestId, id, onClose }: { contestId: number
   return (
     <Dialog open onClose={onClose} maxWidth="xl" fullWidth>
       <DialogTitle sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
-        <Box sx={{ flexGrow: 1 }}>
+        <Box sx={{ flexGrow: 1, minWidth: 0, overflowWrap: 'anywhere' }}>
           {d
             ? `${d.submission.userName} — ${d.submission.variant ? `${d.submission.variant} · ` : ''}${d.submission.taskPosition}. ${d.submission.taskTitle}`
             : t('common.loading')}
@@ -382,7 +384,7 @@ export default function Submissions({ contestId, tasks, live }: { contestId: num
           ))}
         </TextField>
         <TextField size="small" label={t('sub.search')} value={search} onChange={(e) => setSearch(e.target.value)} sx={{ flexGrow: 1 }} />
-        {userId && <Chip label={t('sub.oneParticipant')} onDelete={() => setFilter('userId', '')} sx={{ alignSelf: 'center' }} />}
+        {userId && <Chip label={t('sub.oneParticipant')} onDelete={() => setFilter('userId', '')} sx={{ alignSelf: { xs: 'flex-start', md: 'center' } }} />}
       </Stack>
       {q.error && <Alert severity="error">{errorText(t, q.error)}</Alert>}
       {q.isLoading ? (

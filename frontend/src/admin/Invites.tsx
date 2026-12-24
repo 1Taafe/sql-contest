@@ -8,6 +8,7 @@ import { useTranslation } from 'react-i18next'
 import { api, get, type Invite, type Role } from '../api'
 import { errorText, useFormat, useNotify } from '../util'
 import { Loading } from '../App'
+import PageHeader from '../components/PageHeader'
 
 export default function Invites() {
   const { t } = useTranslation()
@@ -37,21 +38,25 @@ export default function Invites() {
 
   return (
     <Stack spacing={2}>
-      <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1} sx={{ alignItems: { sm: 'center' } }}>
-        <Typography variant="h4" sx={{ flexGrow: 1 }}>
-          {t('nav.invites')}
-        </Typography>
-        <Button variant="outlined" disabled={create.isPending} onClick={() => create.mutate('observer')}>
-          {t('invites.createObserver')}
-        </Button>
-        <Button variant="outlined" disabled={create.isPending} onClick={() => create.mutate('participant')}>
-          {t('invites.createParticipant')}
-        </Button>
-        <Button variant="contained" disabled={create.isPending} onClick={() => create.mutate('admin')}>
-          {t('invites.createAdmin')}
-        </Button>
-      </Stack>
-      <Typography color="text.secondary">{t('invites.about', { url: `${window.location.origin}/invite` })}</Typography>
+      <PageHeader
+        title={<Typography variant="h4">{t('nav.invites')}</Typography>}
+        actions={
+          <>
+            <Button variant="outlined" disabled={create.isPending} onClick={() => create.mutate('observer')}>
+              {t('invites.createObserver')}
+            </Button>
+            <Button variant="outlined" disabled={create.isPending} onClick={() => create.mutate('participant')}>
+              {t('invites.createParticipant')}
+            </Button>
+            <Button variant="contained" disabled={create.isPending} onClick={() => create.mutate('admin')}>
+              {t('invites.createAdmin')}
+            </Button>
+          </>
+        }
+      />
+      <Typography color="text.secondary" sx={{ overflowWrap: 'anywhere' }}>
+        {t('invites.about', { url: `${window.location.origin}/invite` })}
+      </Typography>
       {q.error && <Alert severity="error">{errorText(t, q.error)}</Alert>}
       {q.isLoading ? (
         <Loading />

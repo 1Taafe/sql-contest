@@ -286,7 +286,7 @@ export default function Users() {
                 setRole(e.target.value)
                 setPage(0)
               }}
-              sx={{ minWidth: 200 }}
+              sx={{ minWidth: { xs: 0, sm: 200 }, width: { xs: '100%', sm: 'auto' } }}
             >
               <MenuItem value="">{t('common.all')}</MenuItem>
               {roles.map((r) => (

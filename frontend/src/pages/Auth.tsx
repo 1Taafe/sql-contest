@@ -340,8 +340,8 @@ export function Register() {
             middleName={profile.middleName}
             setMiddleName={(v) => set('middleName', v)}
           />
-          <Stack direction="row" spacing={2}>
-            <TextField select label={t('auth.course')} value={course} onChange={(e) => setCourse(e.target.value)} required sx={{ width: 140 }}>
+          <Stack direction={{ xs: 'column', sm: 'row' }} spacing={2}>
+            <TextField select label={t('auth.course')} value={course} onChange={(e) => setCourse(e.target.value)} required sx={{ width: { xs: '100%', sm: 140 } }}>
               {[1, 2, 3, 4, 5, 6].map((n) => (
                 <MenuItem key={n} value={n}>
                   {n}
@@ -419,8 +419,8 @@ export function GoogleFinish() {
       <Alert severity="info">{t('auth.googleHint', { email: user.email })}</Alert>
       {error && <Alert severity="error">{error}</Alert>}
       <NameFields autoFocusFirst lastName={lastName} setLastName={setLastName} firstName={firstName} setFirstName={setFirstName} middleName={middleName} setMiddleName={setMiddleName} />
-      <Stack direction="row" spacing={2}>
-        <TextField select label={t('auth.course')} value={course} onChange={(e) => setCourse(e.target.value)} required sx={{ width: 140 }}>
+      <Stack direction={{ xs: 'column', sm: 'row' }} spacing={2}>
+        <TextField select label={t('auth.course')} value={course} onChange={(e) => setCourse(e.target.value)} required sx={{ width: { xs: '100%', sm: 140 } }}>
           {[1, 2, 3, 4, 5, 6].map((n) => (
             <MenuItem key={n} value={n}>
               {n}
@@ -553,8 +553,8 @@ export function Invite() {
       {!googleEnabled && <ConsentCheckbox checked={consent} onChange={setConsent} />}
       <ProfileFields value={profile} onChange={setProfile} />
       {participant && (
-        <Stack direction="row" spacing={2}>
-          <TextField select label={t('auth.course')} value={course} onChange={(e) => setCourse(e.target.value)} required sx={{ width: 140 }}>
+        <Stack direction={{ xs: 'column', sm: 'row' }} spacing={2}>
+          <TextField select label={t('auth.course')} value={course} onChange={(e) => setCourse(e.target.value)} required sx={{ width: { xs: '100%', sm: 140 } }}>
             {[1, 2, 3, 4, 5, 6].map((n) => (
               <MenuItem key={n} value={n}>
                 {n}

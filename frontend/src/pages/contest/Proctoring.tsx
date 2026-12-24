@@ -40,7 +40,7 @@ function SessionDetail({ contestId, sessionId, live, onBack }: {
 
   return (
     <Stack spacing={2}>
-      <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1} sx={{ alignItems: { sm: 'center' } }}>
+      <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1} sx={{ alignItems: { xs: 'flex-start', sm: 'center' } }}>
         <Button startIcon={<ArrowBackIcon />} onClick={onBack} sx={{ alignSelf: 'flex-start' }}>
           {t('proctor.back')}
         </Button>
@@ -214,7 +214,7 @@ export default function Proctoring({ contestId, live }: { contestId: number; liv
           {t('proctor.unackAlerts', { count: unackAlerts })}
         </Alert>
       )}
-      <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1} sx={{ alignItems: { sm: 'center' } }}>
+      <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1} sx={{ alignItems: { xs: 'flex-start', sm: 'center' } }}>
         <Typography variant="h6" sx={{ flexGrow: 1 }}>
           {t(live ? 'proctor.liveTitle' : 'proctor.reportTitle')}
         </Typography>

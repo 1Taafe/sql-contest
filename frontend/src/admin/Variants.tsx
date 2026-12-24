@@ -197,7 +197,7 @@ export default function VariantsDialog({ contest, onClose }: { contest: Contest;
                   label={t('variants.searchParticipants')}
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
-                  sx={{ minWidth: 280 }}
+                  sx={{ minWidth: { xs: 0, sm: 280 }, width: { xs: '100%', sm: 'auto' } }}
                 />
               </Stack>
               <TableContainer component={Paper} variant="outlined" sx={{ maxHeight: 460 }}>

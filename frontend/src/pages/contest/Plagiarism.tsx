@@ -122,10 +122,10 @@ export default function Plagiarism({ contestId }: { contestId: number }) {
           <Typography variant="body2" color="text.secondary">
             {t('plag.textHint')}
           </Typography>
-          <Stack direction="row" spacing={3} sx={{ alignItems: 'center', maxWidth: 640 }}>
+          <Stack direction={{ xs: 'column', sm: 'row' }} spacing={{ xs: 1, sm: 3 }} sx={{ alignItems: { sm: 'center' }, maxWidth: 640 }}>
             <Typography sx={{ whiteSpace: 'nowrap' }}>{t('plag.threshold', { value: percent(threshold) })}</Typography>
-            <Slider value={threshold} min={0.5} max={1} step={0.05} onChange={(_, v) => setThreshold(v as number)} />
-            <Button variant="outlined" onClick={() => (threshold === applied ? void q.refetch() : setApplied(threshold))} disabled={q.isFetching}>
+            <Slider value={threshold} min={0.5} max={1} step={0.05} onChange={(_, v) => setThreshold(v as number)} sx={{ flexGrow: 1 }} />
+            <Button variant="outlined" onClick={() => (threshold === applied ? void q.refetch() : setApplied(threshold))} disabled={q.isFetching} sx={{ alignSelf: { xs: 'flex-start', sm: 'center' } }}>
               {t('plag.check')}
             </Button>
           </Stack>
@@ -166,8 +166,8 @@ export default function Plagiarism({ contestId }: { contestId: number }) {
 
       {pair && (
         <Dialog open onClose={() => setPair(null)} maxWidth="xl" fullWidth>
-          <DialogTitle sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
-            <Box sx={{ flexGrow: 1 }}>
+          <DialogTitle sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
+            <Box sx={{ flexGrow: 1, minWidth: 0, overflowWrap: 'anywhere' }}>
               {pair.taskPosition}. {pair.taskTitle}
             </Box>
             <Chip size="small" variant="outlined" label={`${t('plag.text')}: ${percent(pair.text)}`} />
@@ -185,8 +185,8 @@ export default function Plagiarism({ contestId }: { contestId: number }) {
 
       {group && (
         <Dialog open onClose={() => setGroup(null)} maxWidth="lg" fullWidth>
-          <DialogTitle sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
-            <Box sx={{ flexGrow: 1 }}>
+          <DialogTitle sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
+            <Box sx={{ flexGrow: 1, minWidth: 0, overflowWrap: 'anywhere' }}>
               {group.taskPosition}. {group.taskTitle}
             </Box>
             <Chip size="small" color={group.identical ? 'error' : 'warning'} label={t(group.identical ? 'plag.identical' : 'plag.normalized')} />

@@ -14,6 +14,7 @@ import { api, get, type DbSchema, type Dbms, type Deployment } from '../api'
 import { errorText, useMe, useNotify } from '../util'
 import { Loading } from '../App'
 import SchemaDiagram, { Mermaid } from '../components/SchemaDiagram'
+import PageHeader from '../components/PageHeader'
 
 const allDbms: Dbms[] = ['postgres', 'oracle']
 
@@ -147,13 +148,19 @@ function SchemaDialog({ id, onClose }: { id: number | null; onClose: () => void 
                   {t('schema.scriptsHint')}
                 </Typography>
               </Box>
-              <Stack direction="row" sx={{ alignItems: 'center', borderBottom: 1, borderColor: 'divider' }}>
-                <Tabs value={tab} onChange={(_, v) => setTab(v)} sx={{ flexGrow: 1 }}>
+              <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1} sx={{ alignItems: { sm: 'center' }, borderBottom: 1, borderColor: 'divider' }}>
+                <Tabs
+                  value={tab}
+                  onChange={(_, v) => setTab(v)}
+                  variant="scrollable"
+                  scrollButtons="auto"
+                  sx={{ flexGrow: 1, minWidth: 0, borderBottom: { xs: 1, sm: 0 }, borderColor: 'divider' }}
+                >
                   {allDbms.map((d) => (
                     <Tab key={d} value={d} label={t(`dbms.${d}`) + (scripts[d].trim() ? ' •' : '')} />
                   ))}
                 </Tabs>
-                <Button startIcon={<UploadFileIcon />} onClick={() => scriptInput.current?.click()}>
+                <Button startIcon={<UploadFileIcon />} onClick={() => scriptInput.current?.click()} sx={{ alignSelf: { xs: 'flex-start', sm: 'center' }, mb: { xs: 1, sm: 0 } }}>
                   {t('schema.uploadScript')}
                 </Button>
                 <input ref={scriptInput} type="file" accept=".sql,.txt,text/plain" hidden onChange={onScriptFile} />
@@ -181,7 +188,7 @@ function SchemaDialog({ id, onClose }: { id: number | null; onClose: () => void 
               ))}
 
               <Typography variant="subtitle1">{t('schema.diagram')}</Typography>
-              <RadioGroup row value={diagramType} onChange={(e) => setDiagramType(e.target.value as DbSchema['diagramType'])}>
+              <RadioGroup row value={diagramType} onChange={(e) => setDiagramType(e.target.value as DbSchema['diagramType'])} sx={{ flexWrap: 'wrap' }}>
                 <FormControlLabel value="none" control={<Radio />} label={t('schema.diagramNone')} />
                 <FormControlLabel value="image" control={<Radio />} label={t('schema.diagramImage')} />
                 <FormControlLabel value="mermaid" control={<Radio />} label={t('schema.diagramMermaid')} />
@@ -266,14 +273,14 @@ export default function Schemas() {
 
   return (
     <Stack spacing={2}>
-      <Stack direction="row" sx={{ alignItems: 'center' }}>
-        <Typography variant="h4" sx={{ flexGrow: 1 }}>
-          {t('nav.schemas')}
-        </Typography>
-        <Button variant="contained" startIcon={<AddIcon />} onClick={() => setEditing(null)}>
-          {t('schema.create')}
-        </Button>
-      </Stack>
+      <PageHeader
+        title={<Typography variant="h4">{t('nav.schemas')}</Typography>}
+        actions={
+          <Button variant="contained" startIcon={<AddIcon />} onClick={() => setEditing(null)}>
+            {t('schema.create')}
+          </Button>
+        }
+      />
       <Typography color="text.secondary">{t('schema.about')}</Typography>
       {q.error && <Alert severity="error">{errorText(t, q.error)}</Alert>}
       {q.isLoading ? (

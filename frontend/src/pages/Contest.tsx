@@ -1,6 +1,6 @@
 import { useEffect } from 'react'
 import { Link as RouterLink, useNavigate, useParams } from 'react-router-dom'
-import { Alert, Box, Button, Chip, Paper, Stack, Tab, Tabs, Typography } from '@mui/material'
+import { Alert, Button, Chip, Paper, Stack, Tab, Tabs, Typography } from '@mui/material'
 import EditIcon from '@mui/icons-material/Edit'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
@@ -9,6 +9,7 @@ import { contestState, errorText, useFormat, useMe, useNow } from '../util'
 import { Loading } from '../App'
 import SchemaDiagram from '../components/SchemaDiagram'
 import ProctorGate from '../components/ProctorGate'
+import PageHeader from '../components/PageHeader'
 import { useProctorCapture } from '../proctor'
 import Tasks from './contest/Tasks'
 import Leaderboard from './contest/Leaderboard'
@@ -76,36 +77,42 @@ export default function ContestPage() {
 
   return (
     <Stack spacing={2}>
-      <Stack direction={{ xs: 'column', md: 'row' }} spacing={2} sx={{ alignItems: { md: 'center' } }}>
-        <Box sx={{ flexGrow: 1 }}>
-          <Stack direction="row" spacing={1} sx={{ alignItems: 'center', flexWrap: 'wrap' }}>
-            <Typography variant="h4">{contest.title}</Typography>
-            {contest.kind === 'exam' && <Chip size="small" color="secondary" variant="outlined" label={t('contest.kind.exam')} />}
-            {q.data.variant && <Chip size="small" color="secondary" variant="outlined" label={t('contest.variant', { name: q.data.variant.title })} />}
-            {!q.data.variant && contest.variantsEnabled && isStaff && (
-              <Chip size="small" color="secondary" variant="outlined" label={t('admin.variantsBadge')} />
+      <PageHeader
+        title={
+          <>
+            <Stack direction="row" spacing={1} useFlexGap sx={{ alignItems: 'center', flexWrap: 'wrap' }}>
+              <Typography variant="h4">{contest.title}</Typography>
+              {contest.kind === 'exam' && <Chip size="small" color="secondary" variant="outlined" label={t('contest.kind.exam')} />}
+              {q.data.variant && <Chip size="small" color="secondary" variant="outlined" label={t('contest.variant', { name: q.data.variant.title })} />}
+              {!q.data.variant && contest.variantsEnabled && isStaff && (
+                <Chip size="small" color="secondary" variant="outlined" label={t('admin.variantsBadge')} />
+              )}
+              {contest.proctoringEnabled && <Chip size="small" color="warning" variant="outlined" label={t('proctor.badge')} />}
+              {!contest.isPublished && <Chip size="small" label={t('contest.draft')} />}
+            </Stack>
+            <Typography color="text.secondary" sx={{ mt: 0.5 }}>
+              {fmt.dateTime(contest.startsAt)} — {fmt.dateTime(contest.endsAt)}
+              {contest.maxAttempts !== null && ` · ${t('contest.attemptsLimit', { count: contest.maxAttempts })}`}
+            </Typography>
+          </>
+        }
+        actions={
+          <>
+            {state === 'running' && (
+              <Chip color="success" label={t('contest.endsIn', { left: fmt.left(new Date(contest.endsAt).getTime() - now) })} sx={{ fontSize: 15, fontWeight: 600 }} />
             )}
-            {contest.proctoringEnabled && <Chip size="small" color="warning" variant="outlined" label={t('proctor.badge')} />}
-            {!contest.isPublished && <Chip size="small" label={t('contest.draft')} />}
-          </Stack>
-          <Typography color="text.secondary">
-            {fmt.dateTime(contest.startsAt)} — {fmt.dateTime(contest.endsAt)}
-            {contest.maxAttempts !== null && ` · ${t('contest.attemptsLimit', { count: contest.maxAttempts })}`}
-          </Typography>
-        </Box>
-        {state === 'running' && (
-          <Chip color="success" label={t('contest.endsIn', { left: fmt.left(new Date(contest.endsAt).getTime() - now) })} sx={{ fontSize: 16, py: 2.5, px: 1 }} />
-        )}
-        {state === 'upcoming' && (
-          <Chip color="info" label={t('contest.startsIn', { left: fmt.left(new Date(contest.startsAt).getTime() - now) })} sx={{ fontSize: 16, py: 2.5, px: 1 }} />
-        )}
-        {state === 'finished' && <Chip label={t('contest.finished', { context: contest.kind })} />}
-        {isAdmin && (
-          <Button component={RouterLink} to={`/admin/contests/${contest.id}`} startIcon={<EditIcon />} variant="outlined">
-            {t('contest.manage')}
-          </Button>
-        )}
-      </Stack>
+            {state === 'upcoming' && (
+              <Chip color="info" label={t('contest.startsIn', { left: fmt.left(new Date(contest.startsAt).getTime() - now) })} sx={{ fontSize: 15, fontWeight: 600 }} />
+            )}
+            {state === 'finished' && <Chip label={t('contest.finished', { context: contest.kind })} />}
+            {isAdmin && (
+              <Button component={RouterLink} to={`/admin/contests/${contest.id}`} startIcon={<EditIcon />} variant="outlined">
+                {t('contest.manage')}
+              </Button>
+            )}
+          </>
+        }
+      />
 
       {isParticipant && contest.proctoringEnabled && state === 'running' && current !== 'tasks' && (proctor.stoppedWarning || proctor.errorCode) && (
         <Alert

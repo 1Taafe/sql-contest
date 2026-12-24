@@ -22,6 +22,7 @@ import { Loading } from '../App'
 import SqlEditor from '../components/SqlEditor'
 import ResultTable from '../components/ResultTable'
 import ScriptOutput from '../components/ScriptOutput'
+import PageHeader from '../components/PageHeader'
 import { ContestDialog } from './Contests'
 import { ArchivePicker, archiveTemplate } from './Archive'
 import VariantsDialog from './Variants'
@@ -282,10 +283,11 @@ function TaskDialog({ contest, task, template, schema, variants, onClose }: {
               </Typography>
               <Stack spacing={1}>
                 {options.map((o, i) => (
-                  <Stack key={i} direction="row" spacing={1} sx={{ alignItems: 'center' }}>
+                  <Stack key={i} direction="row" spacing={1} useFlexGap sx={{ alignItems: 'center', flexWrap: 'wrap', rowGap: 1 }}>
                     <FormControlLabel
                       control={<Checkbox checked={!!o.correct} onChange={(e) => setCorrect(i, e.target.checked)} />}
                       label={t('admin.correctOption')}
+                      sx={{ whiteSpace: 'nowrap' }}
                     />
                     <TextField
                       label={t('admin.optionN', { n: i + 1 })}
@@ -293,7 +295,7 @@ function TaskDialog({ contest, task, template, schema, variants, onClose }: {
                       onChange={(e) =>
                         setOptions((prev) => prev.map((x, j) => (j === i ? { ...x, text: e.target.value } : x)))
                       }
-                      sx={{ flexGrow: 1 }}
+                      sx={{ flex: '1 1 160px', minWidth: 0 }}
                     />
                     <Tooltip title={t('admin.removeOption')}>
                       <span>
@@ -432,44 +434,50 @@ export default function ContestTasks() {
 
   return (
     <Stack spacing={2}>
-      <Stack direction={{ xs: 'column', md: 'row' }} spacing={1} sx={{ alignItems: { md: 'center' } }}>
-        <Box sx={{ flexGrow: 1 }}>
-          <Stack direction="row" spacing={1} sx={{ alignItems: 'center', flexWrap: 'wrap' }}>
-            <Typography variant="h4">{contest.title}</Typography>
-            {contest.kind === 'exam' && <Chip size="small" color="secondary" variant="outlined" label={t('contest.kind.exam')} />}
-            {contest.variantsEnabled && <Chip size="small" color="secondary" variant="outlined" label={t('admin.variantsBadge')} />}
-            {contest.proctoringEnabled && <Chip size="small" color="warning" variant="outlined" label={t('admin.proctoringBadge')} />}
-            {!contest.isPublished && <Chip size="small" label={t('contest.draft')} />}
-          </Stack>
-          <Typography color="text.secondary">
-            {fmt.dateTime(contest.startsAt)} — {fmt.dateTime(contest.endsAt)}
-            {schema ? ` · ${t('schema.title', { name: schema.name })}` : ` · ${t('admin.withoutSchema')}`}
-            {contest.maxAttempts !== null && ` · ${t('contest.attemptsLimit', { count: contest.maxAttempts })}`}
-          </Typography>
-        </Box>
-        <Button component={RouterLink} to={`/contests/${contest.id}`} startIcon={<VisibilityIcon />}>
-          {t('admin.openContest', { context: contest.kind })}
-        </Button>
-        <Button variant="outlined" startIcon={<EditIcon />} onClick={() => setEditContest(true)}>
-          {t('admin.editContest', { context: contest.kind })}
-        </Button>
-        {contest.variantsEnabled && (
-          <Button variant="outlined" startIcon={<TuneIcon />} onClick={() => setShowVariants(true)}>
-            {t('variants.manage')}
-          </Button>
-        )}
-        {contest.proctoringEnabled && (
-          <Button component={RouterLink} to={`/contests/${contest.id}/proctoring`} variant="outlined">
-            {t('admin.openProctoring')}
-          </Button>
-        )}
-        <Button variant="outlined" startIcon={<UnarchiveIcon />} onClick={() => setPicking(true)}>
-          {t('archive.pickButton')}
-        </Button>
-        <Button variant="contained" startIcon={<AddIcon />} onClick={() => setEditing(null)}>
-          {t('admin.createTask')}
-        </Button>
-      </Stack>
+      <PageHeader
+        title={
+          <>
+            <Stack direction="row" spacing={1} useFlexGap sx={{ alignItems: 'center', flexWrap: 'wrap' }}>
+              <Typography variant="h4">{contest.title}</Typography>
+              {contest.kind === 'exam' && <Chip size="small" color="secondary" variant="outlined" label={t('contest.kind.exam')} />}
+              {contest.variantsEnabled && <Chip size="small" color="secondary" variant="outlined" label={t('admin.variantsBadge')} />}
+              {contest.proctoringEnabled && <Chip size="small" color="warning" variant="outlined" label={t('admin.proctoringBadge')} />}
+              {!contest.isPublished && <Chip size="small" label={t('contest.draft')} />}
+            </Stack>
+            <Typography color="text.secondary" sx={{ mt: 0.5 }}>
+              {fmt.dateTime(contest.startsAt)} — {fmt.dateTime(contest.endsAt)}
+              {schema ? ` · ${t('schema.title', { name: schema.name })}` : ` · ${t('admin.withoutSchema')}`}
+              {contest.maxAttempts !== null && ` · ${t('contest.attemptsLimit', { count: contest.maxAttempts })}`}
+            </Typography>
+          </>
+        }
+        actions={
+          <>
+            <Button component={RouterLink} to={`/contests/${contest.id}`} startIcon={<VisibilityIcon />}>
+              {t('admin.openContest', { context: contest.kind })}
+            </Button>
+            <Button variant="outlined" startIcon={<EditIcon />} onClick={() => setEditContest(true)}>
+              {t('admin.editContest', { context: contest.kind })}
+            </Button>
+            {contest.variantsEnabled && (
+              <Button variant="outlined" startIcon={<TuneIcon />} onClick={() => setShowVariants(true)}>
+                {t('variants.manage')}
+              </Button>
+            )}
+            {contest.proctoringEnabled && (
+              <Button component={RouterLink} to={`/contests/${contest.id}/proctoring`} variant="outlined">
+                {t('admin.openProctoring')}
+              </Button>
+            )}
+            <Button variant="outlined" startIcon={<UnarchiveIcon />} onClick={() => setPicking(true)}>
+              {t('archive.pickButton')}
+            </Button>
+            <Button variant="contained" startIcon={<AddIcon />} onClick={() => setEditing(null)}>
+              {t('admin.createTask')}
+            </Button>
+          </>
+        }
+      />
       {!contest.isPublished && <Alert severity="info">{t('admin.draftHint', { context: contest.kind })}</Alert>}
       <TableContainer component={Paper} variant="outlined">
         <Table>

@@ -14,7 +14,7 @@ export default function LogoBackdrop() {
       sx={(theme) => ({
         position: 'fixed',
         inset: 0,
-        top: 64,
+        top: { xs: 56, sm: 64 },
         zIndex: -1,
         overflow: 'hidden',
         pointerEvents: 'none',

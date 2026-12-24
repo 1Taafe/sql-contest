@@ -132,21 +132,39 @@ function Header() {
       {/* The bar spans the window; its content lines up with the page content
           (the same container as in AppLayout: width and side gutters). */}
       <Container maxWidth="xl">
-        <Toolbar disableGutters sx={{ gap: 1 }}>
+        <Toolbar disableGutters sx={{ gap: { xs: 0.25, sm: 1 } }}>
           <StorageIcon />
           <Typography
             variant="h6"
             component={RouterLink}
             to="/"
-            sx={{ color: 'inherit', textDecoration: 'none', flexGrow: 1, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}
+            sx={{
+              color: 'inherit', textDecoration: 'none', flexGrow: 1, flexShrink: 1, minWidth: 0,
+              whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
+            }}
           >
             {t('app.title')}
           </Typography>
           {isAdmin && (
             <>
-              <Button color="inherit" startIcon={<SettingsIcon />} onClick={(e) => setAdminMenu(e.currentTarget)}>
+              <Button
+                color="inherit"
+                startIcon={<SettingsIcon />}
+                onClick={(e) => setAdminMenu(e.currentTarget)}
+                sx={{ display: { xs: 'none', sm: 'inline-flex' } }}
+              >
                 {t('nav.admin')}
               </Button>
+              <Tooltip title={t('nav.admin')}>
+                <IconButton
+                  color="inherit"
+                  onClick={(e) => setAdminMenu(e.currentTarget)}
+                  aria-label={t('nav.admin')}
+                  sx={{ display: { xs: 'inline-flex', sm: 'none' } }}
+                >
+                  <SettingsIcon />
+                </IconButton>
+              </Tooltip>
               <Menu anchorEl={adminMenu} open={!!adminMenu} onClose={() => setAdminMenu(null)}>
                 {adminLinks.map(([to, key]) => (
                   <MenuItem key={to} component={RouterLink} to={to} onClick={() => setAdminMenu(null)}>
@@ -157,15 +175,25 @@ function Header() {
             </>
           )}
           <ProctorAlertsBell />
-          <ThemeToggle />
-          <Tooltip title={t('theme.settings')}>
-            <IconButton color="inherit" onClick={() => setAppearanceOpen(true)} aria-label={t('theme.settings')}>
-              <PaletteIcon />
-            </IconButton>
-          </Tooltip>
+          <Box component="span" sx={{ display: { xs: 'none', sm: 'inline-flex' } }}>
+            <ThemeToggle />
+          </Box>
+          <Box component="span" sx={{ display: { xs: user ? 'none' : 'inline-flex', sm: 'inline-flex' } }}>
+            <Tooltip title={t('theme.settings')}>
+              <IconButton color="inherit" onClick={() => setAppearanceOpen(true)} aria-label={t('theme.settings')}>
+                <PaletteIcon />
+              </IconButton>
+            </Tooltip>
+          </Box>
           {user ? (
             <>
-              <Button color="inherit" startIcon={<AccountCircleIcon />} onClick={(e) => setUserMenu(e.currentTarget)}>
+              <Button
+                color="inherit"
+                startIcon={<AccountCircleIcon />}
+                onClick={(e) => setUserMenu(e.currentTarget)}
+                aria-label={userName(user)}
+                sx={{ minWidth: 0, px: { xs: 1, sm: 2 } }}
+              >
                 <Box component="span" sx={{ display: { xs: 'none', sm: 'inline' } }}>
                   {user.lastName} {user.firstName}
                 </Box>
@@ -184,6 +212,17 @@ function Header() {
                   </Typography>
                 </Box>
                 <Divider />
+                <MenuItem
+                  onClick={() => {
+                    setUserMenu(null)
+                    setAppearanceOpen(true)
+                  }}
+                >
+                  <ListItemIcon>
+                    <PaletteIcon fontSize="small" />
+                  </ListItemIcon>
+                  <ListItemText>{t('theme.settings')}</ListItemText>
+                </MenuItem>
                 {isStaff && googleEnabled && !user.googleLinked && (
                   <MenuItem component="a" href="/api/auth/google/link" onClick={() => setUserMenu(null)}>
                     <ListItemIcon>

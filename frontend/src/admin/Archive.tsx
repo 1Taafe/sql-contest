@@ -181,8 +181,8 @@ export function ArchivePicker({ contest, contests, selected = [], onClose, onFix
               <Alert severity="warning">
                 <Typography variant="subtitle2">{t('archive.notAdded')}</Typography>
                 {result.failed.map((f) => (
-                  <Stack key={f.archiveId} direction="row" spacing={1} sx={{ mt: 1, alignItems: 'center' }}>
-                    <Typography variant="body2" sx={{ flexGrow: 1 }}>
+                  <Stack key={f.archiveId} direction="row" spacing={1} useFlexGap sx={{ mt: 1, alignItems: 'center', flexWrap: 'wrap', rowGap: 1 }}>
+                    <Typography variant="body2" sx={{ flex: '1 1 220px', minWidth: 0 }}>
                       <b>{f.title || `#${f.archiveId}`}</b> — {errorText(t, new ApiError(400, f.code, f.detail))}
                     </Typography>
                     <Button size="small" variant="outlined" onClick={() => onFix(target, f.archiveId)}>
@@ -334,8 +334,8 @@ function ArchiveViewDialog({ id, onAdd, onClose }: { id: number; onAdd: () => vo
                 <Typography {...label}>{t('admin.answerOptions')}</Typography>
                 <Stack spacing={1}>
                   {(a.options ?? []).map((o, i) => (
-                    <Stack key={i} direction="row" spacing={1} sx={{ alignItems: 'center' }}>
-                      <Typography sx={{ flexGrow: 1 }}>{o.text}</Typography>
+                    <Stack key={i} direction="row" spacing={1} useFlexGap sx={{ alignItems: 'center', flexWrap: 'wrap', rowGap: 0.5 }}>
+                      <Typography sx={{ flex: '1 1 200px', minWidth: 0 }}>{o.text}</Typography>
                       {o.correct && <Chip size="small" color="success" variant="outlined" label={t('admin.correctOption')} />}
                     </Stack>
                   ))}
@@ -427,7 +427,7 @@ export default function Archive() {
       </Box>
       <Stack direction={{ xs: 'column', md: 'row' }} spacing={2}>
         <TextField size="small" label={t('archive.search')} value={search} onChange={(e) => setSearch(e.target.value)} sx={{ flexGrow: 1 }} />
-        <TextField select size="small" label={t('admin.kind')} value={kind} onChange={(e) => setKind(e.target.value)} sx={{ minWidth: 200 }}>
+        <TextField select size="small" label={t('admin.kind')} value={kind} onChange={(e) => setKind(e.target.value)} sx={{ minWidth: { xs: 0, sm: 200 }, width: { xs: '100%', sm: 'auto' } }}>
           <MenuItem value="">{t('common.all')}</MenuItem>
           {kinds.map((k) => (
             <MenuItem key={k} value={k}>
@@ -435,7 +435,7 @@ export default function Archive() {
             </MenuItem>
           ))}
         </TextField>
-        <TextField select size="small" label={t('archive.schema')} value={schemaId} onChange={(e) => setSchemaId(e.target.value)} sx={{ minWidth: 200 }}>
+        <TextField select size="small" label={t('archive.schema')} value={schemaId} onChange={(e) => setSchemaId(e.target.value)} sx={{ minWidth: { xs: 0, sm: 200 }, width: { xs: '100%', sm: 'auto' } }}>
           <MenuItem value="">{t('common.all')}</MenuItem>
           {schemas.data?.map((s) => (
             <MenuItem key={s.id} value={String(s.id)}>
