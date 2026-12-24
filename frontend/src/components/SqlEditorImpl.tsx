@@ -1,24 +1,48 @@
-import { useMemo, useRef } from 'react'
-import CodeMirror, { EditorView, keymap, Prec } from '@uiw/react-codemirror'
+import { forwardRef, useImperativeHandle, useMemo, useRef } from 'react'
+import CodeMirror, { EditorView, keymap, Prec, type ReactCodeMirrorRef } from '@uiw/react-codemirror'
 import { sql, PostgreSQL, PLSQL } from '@codemirror/lang-sql'
 import { useIsDark } from '../util'
-import type { SqlEditorProps } from './SqlEditor'
+import type { SqlEditorHandle, SqlEditorProps } from './SqlEditor'
 
 // A single change bigger than this without a typing/pasting marker looks like
 // a drag-and-drop or a scripted insert, not like typing.
 const BIG_INSERT = 50
 
-export default function SqlEditorImpl({ value, onChange, dialect, readOnly, minHeight = 160, maxHeight = 420, onRun, placeholder, onInput, onFocusChange }: SqlEditorProps) {
+const SqlEditorImpl = forwardRef<SqlEditorHandle, SqlEditorProps>(function SqlEditorImpl(
+  { value, onChange, dialect, readOnly, minHeight = 160, maxHeight = 420, onRun, placeholder, onInput, onFocusChange, schema },
+  ref,
+) {
   const dark = useIsDark()
+  const editorRef = useRef<ReactCodeMirrorRef>(null)
   const run = useRef(onRun)
   run.current = onRun
   const input = useRef(onInput)
   input.current = onInput
   const focus = useRef(onFocusChange)
   focus.current = onFocusChange
+
+  useImperativeHandle(
+    ref,
+    () => ({
+      insertText: (text: string) => {
+        const view = editorRef.current?.view
+        if (!view) return
+        const sel = view.state.selection.main
+        view.dispatch({
+          changes: { from: sel.from, to: sel.to, insert: text },
+          selection: { anchor: sel.from + text.length },
+          userEvent: 'input.type',
+        })
+        view.focus()
+      },
+      focus: () => editorRef.current?.view?.focus(),
+    }),
+    [],
+  )
+
   const extensions = useMemo(
     () => [
-      sql({ dialect: dialect === 'oracle' ? PLSQL : PostgreSQL, upperCaseKeywords: true }),
+      sql({ dialect: dialect === 'oracle' ? PLSQL : PostgreSQL, upperCaseKeywords: true, schema }),
       Prec.highest(
         // Ctrl+Enter everywhere, plus Cmd+Enter on macOS.
         keymap.of(
@@ -62,10 +86,11 @@ export default function SqlEditorImpl({ value, onChange, dialect, readOnly, minH
         },
       }),
     ],
-    [dialect],
+    [dialect, schema],
   )
   return (
     <CodeMirror
+      ref={editorRef}
       value={value}
       onChange={onChange}
       extensions={extensions}
@@ -78,4 +103,6 @@ export default function SqlEditorImpl({ value, onChange, dialect, readOnly, minH
       basicSetup={{ foldGutter: false, highlightActiveLine: !readOnly, highlightActiveLineGutter: !readOnly }}
     />
   )
-}
+})
+
+export default SqlEditorImpl

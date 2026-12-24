@@ -1,26 +1,24 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent, type ReactNode, type Ref } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import {
-  Accordion, AccordionDetails, AccordionSummary, Alert, Box, Button, Checkbox, Chip, Dialog, DialogContent, DialogTitle,
-  FormControlLabel, IconButton, List, ListItemButton, ListItemText, MenuItem, Paper, Radio, RadioGroup, Stack, TextField, Tooltip,
-  Typography,
+  Accordion, AccordionDetails, AccordionSummary, Alert, Box, Button, Checkbox, Chip, Drawer, FormControlLabel, List, ListItemButton,
+  ListItemText, MenuItem, Paper, Radio, RadioGroup, Stack, TextField, Tooltip, Typography, useMediaQuery, useTheme,
 } from '@mui/material'
 import PlayArrowIcon from '@mui/icons-material/PlayArrow'
 import SendIcon from '@mui/icons-material/Send'
 import SchemaIcon from '@mui/icons-material/Schema'
 import ExpandMoreIcon from '@mui/icons-material/ExpandMore'
-import CloseIcon from '@mui/icons-material/Close'
-import OpenInNewIcon from '@mui/icons-material/OpenInNew'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import {
   api, get, type Contest, type Dbms, type MySubmission, type RunOutcome, type SchemaInfo, type ScriptOutcome, type SubmitOutcome, type Task,
 } from '../../api'
 import { readStored, startPause, useFormat, useMe, useNotify, usePause, writeStored, type ContestState } from '../../util'
-import SqlEditor from '../../components/SqlEditor'
+import SqlEditor, { type SqlEditorHandle } from '../../components/SqlEditor'
 import ResultTable from '../../components/ResultTable'
 import ScriptOutput from '../../components/ScriptOutput'
-import SchemaDiagram from '../../components/SchemaDiagram'
+import SchemaPanel, { type SchemaPanelMode } from '../../components/SchemaPanel'
+import { buildSqlNamespace, parseMermaidEr } from '../../schema'
 import { EditorTracker, ignoreNextVisibility } from '../../telemetry'
 import { StatusChip } from './Submissions'
 
@@ -82,7 +80,24 @@ function parseChoiceAnswer(answer: string): number[] {
   }
 }
 
-function Solve({ contest, task, canSubmit, state }: { contest: Contest; task: Task; schema?: SchemaInfo; canSubmit: boolean; state: ContestState }) {
+function Solve({
+  contest,
+  task,
+  canSubmit,
+  state,
+  editorSchema,
+  editorRef,
+  schemaAction,
+}: {
+  contest: Contest
+  task: Task
+  schema?: SchemaInfo
+  canSubmit: boolean
+  state: ContestState
+  editorSchema?: Record<string, string[]>
+  editorRef?: Ref<SqlEditorHandle>
+  schemaAction?: ReactNode
+}) {
   const { t } = useTranslation()
   const fmt = useFormat()
   const qc = useQueryClient()
@@ -191,6 +206,7 @@ function Solve({ contest, task, canSubmit, state }: { contest: Contest; task: Ta
           {task.position}. {task.title}
         </Typography>
         <ScoreChip task={task} />
+        {schemaAction}
       </Stack>
       <Typography sx={{ whiteSpace: 'pre-wrap' }}>{task.statement}</Typography>
       {isScript && (
@@ -211,9 +227,11 @@ function Solve({ contest, task, canSubmit, state }: { contest: Contest; task: Ta
         <>
           {available.length === 0 && <Alert severity="warning">{t('task.noDbms')}</Alert>}
           <SqlEditor
+            ref={editorRef}
             value={text}
             onChange={setText}
             dialect={dbms || undefined}
+            schema={editorSchema}
             minHeight={isScript ? 240 : undefined}
             maxHeight={isScript ? 560 : undefined}
             onRun={() => canRun && ready && !busy && runPause === 0 && run.mutate()}
@@ -373,67 +391,213 @@ function Solve({ contest, task, canSubmit, state }: { contest: Contest; task: Ta
   )
 }
 
+const DEFAULT_SCHEMA_WIDTH = 380
+const clampSchemaWidth = (width: number) => Math.min(620, Math.max(280, Math.round(width)))
+
 export default function Tasks(props: { contest: Contest; tasks: Task[]; schema?: SchemaInfo; canSubmit: boolean; state: ContestState }) {
   const { t } = useTranslation()
   const { tasks, schema } = props
+  const theme = useTheme()
+  const wide = useMediaQuery(theme.breakpoints.up('lg'))
   const [params, setParams] = useSearchParams()
-  const [showSchema, setShowSchema] = useState(false)
+  const [schemaOpen, setSchemaOpen] = useState(() => readStored('schema-panel-open') !== '0')
+  const [schemaMode, setSchemaMode] = useState<SchemaPanelMode>(() =>
+    readStored('schema-panel-mode') === 'diagram' ? 'diagram' : 'tables',
+  )
+  const [schemaWidth, setSchemaWidth] = useState(() => {
+    const saved = Number(readStored('schema-panel-width'))
+    return Number.isFinite(saved) && saved > 0 ? clampSchemaWidth(saved) : DEFAULT_SCHEMA_WIDTH
+  })
+  const [mobileSchemaOpen, setMobileSchemaOpen] = useState(false)
+  const [resizing, setResizing] = useState(false)
+  const dragRef = useRef<{ startX: number; startWidth: number } | null>(null)
+  const editorRef = useRef<SqlEditorHandle>(null)
+
   const selected = tasks.find((x) => String(x.id) === params.get('task')) ?? tasks[0]
+  const hasSchema = !!schema && schema.diagramType !== 'none'
+  const parsedSchema = useMemo(
+    () => parseMermaidEr(schema?.diagramType === 'mermaid' ? schema.diagramMermaid ?? '' : ''),
+    [schema],
+  )
+  const editorSchema = useMemo(() => buildSqlNamespace(parsedSchema), [parsedSchema])
+
+  useEffect(() => {
+    if (!resizing) writeStored('schema-panel-width', String(schemaWidth))
+  }, [resizing, schemaWidth])
+
+  useEffect(() => {
+    if (!resizing) return
+    const prevCursor = document.body.style.cursor
+    const prevSelect = document.body.style.userSelect
+    document.body.style.cursor = 'col-resize'
+    document.body.style.userSelect = 'none'
+    return () => {
+      document.body.style.cursor = prevCursor
+      document.body.style.userSelect = prevSelect
+    }
+  }, [resizing])
+
   // The hide of this tab that follows must not count as the participant leaving.
   const openSchemaInNewTab = () => {
     ignoreNextVisibility()
     window.open(`/contests/${props.contest.id}/schema`, '_blank', 'noopener')
   }
 
+  const hideSchemaPanel = () => {
+    setSchemaOpen(false)
+    writeStored('schema-panel-open', '0')
+  }
+
+  const toggleSchemaPanel = () => {
+    if (wide) {
+      setSchemaOpen((prev) => {
+        const next = !prev
+        writeStored('schema-panel-open', next ? '1' : '0')
+        return next
+      })
+    } else {
+      setMobileSchemaOpen(true)
+    }
+  }
+
+  const changeSchemaMode = (mode: SchemaPanelMode) => {
+    setSchemaMode(mode)
+    writeStored('schema-panel-mode', mode)
+  }
+
+  const insertIntoEditor = useCallback(
+    (text: string) => {
+      editorRef.current?.insertText(text)
+      if (!wide) setMobileSchemaOpen(false)
+    },
+    [wide],
+  )
+
+  const endResize = (e: PointerEvent<HTMLDivElement>) => {
+    if (!dragRef.current) return
+    dragRef.current = null
+    setResizing(false)
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) e.currentTarget.releasePointerCapture(e.pointerId)
+  }
+
   if (!selected) return <Alert severity="info">{t('task.none', { context: props.contest.kind })}</Alert>
+  const canInsert = selected.kind === 'sql' || selected.kind === 'script'
+  const showDesktopSchema = wide && hasSchema && schemaOpen
+  const gridTemplateColumns = wide
+    ? showDesktopSchema
+      ? `240px minmax(0, 1fr) ${schemaWidth}px`
+      : '240px minmax(0, 1fr)'
+    : { xs: 'minmax(0, 1fr)', md: '240px minmax(0, 1fr)' }
+  const schemaAction = hasSchema ? (
+    <Button variant="outlined" size="small" startIcon={<SchemaIcon />} onClick={toggleSchemaPanel}>
+      {wide && schemaOpen ? t('schema.hide') : t('schema.showShort')}
+    </Button>
+  ) : undefined
+
   return (
-    <Box sx={{ display: 'grid', gap: 2, gridTemplateColumns: { xs: 'minmax(0, 1fr)', md: '300px minmax(0, 1fr)' }, alignItems: 'start' }}>
-      <Paper variant="outlined" sx={{ position: { md: 'sticky' }, top: { md: 80 } }}>
-        {schema && schema.diagramType !== 'none' && (
-          <Box sx={{ p: 1, display: 'grid', gap: 1 }}>
-            <Button fullWidth startIcon={<SchemaIcon />} onClick={() => setShowSchema(true)}>
-              {t('schema.show')}
-            </Button>
-            <Button fullWidth startIcon={<OpenInNewIcon />} onClick={openSchemaInNewTab}>
-              {t('schema.openNewTabShort')}
-            </Button>
+    <>
+      <Box sx={{ display: 'grid', gap: 2, gridTemplateColumns, alignItems: 'start' }}>
+        <Paper variant="outlined" sx={{ position: { md: 'sticky' }, top: { md: 80 } }}>
+          <List disablePadding sx={{ maxHeight: { md: 'calc(100vh - 180px)' }, overflow: 'auto' }}>
+            {tasks.map((task) => (
+              <ListItemButton key={task.id} selected={task.id === selected.id} divider onClick={() => setParams({ task: String(task.id) }, { replace: true })}>
+                <ListItemText primary={`${task.position}. ${task.title}`} secondary={t(`task.kindShort.${task.kind}`)} />
+                <ScoreChip task={task} />
+              </ListItemButton>
+            ))}
+          </List>
+        </Paper>
+        <Paper variant="outlined" sx={{ p: 2, minWidth: 0 }}>
+          {/* The key resets the editor state when another task is chosen. */}
+          <Solve
+            key={selected.id}
+            {...props}
+            task={selected}
+            editorSchema={canInsert ? editorSchema : undefined}
+            editorRef={canInsert ? editorRef : undefined}
+            schemaAction={schemaAction}
+          />
+        </Paper>
+        {showDesktopSchema && schema && (
+          <Box sx={{ position: 'sticky', top: 80, height: 'calc(100dvh - 100px)', minWidth: 0, display: 'flex' }}>
+            <Paper variant="outlined" sx={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
+              <SchemaPanel
+                schema={schema}
+                parsed={parsedSchema}
+                mode={schemaMode}
+                onModeChange={changeSchemaMode}
+                onClose={hideSchemaPanel}
+                onOpenFullscreen={openSchemaInNewTab}
+                onInsert={canInsert ? insertIntoEditor : undefined}
+              />
+            </Paper>
+            <Box
+              role="separator"
+              aria-orientation="vertical"
+              onPointerDown={(e) => {
+                e.preventDefault()
+                e.currentTarget.setPointerCapture(e.pointerId)
+                dragRef.current = { startX: e.clientX, startWidth: schemaWidth }
+                setResizing(true)
+              }}
+              onPointerMove={(e) => {
+                if (!dragRef.current) return
+                const next = clampSchemaWidth(dragRef.current.startWidth + (dragRef.current.startX - e.clientX))
+                setSchemaWidth(next)
+              }}
+              onPointerUp={endResize}
+              onPointerCancel={endResize}
+              onDoubleClick={() => setSchemaWidth(DEFAULT_SCHEMA_WIDTH)}
+              sx={{
+                position: 'absolute',
+                left: -6,
+                top: 0,
+                bottom: 0,
+                width: 12,
+                cursor: 'col-resize',
+                zIndex: 2,
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                touchAction: 'none',
+                '&::after': {
+                  content: '""',
+                  width: 4,
+                  height: 48,
+                  borderRadius: 2,
+                  bgcolor: resizing ? 'primary.main' : 'divider',
+                  transition: 'background-color 0.15s',
+                },
+                '&:hover::after': { bgcolor: 'primary.main' },
+              }}
+            />
           </Box>
         )}
-        <List disablePadding sx={{ maxHeight: { md: 'calc(100vh - 180px)' }, overflow: 'auto' }}>
-          {tasks.map((task) => (
-            <ListItemButton key={task.id} selected={task.id === selected.id} divider onClick={() => setParams({ task: String(task.id) }, { replace: true })}>
-              <ListItemText primary={`${task.position}. ${task.title}`} secondary={t(`task.kindShort.${task.kind}`)} />
-              <ScoreChip task={task} />
-            </ListItemButton>
-          ))}
-        </List>
-      </Paper>
-      <Paper variant="outlined" sx={{ p: 2 }}>
-        {/* The key resets the editor state when another task is chosen. */}
-        <Solve key={selected.id} {...props} task={selected} />
-      </Paper>
-      {schema && (
-        <Dialog
-          open={showSchema}
-          onClose={() => setShowSchema(false)}
-          maxWidth="xl"
-          fullWidth
-          slotProps={{ paper: { sx: { height: 'calc(100% - 64px)', display: 'flex', flexDirection: 'column' } } }}
+      </Box>
+      {hasSchema && schema && (
+        <Drawer
+          anchor="right"
+          open={!wide && mobileSchemaOpen}
+          onClose={() => setMobileSchemaOpen(false)}
+          slotProps={{
+            paper: {
+              sx: { width: { xs: '100%', sm: 460 }, maxWidth: '100%', display: 'flex', flexDirection: 'column' },
+            },
+          }}
         >
-          <DialogTitle sx={{ display: 'flex', alignItems: 'center' }}>
-            <Box sx={{ flexGrow: 1 }}>{t('schema.title', { name: schema.name })}</Box>
-            <IconButton onClick={openSchemaInNewTab} aria-label={t('schema.openNewTab')}>
-              <OpenInNewIcon />
-            </IconButton>
-            <IconButton onClick={() => setShowSchema(false)} aria-label={t('common.close')}>
-              <CloseIcon />
-            </IconButton>
-          </DialogTitle>
-          <DialogContent sx={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
-            <SchemaDiagram schema={schema} height="fill" />
-          </DialogContent>
-        </Dialog>
+          <Box sx={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
+            <SchemaPanel
+              schema={schema}
+              parsed={parsedSchema}
+              mode={schemaMode}
+              onModeChange={changeSchemaMode}
+              onClose={() => setMobileSchemaOpen(false)}
+              onOpenFullscreen={openSchemaInNewTab}
+              onInsert={canInsert ? insertIntoEditor : undefined}
+            />
+          </Box>
+        </Drawer>
       )}
-    </Box>
+    </>
   )
 }

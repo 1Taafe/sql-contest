@@ -41,11 +41,32 @@ function fitView(el: HTMLElement, content: HTMLElement): View {
   return { scale, x: (el.clientWidth - content.offsetWidth * scale) / 2, y: (el.clientHeight - content.offsetHeight * scale) / 2 }
 }
 
+/** Shows the diagram at 100%, centred when it is smaller than the viewport. */
+function actualSizeView(el: HTMLElement, content: HTMLElement): View {
+  const w = content.offsetWidth
+  const h = content.offsetHeight
+  if (!w || !h) return { scale: 1, x: 0, y: 0 }
+  return clampView(
+    { scale: 1, x: w < el.clientWidth ? (el.clientWidth - w) / 2 : 0, y: h < el.clientHeight ? (el.clientHeight - h) / 2 : 0 },
+    el,
+    content,
+  )
+}
+
 /**
  * Viewport with wheel zoom, drag pan and pinch zoom around a diagram.
  * height: fixed size, undefined for the default, or 'fill' to occupy the available space.
+ * initialFit: 'contain' scales the whole diagram down to fit; 'actual' starts at 100% for readable text.
  */
-function Zoomable({ children, height }: { children: ReactNode; height?: number | string | 'fill' }) {
+function Zoomable({
+  children,
+  height,
+  initialFit = 'contain',
+}: {
+  children: ReactNode
+  height?: number | string | 'fill'
+  initialFit?: 'contain' | 'actual'
+}) {
   const { t } = useTranslation()
   const viewportRef = useRef<HTMLDivElement>(null)
   const contentRef = useRef<HTMLDivElement>(null)
@@ -64,17 +85,18 @@ function Zoomable({ children, height }: { children: ReactNode; height?: number |
     const el = viewportRef.current
     const content = contentRef.current
     if (!el || !content) return
+    const initial = () => (initialFit === 'actual' ? actualSizeView(el, content) : fitView(el, content))
     const ro = new ResizeObserver(() => {
       if (interacted.current) {
         setView((v) => clampView(v, el, content))
       } else {
-        setView(fitView(el, content))
+        setView(initial())
       }
     })
     ro.observe(content)
     ro.observe(el)
     return () => ro.disconnect()
-  }, [])
+  }, [initialFit])
 
   // React attaches wheel listeners as passive; preventDefault needs a native one.
   useEffect(() => {
@@ -221,7 +243,15 @@ function Zoomable({ children, height }: { children: ReactNode; height?: number |
 }
 
 /** Renders a Mermaid diagram. The library is large, so it is loaded on demand. */
-export function Mermaid({ code, height }: { code: string; height?: number | string | 'fill' }) {
+export function Mermaid({
+  code,
+  height,
+  initialFit,
+}: {
+  code: string
+  height?: number | string | 'fill'
+  initialFit?: 'contain' | 'actual'
+}) {
   const { t } = useTranslation()
   const dark = useIsDark()
   const id = 'mermaid' + useId().replace(/[^a-zA-Z0-9]/g, '')
@@ -262,7 +292,7 @@ export function Mermaid({ code, height }: { code: string; height?: number | stri
   }
   if (!svg) return <Skeleton variant="rectangular" height={240} />
   return (
-    <Zoomable height={height}>
+    <Zoomable height={height} initialFit={initialFit}>
       <Box sx={{ textAlign: 'center', '& svg': { maxWidth: '100%', height: 'auto' } }} dangerouslySetInnerHTML={{ __html: svg }} />
     </Zoomable>
   )
@@ -274,14 +304,22 @@ export interface DiagramSource {
   imageUrl?: string
 }
 
-export default function SchemaDiagram({ schema, height }: { schema: DiagramSource; height?: number | string | 'fill' }) {
+export default function SchemaDiagram({
+  schema,
+  height,
+  initialFit,
+}: {
+  schema: DiagramSource
+  height?: number | string | 'fill'
+  initialFit?: 'contain' | 'actual'
+}) {
   const { t } = useTranslation()
   if (schema.diagramType === 'mermaid' && schema.diagramMermaid?.trim()) {
-    return <Mermaid code={schema.diagramMermaid} height={height} />
+    return <Mermaid code={schema.diagramMermaid} height={height} initialFit={initialFit} />
   }
   if (schema.diagramType === 'image' && schema.imageUrl) {
     return (
-      <Zoomable height={height}>
+      <Zoomable height={height} initialFit={initialFit}>
         {/* Diagrams are usually drawn on white: keep them readable in the dark theme. */}
         <Box
           component="img"
