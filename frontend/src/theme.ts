@@ -1,0 +1,163 @@
+import { createContext, useContext } from 'react'
+import { createTheme, type PaletteOptions, type Theme } from '@mui/material/styles'
+import type { Localization } from '@mui/material/locale'
+
+export type ColorThemeId = 'teal' | 'graphite' | 'indigo' | 'emerald' | 'classic'
+
+interface SchemeColors {
+  primary: string
+  primaryDark: string
+  primaryLight: string
+  primaryContrast: string
+  secondary: string
+  secondaryDark: string
+  secondaryLight: string
+  secondaryContrast: string
+  background: string
+  paper: string
+  text: string
+  textSecondary: string
+  divider: string
+}
+
+export interface ColorThemeDef {
+  id: ColorThemeId
+  light: SchemeColors
+  dark: SchemeColors
+}
+
+export const COLOR_THEMES: ColorThemeDef[] = [
+  {
+    id: 'teal',
+    light: {
+      primary: '#0F766E', primaryDark: '#115E59', primaryLight: '#5EEAD4', primaryContrast: '#FFFFFF',
+      secondary: '#B45309', secondaryDark: '#92400E', secondaryLight: '#FCD34D', secondaryContrast: '#FFFFFF',
+      background: '#F5F7F6', paper: '#FFFFFF', text: '#172321', textSecondary: '#52605D', divider: '#D9E2DF',
+    },
+    dark: {
+      primary: '#2DD4BF', primaryDark: '#14B8A6', primaryLight: '#99F6E4', primaryContrast: '#042F2E',
+      secondary: '#FB923C', secondaryDark: '#F97316', secondaryLight: '#FDBA74', secondaryContrast: '#2B1200',
+      background: '#0E1514', paper: '#16211F', text: '#E7F0EE', textSecondary: '#A5B7B3', divider: '#2A3B38',
+    },
+  },
+  {
+    id: 'graphite',
+    light: {
+      primary: '#37474F', primaryDark: '#263238', primaryLight: '#607D8B', primaryContrast: '#FFFFFF',
+      secondary: '#C62828', secondaryDark: '#B71C1C', secondaryLight: '#EF5350', secondaryContrast: '#FFFFFF',
+      background: '#F5F7F8', paper: '#FFFFFF', text: '#1C2529', textSecondary: '#54636B', divider: '#D7DFE3',
+    },
+    dark: {
+      primary: '#90A4AE', primaryDark: '#607D8B', primaryLight: '#CFD8DC', primaryContrast: '#142024',
+      secondary: '#EF5350', secondaryDark: '#E53935', secondaryLight: '#FF8A80', secondaryContrast: '#1B0505',
+      background: '#10161A', paper: '#182127', text: '#E6EDF0', textSecondary: '#A7B7BF', divider: '#2C3A42',
+    },
+  },
+  {
+    id: 'indigo',
+    light: {
+      primary: '#1E3A5F', primaryDark: '#152C49', primaryLight: '#4C6E99', primaryContrast: '#FFFFFF',
+      secondary: '#C08A2E', secondaryDark: '#9A6A1F', secondaryLight: '#E6C17A', secondaryContrast: '#231600',
+      background: '#F6F5F0', paper: '#FFFFFF', text: '#18222D', textSecondary: '#566475', divider: '#DDE1E4',
+    },
+    dark: {
+      primary: '#7DA7D9', primaryDark: '#4C7FB8', primaryLight: '#B8D3F0', primaryContrast: '#081725',
+      secondary: '#E0B25A', secondaryDark: '#C08A2E', secondaryLight: '#F2D9A6', secondaryContrast: '#241700',
+      background: '#0D141D', paper: '#141F2C', text: '#E8EFF5', textSecondary: '#A8B8C8', divider: '#2A3949',
+    },
+  },
+  {
+    id: 'emerald',
+    light: {
+      primary: '#047857', primaryDark: '#065F46', primaryLight: '#34D399', primaryContrast: '#FFFFFF',
+      secondary: '#334155', secondaryDark: '#1E293B', secondaryLight: '#64748B', secondaryContrast: '#FFFFFF',
+      background: '#F4F8F6', paper: '#FFFFFF', text: '#13221B', textSecondary: '#4D6157', divider: '#D8E5DE',
+    },
+    dark: {
+      primary: '#34D399', primaryDark: '#10B981', primaryLight: '#A7F3D0', primaryContrast: '#04251A',
+      secondary: '#94A3B8', secondaryDark: '#64748B', secondaryLight: '#CBD5E1', secondaryContrast: '#0F1B2A',
+      background: '#0D1613', paper: '#14211C', text: '#E4F1EB', textSecondary: '#A4B9AE', divider: '#283B33',
+    },
+  },
+  {
+    id: 'classic',
+    light: {
+      primary: '#1976D2', primaryDark: '#115293', primaryLight: '#42A5F5', primaryContrast: '#FFFFFF',
+      secondary: '#9C27B0', secondaryDark: '#7B1FA2', secondaryLight: '#BA68C8', secondaryContrast: '#FFFFFF',
+      background: '#FAFAFA', paper: '#FFFFFF', text: '#212121', textSecondary: '#616161', divider: '#E0E0E0',
+    },
+    dark: {
+      primary: '#90CAF9', primaryDark: '#42A5F5', primaryLight: '#E3F2FD', primaryContrast: '#0D2538',
+      secondary: '#CE93D8', secondaryDark: '#AB47BC', secondaryLight: '#F3E5F5', secondaryContrast: '#240B2B',
+      background: '#121212', paper: '#1E1E1E', text: '#F2F2F2', textSecondary: '#B0B0B0', divider: '#333333',
+    },
+  },
+]
+
+const COLOR_THEME_IDS = new Set<ColorThemeId>(COLOR_THEMES.map((t) => t.id))
+
+const STORAGE_KEY = 'color-theme'
+export const DEFAULT_COLOR_THEME: ColorThemeId = 'teal'
+
+export function readColorTheme(): ColorThemeId {
+  try {
+    const saved = localStorage.getItem(STORAGE_KEY)
+    if (saved && COLOR_THEME_IDS.has(saved as ColorThemeId)) return saved as ColorThemeId
+  } catch {
+    // storage may be unavailable
+  }
+  return DEFAULT_COLOR_THEME
+}
+
+export function writeColorTheme(id: ColorThemeId) {
+  try {
+    localStorage.setItem(STORAGE_KEY, id)
+  } catch {
+    // storage may be unavailable
+  }
+}
+
+export function colorThemeSwatches(id: ColorThemeId, mode: 'light' | 'dark'): string[] {
+  const def = COLOR_THEMES.find((t) => t.id === id) ?? COLOR_THEMES[0]
+  const c = def[mode]
+  return [c.primary, c.secondary, c.background, c.paper]
+}
+
+function paletteOf(c: SchemeColors): PaletteOptions {
+  return {
+    primary: { main: c.primary, dark: c.primaryDark, light: c.primaryLight, contrastText: c.primaryContrast },
+    secondary: { main: c.secondary, dark: c.secondaryDark, light: c.secondaryLight, contrastText: c.secondaryContrast },
+    background: { default: c.background, paper: c.paper },
+    text: { primary: c.text, secondary: c.textSecondary },
+    divider: c.divider,
+  }
+}
+
+/** Builds the MUI theme for the chosen color palette in light and dark modes. */
+export function createAppTheme(id: ColorThemeId, locale: Localization): Theme {
+  const def = COLOR_THEMES.find((t) => t.id === id) ?? COLOR_THEMES[0]
+  return createTheme(
+    {
+      cssVariables: { colorSchemeSelector: 'class' },
+      colorSchemes: {
+        light: { palette: paletteOf(def.light) },
+        dark: { palette: paletteOf(def.dark) },
+      },
+      shape: { borderRadius: 10 },
+      typography: { button: { textTransform: 'none' } },
+    },
+    locale,
+  )
+}
+
+export interface ColorThemeSettings {
+  colorTheme: ColorThemeId
+  setColorTheme: (id: ColorThemeId) => void
+}
+
+export const ColorThemeContext = createContext<ColorThemeSettings>({
+  colorTheme: DEFAULT_COLOR_THEME,
+  setColorTheme: () => {},
+})
+
+export const useColorTheme = () => useContext(ColorThemeContext)

@@ -10,6 +10,7 @@ import DarkModeIcon from '@mui/icons-material/DarkMode'
 import LightModeIcon from '@mui/icons-material/LightMode'
 import BrightnessAutoIcon from '@mui/icons-material/BrightnessAuto'
 import AccountCircleIcon from '@mui/icons-material/AccountCircle'
+import PaletteIcon from '@mui/icons-material/Palette'
 import SettingsIcon from '@mui/icons-material/Settings'
 import LogoutIcon from '@mui/icons-material/Logout'
 import LinkIcon from '@mui/icons-material/Link'
@@ -18,6 +19,7 @@ import { useTranslation } from 'react-i18next'
 import { api } from './api'
 import { useMe, useNotify, useRefreshMe, userName } from './util'
 import ChangePasswordDialog from './components/ChangePasswordDialog'
+import AppearanceDialog from './components/AppearanceDialog'
 import Home from './pages/Home'
 import { GoogleFinish, Invite, Login, Register, Verify } from './pages/Auth'
 
@@ -111,6 +113,7 @@ function Header() {
   const [userMenu, setUserMenu] = useState<HTMLElement | null>(null)
   const [adminMenu, setAdminMenu] = useState<HTMLElement | null>(null)
   const [passwordOpen, setPasswordOpen] = useState(false)
+  const [appearanceOpen, setAppearanceOpen] = useState(false)
 
   const logout = async () => {
     setUserMenu(null)
@@ -153,6 +156,11 @@ function Header() {
             </>
           )}
           <ThemeToggle />
+          <Tooltip title={t('theme.settings')}>
+            <IconButton color="inherit" onClick={() => setAppearanceOpen(true)} aria-label={t('theme.settings')}>
+              <PaletteIcon />
+            </IconButton>
+          </Tooltip>
           {user ? (
             <>
               <Button color="inherit" startIcon={<AccountCircleIcon />} onClick={(e) => setUserMenu(e.currentTarget)}>
@@ -214,6 +222,7 @@ function Header() {
           )}
         </Toolbar>
       </Container>
+      {appearanceOpen && <AppearanceDialog onClose={() => setAppearanceOpen(false)} />}
     </AppBar>
   )
 }

@@ -1,0 +1,114 @@
+import { Box, Button, Dialog, DialogActions, DialogContent, DialogTitle, IconButton, Paper, Stack, ToggleButton, ToggleButtonGroup, Typography } from '@mui/material'
+import { useColorScheme } from '@mui/material/styles'
+import CloseIcon from '@mui/icons-material/Close'
+import CheckCircleIcon from '@mui/icons-material/CheckCircle'
+import BrightnessAutoIcon from '@mui/icons-material/BrightnessAuto'
+import LightModeIcon from '@mui/icons-material/LightMode'
+import DarkModeIcon from '@mui/icons-material/DarkMode'
+import { useTranslation } from 'react-i18next'
+import { COLOR_THEMES, colorThemeSwatches, useColorTheme } from '../theme'
+
+/** Appearance settings: light/dark/system mode and the color palette. */
+export default function AppearanceDialog({ onClose }: { onClose: () => void }) {
+  const { t } = useTranslation()
+  const { mode, systemMode, setMode } = useColorScheme()
+  const { colorTheme, setColorTheme } = useColorTheme()
+  const currentMode = mode ?? 'system'
+  const scheme: 'light' | 'dark' = currentMode === 'dark' || (currentMode === 'system' && systemMode === 'dark') ? 'dark' : 'light'
+
+  return (
+    <Dialog open onClose={onClose} maxWidth="sm" fullWidth>
+      <DialogTitle sx={{ display: 'flex', alignItems: 'center' }}>
+        <Box sx={{ flexGrow: 1 }}>{t('theme.settingsTitle')}</Box>
+        <IconButton onClick={onClose} aria-label={t('common.close')}>
+          <CloseIcon />
+        </IconButton>
+      </DialogTitle>
+      <DialogContent dividers>
+        <Stack spacing={3}>
+          <Box>
+            <Typography variant="subtitle2" sx={{ mb: 1 }}>
+              {t('theme.mode')}
+            </Typography>
+            <ToggleButtonGroup
+              exclusive
+              fullWidth
+              size="small"
+              value={currentMode}
+              onChange={(_, value) => {
+                if (value === 'system' || value === 'light' || value === 'dark') setMode(value)
+              }}
+              aria-label={t('theme.mode')}
+            >
+              <ToggleButton value="system">
+                <BrightnessAutoIcon fontSize="small" sx={{ mr: 0.75 }} />
+                {t('theme.modeSystem')}
+              </ToggleButton>
+              <ToggleButton value="light">
+                <LightModeIcon fontSize="small" sx={{ mr: 0.75 }} />
+                {t('theme.modeLight')}
+              </ToggleButton>
+              <ToggleButton value="dark">
+                <DarkModeIcon fontSize="small" sx={{ mr: 0.75 }} />
+                {t('theme.modeDark')}
+              </ToggleButton>
+            </ToggleButtonGroup>
+          </Box>
+
+          <Box>
+            <Typography variant="subtitle2" sx={{ mb: 0.5 }}>
+              {t('theme.palette')}
+            </Typography>
+            <Typography variant="body2" color="text.secondary" sx={{ mb: 1.5 }}>
+              {t('theme.paletteHint')}
+            </Typography>
+            <Box sx={{ display: 'grid', gap: 1.5, gridTemplateColumns: { xs: '1fr', sm: '1fr 1fr' } }}>
+              {COLOR_THEMES.map((item) => {
+                const active = item.id === colorTheme
+                return (
+                  <Paper
+                    key={item.id}
+                    component="button"
+                    type="button"
+                    variant="outlined"
+                    onClick={() => setColorTheme(item.id)}
+                    aria-pressed={active}
+                    sx={{
+                      display: 'flex', alignItems: 'center', gap: 1.5, p: 1.5, textAlign: 'left',
+                      cursor: 'pointer', font: 'inherit', color: 'inherit',
+                      borderColor: active ? 'primary.main' : 'divider',
+                      borderWidth: active ? 2 : 1,
+                      bgcolor: active ? 'action.selected' : 'background.paper',
+                      '&:hover': { borderColor: 'primary.main', bgcolor: active ? 'action.selected' : 'action.hover' },
+                    }}
+                  >
+                    <Box
+                      aria-hidden
+                      sx={{ display: 'flex', width: 54, height: 34, flexShrink: 0, borderRadius: 1, overflow: 'hidden', border: 1, borderColor: 'divider' }}
+                    >
+                      {colorThemeSwatches(item.id, scheme).map((color, i) => (
+                        <Box key={i} sx={{ flex: 1, bgcolor: color }} />
+                      ))}
+                    </Box>
+                    <Box sx={{ flexGrow: 1, minWidth: 0 }}>
+                      <Stack direction="row" spacing={0.75} sx={{ alignItems: 'center' }}>
+                        <Typography variant="subtitle2">{t(`theme.palettes.${item.id}`)}</Typography>
+                        {active && <CheckCircleIcon color="primary" sx={{ fontSize: 18 }} />}
+                      </Stack>
+                      <Typography variant="caption" color="text.secondary" component="div">
+                        {t(`theme.palettes.${item.id}Hint`)}
+                      </Typography>
+                    </Box>
+                  </Paper>
+                )
+              })}
+            </Box>
+          </Box>
+        </Stack>
+      </DialogContent>
+      <DialogActions>
+        <Button onClick={onClose}>{t('theme.done')}</Button>
+      </DialogActions>
+    </Dialog>
+  )
+}

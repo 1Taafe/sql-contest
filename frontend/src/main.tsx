@@ -1,12 +1,13 @@
-import { StrictMode, useMemo } from 'react'
+import { StrictMode, useCallback, useMemo, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { BrowserRouter } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { CssBaseline } from '@mui/material'
-import { ThemeProvider, createTheme } from '@mui/material/styles'
+import { ThemeProvider } from '@mui/material/styles'
 import InitColorSchemeScript from '@mui/material/InitColorSchemeScript'
 import { useTranslation } from 'react-i18next'
 import { muiLocale } from './i18n'
+import { ColorThemeContext, createAppTheme, readColorTheme, writeColorTheme, type ColorThemeId } from './theme'
 import { NotifyProvider } from './util'
 import App from './App'
 
@@ -16,28 +17,24 @@ const queryClient = new QueryClient({
 
 function Root() {
   const { i18n } = useTranslation()
-  const theme = useMemo(
-    () =>
-      createTheme(
-        {
-          cssVariables: { colorSchemeSelector: 'class' },
-          colorSchemes: { light: true, dark: true },
-          shape: { borderRadius: 10 },
-          typography: { button: { textTransform: 'none' } },
-        },
-        muiLocale(i18n.language),
-      ),
-    [i18n.language],
-  )
+  const [colorTheme, setColorThemeState] = useState<ColorThemeId>(readColorTheme)
+  const setColorTheme = useCallback((id: ColorThemeId) => {
+    setColorThemeState(id)
+    writeColorTheme(id)
+  }, [])
+  const colorSettings = useMemo(() => ({ colorTheme, setColorTheme }), [colorTheme, setColorTheme])
+  const theme = useMemo(() => createAppTheme(colorTheme, muiLocale(i18n.language)), [colorTheme, i18n.language])
   return (
-    <ThemeProvider theme={theme} defaultMode="system">
-      <CssBaseline />
-      <NotifyProvider>
-        <BrowserRouter>
-          <App />
-        </BrowserRouter>
-      </NotifyProvider>
-    </ThemeProvider>
+    <ColorThemeContext.Provider value={colorSettings}>
+      <ThemeProvider theme={theme} defaultMode="system">
+        <CssBaseline />
+        <NotifyProvider>
+          <BrowserRouter>
+            <App />
+          </BrowserRouter>
+        </NotifyProvider>
+      </ThemeProvider>
+    </ColorThemeContext.Provider>
   )
 }
 
