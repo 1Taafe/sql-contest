@@ -4,6 +4,7 @@ package config
 import (
 	"os"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -36,6 +37,12 @@ type Config struct {
 	EmailVerification bool
 	PublicURL         string
 
+	// Participant self-registration. RegistrationMode is open, domain or invite.
+	// In domain mode only e-mails of RegistrationDomains may register; in invite
+	// mode self-registration is disabled and accounts are created by invite codes.
+	RegistrationMode    string
+	RegistrationDomains []string
+
 	// Sign-in with Google. Empty values disable the feature (the button is hidden).
 	GoogleClientID     string
 	GoogleClientSecret string
@@ -65,6 +72,8 @@ func Load() *Config {
 		TrustProxy:           boolean("TRUST_PROXY", false),
 		EmailVerification:    boolean("EMAIL_VERIFICATION", false),
 		PublicURL:            str("PUBLIC_URL", "http://localhost:8080"),
+		RegistrationMode:     registrationMode("REGISTRATION_MODE", "invite"),
+		RegistrationDomains:  emailDomains("REGISTRATION_EMAIL_DOMAINS", ""),
 		GoogleClientID:       str("GOOGLE_CLIENT_ID", ""),
 		GoogleClientSecret:   str("GOOGLE_CLIENT_SECRET", ""),
 	}
@@ -96,4 +105,29 @@ func boolean(key string, def bool) bool {
 		return v
 	}
 	return def
+}
+
+func registrationMode(key, def string) string {
+	switch v := strings.ToLower(strings.TrimSpace(str(key, def))); v {
+	case "open", "domain", "invite":
+		return v
+	default:
+		// A misconfigured value must not open registration unexpectedly.
+		return "invite"
+	}
+}
+
+// emailDomains splits a comma-separated list of allowed e-mail domains.
+func emailDomains(key, def string) []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, part := range strings.Split(str(key, def), ",") {
+		d := strings.TrimSuffix(strings.TrimPrefix(strings.ToLower(strings.TrimSpace(part)), "@"), ".")
+		if d == "" || strings.ContainsAny(d, " \t\r\n@/") || seen[d] {
+			continue
+		}
+		seen[d] = true
+		out = append(out, d)
+	}
+	return out
 }

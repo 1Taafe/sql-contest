@@ -71,7 +71,6 @@ func (h *staticHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	hdr := w.Header()
 	hdr.Set("Content-Type", contentType(name))
-	hdr.Set("X-Content-Type-Options", "nosniff")
 	if strings.HasPrefix(name, "assets/") {
 		hdr.Set("Cache-Control", "public, max-age=31536000, immutable") // file names contain content hashes
 	} else {

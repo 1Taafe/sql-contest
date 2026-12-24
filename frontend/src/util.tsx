@@ -16,6 +16,8 @@ export function useMe() {
     user,
     dbms: q.data?.dbms ?? [],
     googleEnabled: q.data?.googleEnabled ?? false,
+    registrationMode: q.data?.registrationMode ?? 'invite',
+    registrationDomains: q.data?.registrationDomains ?? [],
     runIntervalMs: q.data?.runIntervalMs ?? 0,
     submitIntervalMs: q.data?.submitIntervalMs ?? 0,
     isStaff: user?.role === 'admin' || user?.role === 'observer',

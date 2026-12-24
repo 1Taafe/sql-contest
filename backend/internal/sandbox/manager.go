@@ -143,7 +143,7 @@ func NewManager(o Options) *Manager {
 	}
 	if o.PGAdminURL != "" {
 		add(Postgres, &pgEngine{adminURL: o.PGAdminURL, readerUser: o.PGReaderUser, readerPass: o.PGReaderPassword, lim: lim,
-			writerUser: o.PGWriterUser, slots: o.ScriptSlots, pgCopies: map[copyKey]*pgCopy{}})
+			writerUser: o.PGWriterUser, slots: o.ScriptSlots, writerPass: map[copyKey]string{}, pgCopies: map[copyKey]*pgCopy{}})
 	}
 	if o.OraAdminURL != "" {
 		add(Oracle, &oraEngine{adminURL: o.OraAdminURL, readerUser: o.OraReaderUser, readerPass: o.OraReaderPassword, lim: lim,

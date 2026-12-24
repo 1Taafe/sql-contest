@@ -197,7 +197,7 @@ func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request, u 
 		OldPassword string `json:"oldPassword"`
 		NewPassword string `json:"newPassword"`
 	}
-	if !decode(w, r, &q) {
+	if !decodeLimit(w, r, &q, maxAuthBody) {
 		return
 	}
 	if !s.limiter.allow("change-password:"+itoa(u.ID), time.Second) {
@@ -287,6 +287,35 @@ func isUniqueViolation(err error) bool {
 	return errors.As(err, &pgErr) && pgErr.Code == "23505"
 }
 
+// registrationError tells whether a new participant account with this e-mail
+// may be created under the configured registration policy.
+func (s *Server) registrationError(email string) string {
+	switch s.cfg.RegistrationMode {
+	case "open":
+		return ""
+	case "domain":
+		at := strings.LastIndexByte(email, '@')
+		if at < 0 {
+			return "email_domain_not_allowed"
+		}
+		domain := strings.ToLower(email[at+1:])
+		for _, allowed := range s.cfg.RegistrationDomains {
+			if domain == allowed {
+				return ""
+			}
+		}
+		return "email_domain_not_allowed"
+	case "invite":
+		return "registration_closed"
+	default:
+		// Fail closed if a Server is built without a validated config.
+		return "registration_closed"
+	}
+}
+
+func validCourse(c *int) bool  { return c != nil && *c >= 1 && *c <= 6 }
+func validGroup(g string) bool { return g != "" && len(g) <= 50 }
+
 // afterRegister either asks the user to confirm the e-mail or signs them in.
 func (s *Server) afterRegister(w http.ResponseWriter, r *http.Request, userID int64, email string) {
 	if s.cfg.EmailVerification {
@@ -306,18 +335,29 @@ func (s *Server) afterRegister(w http.ResponseWriter, r *http.Request, userID in
 
 func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request, _ *User) {
 	var q registerReq
-	if !decode(w, r, &q) {
+	if !decodeLimit(w, r, &q, maxAuthBody) {
+		return
+	}
+	ip := s.clientIP(r)
+	// Keep a burst of registrations from occupying the bcrypt workers; the
+	// window is wide enough for a class behind one NAT address.
+	if ok, wait := s.authWindows.allow("register:"+ip, 100, 10*time.Minute); !ok {
+		failTooMany(w, wait)
 		return
 	}
 	if code := q.normalize(); code != "" {
 		fail(w, http.StatusBadRequest, code)
 		return
 	}
-	if q.Course == nil || *q.Course < 1 || *q.Course > 6 {
+	if code := s.registrationError(q.Email); code != "" {
+		fail(w, http.StatusForbidden, code)
+		return
+	}
+	if !validCourse(q.Course) {
 		fail(w, http.StatusBadRequest, "invalid_course")
 		return
 	}
-	if q.Group == "" || len(q.Group) > 50 {
+	if !validGroup(q.Group) {
 		fail(w, http.StatusBadRequest, "invalid_group")
 		return
 	}
@@ -344,10 +384,26 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request, _ *User)
 
 func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request, _ *User) {
 	var q struct{ Email, Password string }
-	if !decode(w, r, &q) {
+	if !decodeLimit(w, r, &q, maxAuthBody) {
 		return
 	}
 	email := strings.ToLower(strings.TrimSpace(q.Email))
+	if len(email) > 254 || len(q.Password) > 1024 {
+		fail(w, http.StatusUnauthorized, "invalid_credentials")
+		return
+	}
+	ip := s.clientIP(r)
+	acctKey, ipKey := "account:"+email, "ip:"+ip
+	// Five wrong passwords lock the account with exponential backoff; many
+	// wrong attempts from one address lock the address separately.
+	if wait := s.loginFails.blocked(acctKey); wait > 0 {
+		failTooMany(w, wait)
+		return
+	}
+	if wait := s.loginFails.blocked(ipKey); wait > 0 {
+		failTooMany(w, wait)
+		return
+	}
 	if !s.limiter.allow("login:"+email, time.Second) {
 		fail(w, http.StatusTooManyRequests, "rate_limited")
 		return
@@ -362,23 +418,31 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request, _ *User) {
 	if err != nil {
 		// Spend the same time as for an existing account.
 		s.checkPassword("$2a$10$CwTycUXWue0Thq9StjUM0uJ8v6vKX1vVbqfE0bG0x9iGO1T7.2K6e", q.Password)
+		s.recordLoginFailure(acctKey, ipKey)
 		fail(w, http.StatusUnauthorized, "invalid_credentials")
 		return
 	}
 	switch {
 	case !s.checkPassword(hash, q.Password):
+		s.recordLoginFailure(acctKey, ipKey)
 		fail(w, http.StatusUnauthorized, "invalid_credentials")
 	case !u.IsActive:
 		fail(w, http.StatusForbidden, "account_blocked")
 	case s.cfg.EmailVerification && !u.EmailVerified:
 		fail(w, http.StatusForbidden, "email_not_verified")
 	default:
+		s.loginFails.reset(acctKey)
 		if err := s.startSession(r.Context(), w, u.ID); err != nil {
 			internal(w, r, err)
 			return
 		}
 		writeJSON(w, http.StatusOK, u)
 	}
+}
+
+func (s *Server) recordLoginFailure(acctKey, ipKey string) {
+	s.loginFails.fail(acctKey, 5, 30*time.Second, 15*time.Minute)
+	s.loginFails.fail(ipKey, 60, time.Minute, time.Hour)
 }
 
 func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request, _ *User) {
@@ -390,7 +454,8 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request, _ *User) {
 			return
 		}
 	}
-	http.SetCookie(w, &http.Cookie{Name: sessionCookie, Path: "/", HttpOnly: true, MaxAge: -1})
+	http.SetCookie(w, &http.Cookie{Name: sessionCookie, Path: "/", HttpOnly: true, Secure: s.cfg.CookieSecure,
+		SameSite: http.SameSiteLaxMode, MaxAge: -1})
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
@@ -398,6 +463,7 @@ func (s *Server) handleMe(w http.ResponseWriter, _ *http.Request, u *User) {
 	lim := s.curLimits()
 	writeJSON(w, http.StatusOK, map[string]any{
 		"user": u, "dbms": s.sb.Names(), "googleEnabled": s.googleEnabled(), "now": time.Now(),
+		"registrationMode": s.cfg.RegistrationMode, "registrationDomains": s.cfg.RegistrationDomains,
 		// The interface pauses the run and submit buttons for as long as the server would refuse them.
 		"runIntervalMs": lim.RunIntervalMs, "submitIntervalMs": lim.SubmitIntervalMs,
 	})
@@ -419,7 +485,7 @@ func (s *Server) sendVerification(ctx context.Context, userID int64, email strin
 
 func (s *Server) handleVerifyEmail(w http.ResponseWriter, r *http.Request, _ *User) {
 	var q struct{ Token string }
-	if !decode(w, r, &q) {
+	if !decodeLimit(w, r, &q, maxAuthBody) {
 		return
 	}
 	key := sha256.Sum256([]byte(q.Token))
@@ -479,11 +545,16 @@ func (s *Server) ensureAdminInvite(ctx context.Context) error {
 
 func (s *Server) handleInviteCheck(w http.ResponseWriter, r *http.Request, _ *User) {
 	var q struct{ Code string }
-	if !decode(w, r, &q) {
+	if !decodeLimit(w, r, &q, maxAuthBody) {
 		return
 	}
-	if !s.limiter.allow("invite:"+s.clientIP(r), time.Second) {
+	ip := s.clientIP(r)
+	if !s.limiter.allow("invite:"+ip, time.Second) {
 		fail(w, http.StatusTooManyRequests, "rate_limited")
+		return
+	}
+	if ok, wait := s.authWindows.allow("invite-check:"+ip, 120, 10*time.Minute); !ok {
+		failTooMany(w, wait)
 		return
 	}
 	var role string
@@ -501,20 +572,20 @@ func (s *Server) handleInviteCheck(w http.ResponseWriter, r *http.Request, _ *Us
 
 func (s *Server) handleInviteRegister(w http.ResponseWriter, r *http.Request, _ *User) {
 	var q registerReq
-	if !decode(w, r, &q) {
+	if !decodeLimit(w, r, &q, maxAuthBody) {
 		return
 	}
 	if code := q.normalize(); code != "" {
 		fail(w, http.StatusBadRequest, code)
 		return
 	}
-	if !s.limiter.allow("invite-register:"+s.clientIP(r), time.Second) {
-		fail(w, http.StatusTooManyRequests, "rate_limited")
+	ip := s.clientIP(r)
+	if ok, wait := s.authWindows.allow("invite-register:"+ip, 100, 10*time.Minute); !ok {
+		failTooMany(w, wait)
 		return
 	}
-	hash, err := s.hashPassword(q.Password)
-	if err != nil {
-		internal(w, r, err)
+	if !s.limiter.allow("invite-register:"+ip, time.Second) {
+		fail(w, http.StatusTooManyRequests, "rate_limited")
 		return
 	}
 	tx, err := s.db.Begin(r.Context())
@@ -534,10 +605,29 @@ func (s *Server) handleInviteRegister(w http.ResponseWriter, r *http.Request, _ 
 		internal(w, r, err)
 		return
 	}
+	var course *int
+	var group string
+	if role == RoleParticipant {
+		if !validCourse(q.Course) {
+			fail(w, http.StatusBadRequest, "invalid_course")
+			return
+		}
+		if !validGroup(q.Group) {
+			fail(w, http.StatusBadRequest, "invalid_group")
+			return
+		}
+		course, group = q.Course, q.Group
+	}
+	hash, err := s.hashPassword(q.Password)
+	if err != nil {
+		internal(w, r, err)
+		return
+	}
 	var id int64
 	err = tx.QueryRow(r.Context(),
-		`INSERT INTO users (email, password_hash, role, last_name, first_name, middle_name) VALUES ($1, $2, $3, $4, $5, $6) RETURNING id`,
-		q.Email, hash, role, q.LastName, q.FirstName, q.MiddleName).Scan(&id)
+		`INSERT INTO users (email, password_hash, role, last_name, first_name, middle_name, course, study_group)
+		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id`,
+		q.Email, hash, role, q.LastName, q.FirstName, q.MiddleName, course, group).Scan(&id)
 	if isUniqueViolation(err) {
 		fail(w, http.StatusConflict, "email_taken")
 		return

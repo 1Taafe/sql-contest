@@ -286,15 +286,20 @@ func (s *Server) handleSchemaImage(w http.ResponseWriter, r *http.Request, u *Us
 	// Participants may see the diagram only once a contest using it has started.
 	err := s.db.QueryRow(r.Context(),
 		`SELECT diagram_image, diagram_mime FROM db_schemas d WHERE d.id = $1 AND diagram_image IS NOT NULL
-		   AND ($2 OR EXISTS (SELECT 1 FROM contests c WHERE c.schema_id = d.id AND c.is_published AND c.starts_at <= now()))`,
+		   AND ($2 OR EXISTS (SELECT 1 FROM contests c WHERE c.schema_id = d.id AND c.is_published
+		                         AND c.starts_at <= now() AND c.ends_at >= now()))`,
 		id, u.IsStaff()).Scan(&img, &mime)
 	if err != nil {
 		fail(w, http.StatusNotFound, "not_found")
 		return
 	}
 	w.Header().Set("Content-Type", mime)
-	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.Header().Set("Cache-Control", "private, max-age=86400")
+	if u.IsStaff() {
+		w.Header().Set("Cache-Control", "private, max-age=86400")
+	} else {
+		// Access is limited to a running contest: re-check it on every request.
+		w.Header().Set("Cache-Control", "private, no-store")
+	}
 	_, _ = w.Write(img)
 }
 

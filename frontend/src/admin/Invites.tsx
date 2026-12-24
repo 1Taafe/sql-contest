@@ -44,6 +44,9 @@ export default function Invites() {
         <Button variant="outlined" disabled={create.isPending} onClick={() => create.mutate('observer')}>
           {t('invites.createObserver')}
         </Button>
+        <Button variant="outlined" disabled={create.isPending} onClick={() => create.mutate('participant')}>
+          {t('invites.createParticipant')}
+        </Button>
         <Button variant="contained" disabled={create.isPending} onClick={() => create.mutate('admin')}>
           {t('invites.createAdmin')}
         </Button>

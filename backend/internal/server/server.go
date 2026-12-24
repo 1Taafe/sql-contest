@@ -34,9 +34,11 @@ type Server struct {
 	sb     *sandbox.Manager
 	mailer mail.Mailer
 
-	sessions  sessionCache
-	limiter   limiter
-	bcryptSem chan struct{}
+	sessions    sessionCache
+	limiter     limiter
+	authWindows windowLimiter
+	loginFails  failureLimiter
+	bcryptSem   chan struct{}
 
 	lbCache    sync.Map // contest id -> *lbEntry
 	taskCache  sync.Map // task id -> *taskInfo
@@ -135,6 +137,8 @@ func (s *Server) Bootstrap(ctx context.Context) error {
 			case <-t.C:
 				s.sessions.sweep()
 				s.limiter.sweep()
+				s.authWindows.sweep()
+				s.loginFails.sweep()
 				if _, err := s.db.Exec(ctx, "DELETE FROM sessions WHERE expires_at < now()"); err != nil && ctx.Err() == nil {
 					slog.Warn("session cleanup failed", "err", err)
 				}
@@ -248,7 +252,33 @@ func (s *Server) Handler() http.Handler {
 
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) { fail(w, http.StatusNotFound, "not_found") })
 	mux.Handle("/", newStaticHandler())
-	return mux
+	return s.securityHeaders(mux)
+}
+
+// securityHeaders adds the browser security policy to every response. The
+// reverse proxy must not duplicate these headers, should disable its version
+// banner (server_tokens off), and must not add its own HSTS header: HSTS with
+// includeSubDomains is sent here whenever PUBLIC_URL uses HTTPS.
+func (s *Server) securityHeaders(next http.Handler) http.Handler {
+	const csp = "default-src 'self'; base-uri 'self'; object-src 'none'; frame-ancestors 'self'; form-action 'self'; " +
+		"script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; " +
+		"connect-src 'self'; worker-src 'self' blob:; manifest-src 'self'"
+	const permissions = "accelerometer=(), autoplay=(), camera=(), display-capture=(), encrypted-media=(), " +
+		"fullscreen=(self), geolocation=(), gyroscope=(), magnetometer=(), microphone=(), midi=(), payment=(), " +
+		"picture-in-picture=(), usb=()"
+	hsts := s.cfg != nil && strings.HasPrefix(strings.ToLower(s.cfg.PublicURL), "https://")
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h := w.Header()
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("X-Frame-Options", "SAMEORIGIN")
+		h.Set("Referrer-Policy", "strict-origin-when-cross-origin")
+		h.Set("Content-Security-Policy", csp)
+		h.Set("Permissions-Policy", permissions)
+		if hsts {
+			h.Set("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 // --- helpers ---
@@ -279,12 +309,7 @@ func internal(w http.ResponseWriter, r *http.Request, err error) {
 }
 
 func decode(w http.ResponseWriter, r *http.Request, v any) bool {
-	r.Body = http.MaxBytesReader(w, r.Body, 24<<20)
-	if err := json.NewDecoder(r.Body).Decode(v); err != nil {
-		fail(w, http.StatusBadRequest, "bad_request")
-		return false
-	}
-	return true
+	return decodeLimit(w, r, v, 24<<20)
 }
 
 func pathID(r *http.Request, name string) int64 {
@@ -332,6 +357,9 @@ func (l *limiter) allow(key string, interval time.Duration) bool {
 	now := time.Now()
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if l.m == nil {
+		l.m = map[string]time.Time{}
+	}
 	if next, ok := l.m[key]; ok && now.Before(next) {
 		return false
 	}

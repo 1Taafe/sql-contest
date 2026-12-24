@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"regexp"
 	"strings"
 	"time"
 
@@ -12,12 +13,13 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
-// PostgreSQL scripts run under writer roles <writer>_1..N, one per copy slot.
-// Copy i of schema S is the schema w<S>_<i>, owned by role i: a script can
-// reach only the copies of its own slot, so participants cannot read or lock
-// each other's copies. A run is one transaction rolled back at the end. A
-// rollback does not restore sequences, so they are reset at the start of
-// every run to the values left by the deployment script.
+// PostgreSQL scripts run under writer roles <writer>_<schema>_<slot>. Copy i
+// of schema S is the schema w<S>_<i>, owned by its own role: a script can
+// reach only its own copy, so participants cannot read or lock other copies,
+// including copies of another schema in the same slot. A run is one
+// transaction rolled back at the end. A rollback does not restore sequences,
+// so they are reset at the start of every run to the values left by the
+// deployment script.
 
 type pgCopy struct {
 	hash  string
@@ -32,43 +34,86 @@ type copyKey struct {
 
 func pgCopyNS(schemaID int64, slot int) string { return fmt.Sprintf("w%d_%d", schemaID, slot) }
 
-func (e *pgEngine) writerRole(slot int) string { return fmt.Sprintf("%s_%d", e.writerUser, slot) }
+func (e *pgEngine) writerRole(schemaID int64, slot int) string {
+	return fmt.Sprintf("%s_%d_%d", e.writerUser, schemaID, slot)
+}
 
-// bootstrapWriters creates or updates the writer roles. Their passwords are
-// generated once per process and never leave it.
-func (e *pgEngine) bootstrapWriters(ctx context.Context, conn *pgx.Conn, dbIdent string) error {
+func (e *pgEngine) writerPassword(schemaID int64, slot int) string {
+	key := copyKey{schemaID, slot}
+	e.writerMu.Lock()
+	defer e.writerMu.Unlock()
 	if e.writerPass == nil {
-		e.writerPass = make([]string, e.slots+1)
-		for i := 1; i <= e.slots; i++ {
-			e.writerPass[i] = randomSecret()
+		e.writerPass = map[copyKey]string{}
+	}
+	pass := e.writerPass[key]
+	if pass == "" {
+		pass = randomSecret()
+		e.writerPass[key] = pass
+	}
+	return pass
+}
+
+// ensureWriterRole creates or updates the role owning one schema copy. Its
+// password is generated once per process and never leaves it.
+func (e *pgEngine) ensureWriterRole(ctx context.Context, conn *pgx.Conn, dbIdent string, schemaID int64, slot int) error {
+	name := e.writerRole(schemaID, slot)
+	pass := e.writerPassword(schemaID, slot)
+	var exists bool
+	if err := conn.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = $1)", name).Scan(&exists); err != nil {
+		return err
+	}
+	verb := "CREATE"
+	if exists {
+		verb = "ALTER"
+	}
+	role := pgx.Identifier{name}.Sanitize()
+	ms := e.timeout().Milliseconds()
+	stmts := []string{
+		fmt.Sprintf("%s ROLE %s LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION CONNECTION LIMIT 4 PASSWORD %s",
+			verb, role, quoteLiteral(pass)),
+		fmt.Sprintf("ALTER ROLE %s SET statement_timeout = %d", role, ms),
+		fmt.Sprintf("ALTER ROLE %s SET lock_timeout = %d", role, ms),
+		fmt.Sprintf("ALTER ROLE %s SET idle_in_transaction_session_timeout = 60000", role),
+		fmt.Sprintf("ALTER ROLE %s SET work_mem = '8MB'", role),
+		fmt.Sprintf("ALTER ROLE %s SET temp_file_limit = '256MB'", role),
+		fmt.Sprintf("GRANT CONNECT, TEMPORARY ON DATABASE %s TO %s", dbIdent, role),
+	}
+	for _, q := range stmts {
+		if _, err := conn.Exec(ctx, q); err != nil {
+			return fmt.Errorf("%s: %w", strings.SplitN(q, " PASSWORD ", 2)[0], err)
 		}
 	}
-	for i := 1; i <= e.slots; i++ {
-		name := e.writerRole(i)
-		var exists bool
-		if err := conn.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = $1)", name).Scan(&exists); err != nil {
+	return nil
+}
+
+func (e *pgEngine) dropWriterRole(ctx context.Context, conn *pgx.Conn, dbIdent, name string) error {
+	var exists bool
+	if err := conn.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = $1)", name).Scan(&exists); err != nil {
+		return err
+	}
+	if !exists {
+		return nil
+	}
+	role := pgx.Identifier{name}.Sanitize()
+	for _, q := range []string{
+		"DROP OWNED BY " + role + " CASCADE",
+		"REVOKE ALL ON DATABASE " + dbIdent + " FROM " + role,
+		"DROP ROLE " + role,
+	} {
+		if _, err := conn.Exec(ctx, q); err != nil {
 			return err
 		}
-		verb := "CREATE"
-		if exists {
-			verb = "ALTER"
-		}
-		role := pgx.Identifier{name}.Sanitize()
-		ms := e.timeout().Milliseconds()
-		stmts := []string{
-			fmt.Sprintf("%s ROLE %s LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION CONNECTION LIMIT 4 PASSWORD %s",
-				verb, role, quoteLiteral(e.writerPass[i])),
-			fmt.Sprintf("ALTER ROLE %s SET statement_timeout = %d", role, ms),
-			fmt.Sprintf("ALTER ROLE %s SET lock_timeout = %d", role, ms),
-			fmt.Sprintf("ALTER ROLE %s SET idle_in_transaction_session_timeout = 60000", role),
-			fmt.Sprintf("ALTER ROLE %s SET work_mem = '8MB'", role),
-			fmt.Sprintf("ALTER ROLE %s SET temp_file_limit = '256MB'", role),
-			fmt.Sprintf("GRANT CONNECT, TEMPORARY ON DATABASE %s TO %s", dbIdent, role),
-		}
-		for _, q := range stmts {
-			if _, err := conn.Exec(ctx, q); err != nil {
-				return fmt.Errorf("%s: %w", strings.SplitN(q, " PASSWORD ", 2)[0], err)
-			}
+	}
+	return nil
+}
+
+// dropLegacyWriters removes the old per-slot roles <writer>_<slot> left by
+// earlier versions; their copies are disposable and are rebuilt on demand.
+func (e *pgEngine) dropLegacyWriters(ctx context.Context, conn *pgx.Conn, dbIdent string) error {
+	for i := 1; i <= e.slots; i++ {
+		name := fmt.Sprintf("%s_%d", e.writerUser, i)
+		if err := e.dropWriterRole(ctx, conn, dbIdent, name); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -91,8 +136,15 @@ func (e *pgEngine) buildCopy(ctx context.Context, tpl Template, slot int) (*pgCo
 		_, err := pc.Exec(ctx, q).ReadAll()
 		return err
 	}
+	var db string
+	if err := conn.QueryRow(ctx, "SELECT current_database()").Scan(&db); err != nil {
+		return nil, err
+	}
+	if err := e.ensureWriterRole(ctx, conn, pgx.Identifier{db}.Sanitize(), tpl.SchemaID, slot); err != nil {
+		return nil, err
+	}
 	ns := pgCopyNS(tpl.SchemaID, slot)
-	role := pgx.Identifier{e.writerRole(slot)}.Sanitize()
+	role := pgx.Identifier{e.writerRole(tpl.SchemaID, slot)}.Sanitize()
 	if err := exec(fmt.Sprintf("DROP SCHEMA IF EXISTS %[1]s CASCADE; CREATE SCHEMA %[1]s AUTHORIZATION %[2]s", ns, role)); err != nil {
 		return nil, err
 	}
@@ -204,6 +256,32 @@ func (e *pgEngine) dropCopies(ctx context.Context, schemaID int64) error {
 			return err
 		}
 	}
+	rows, err = conn.Query(ctx, `SELECT rolname FROM pg_roles WHERE rolname ~ $1`,
+		fmt.Sprintf(`^%s_%d_[0-9]+$`, regexp.QuoteMeta(e.writerUser), schemaID))
+	if err != nil {
+		return err
+	}
+	roles, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return err
+	}
+	var db string
+	if err := conn.QueryRow(ctx, "SELECT current_database()").Scan(&db); err != nil {
+		return err
+	}
+	dbIdent := pgx.Identifier{db}.Sanitize()
+	for _, role := range roles {
+		if err := e.dropWriterRole(ctx, conn, dbIdent, role); err != nil {
+			return err
+		}
+	}
+	e.writerMu.Lock()
+	for k := range e.writerPass {
+		if k.schemaID == schemaID {
+			delete(e.writerPass, k)
+		}
+	}
+	e.writerMu.Unlock()
 	return nil
 }
 
@@ -322,7 +400,7 @@ func (e *pgEngine) runOnce(ctx context.Context, tpl Template, slot int, script, 
 		return nil, false, false, err
 	}
 	cfg := &ccfg.Config
-	cfg.User, cfg.Password = e.writerRole(slot), e.writerPass[slot]
+	cfg.User, cfg.Password = e.writerRole(tpl.SchemaID, slot), e.writerPassword(tpl.SchemaID, slot)
 	cfg.RuntimeParams["application_name"] = "sqlcontest script"
 	budget := &outputBudget{}
 	var notices []string // of the statement being executed

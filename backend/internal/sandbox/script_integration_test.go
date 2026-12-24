@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 )
 
 // The scripts of control works are tested against real DBMS, given by
@@ -136,6 +138,127 @@ func TestPostgresRefusesTransactionControl(t *testing.T) {
 	}
 }
 
+func TestPostgresWritersAreIsolatedPerSchema(t *testing.T) {
+	if os.Getenv("SANDBOX_TEST_PG_URL") == "" {
+		t.Skip("SANDBOX_TEST_PG_URL is not set")
+	}
+	m, _ := testManager(t)
+	s := m.slot(Postgres)
+	if s == nil {
+		t.Skip("PostgreSQL is not configured")
+	}
+	e, ok := s.eng.(*pgEngine)
+	if !ok {
+		t.Fatal("PostgreSQL engine has an unexpected type")
+	}
+	const otherSchemaID = testSchemaID + 1
+	otherScript := "CREATE TABLE secret (x int); INSERT INTO secret VALUES (1);"
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	if err := m.Deploy(ctx, Postgres, otherSchemaID, otherScript); err != nil {
+		t.Fatalf("deploy second schema: %v", err)
+	}
+	t.Cleanup(func() { _ = m.Drop(context.Background(), Postgres, otherSchemaID) })
+	tpl := Template{SchemaID: otherSchemaID, Hash: scriptHash(otherScript), Load: func(context.Context) (string, error) {
+		return otherScript, nil
+	}}
+	// Build both schemas in the same copy slot: they must still have separate roles.
+	if err := e.prepareCopy(ctx, testTemplate(Postgres), 1); err != nil {
+		t.Fatalf("prepare first schema: %v", err)
+	}
+	if err := e.prepareCopy(ctx, tpl, 1); err != nil {
+		t.Fatalf("prepare second schema: %v", err)
+	}
+	conn, err := e.adminConn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(context.Background())
+	for _, name := range []string{e.writerRole(testSchemaID, 1), e.writerRole(otherSchemaID, 1)} {
+		var exists bool
+		if err := conn.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = $1)", name).Scan(&exists); err != nil {
+			t.Fatal(err)
+		}
+		if !exists {
+			t.Fatalf("writer role %s was not created", name)
+		}
+	}
+	for _, legacy := range []string{"contest_test_writer_1", "contest_test_writer_2"} {
+		var exists bool
+		if err := conn.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = $1)", legacy).Scan(&exists); err != nil {
+			t.Fatal(err)
+		}
+		if exists {
+			t.Fatalf("legacy shared writer role %s still exists", legacy)
+		}
+	}
+	lim := scriptLimits{timeout: 10 * time.Second, maxRows: 10}
+	cross := fmt.Sprintf("SELECT count(*) FROM %s.secret", pgCopyNS(otherSchemaID, 1))
+	run, _, err := e.runScript(ctx, testTemplate(Postgres), 1, []string{cross}, nil, lim)
+	var qe *QueryError
+	if err != nil || !errors.As(run.Err, &qe) || !strings.Contains(qe.Msg, "permission denied") {
+		t.Fatalf("cross-schema read: run err %v, statement err %v", err, run.Err)
+	}
+	own := fmt.Sprintf("SELECT count(*) FROM %s.secret", pgCopyNS(otherSchemaID, 1))
+	run, _, err = e.runScript(ctx, tpl, 1, []string{own}, nil, lim)
+	if err != nil || run.Err != nil || cell(run.Outputs[0].Result) != "1" {
+		t.Fatalf("own-schema read: run err %v, statement err %v", err, run.Err)
+	}
+}
+
+func TestPostgresDropsLegacyWriterRoles(t *testing.T) {
+	if os.Getenv("SANDBOX_TEST_PG_URL") == "" {
+		t.Skip("SANDBOX_TEST_PG_URL is not set")
+	}
+	m, _ := testManager(t)
+	s := m.slot(Postgres)
+	if s == nil {
+		t.Skip("PostgreSQL is not configured")
+	}
+	e, ok := s.eng.(*pgEngine)
+	if !ok {
+		t.Fatal("PostgreSQL engine has an unexpected type")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	conn, err := e.adminConn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(context.Background())
+	legacyRole := fmt.Sprintf("%s_%d", e.writerUser, e.slots)
+	legacyNS := "legacy_writer_copy"
+	_, _ = conn.Exec(ctx, "DROP SCHEMA IF EXISTS "+legacyNS+" CASCADE")
+	_, _ = conn.Exec(ctx, "DROP ROLE IF EXISTS "+legacyRole)
+	if _, err := conn.Exec(ctx, "CREATE ROLE "+legacyRole+" LOGIN PASSWORD 'legacy'"); err != nil {
+		t.Fatalf("create legacy role: %v", err)
+	}
+	t.Cleanup(func() {
+		_, _ = conn.Exec(context.Background(), "DROP SCHEMA IF EXISTS "+legacyNS+" CASCADE")
+		_, _ = conn.Exec(context.Background(), "DROP ROLE IF EXISTS "+legacyRole)
+	})
+	if _, err := conn.Exec(ctx, "CREATE SCHEMA "+legacyNS+" AUTHORIZATION "+legacyRole+"; CREATE TABLE "+legacyNS+".t (x int)"); err != nil {
+		t.Fatalf("create legacy schema: %v", err)
+	}
+	var db string
+	if err := conn.QueryRow(ctx, "SELECT current_database()").Scan(&db); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.dropLegacyWriters(ctx, conn, pgx.Identifier{db}.Sanitize()); err != nil {
+		t.Fatalf("drop legacy writers: %v", err)
+	}
+	var roleExists, schemaExists bool
+	if err := conn.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = $1)", legacyRole).Scan(&roleExists); err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM pg_namespace WHERE nspname = $1)", legacyNS).Scan(&schemaExists); err != nil {
+		t.Fatal(err)
+	}
+	if roleExists || schemaExists {
+		t.Fatalf("legacy role exists=%v, schema exists=%v", roleExists, schemaExists)
+	}
+}
+
 // A new timeout reaches the backstops inside the DBMS, and queries obey it at
 // once, without reconnecting.
 func TestLimitsReachTheDBMS(t *testing.T) {
@@ -152,12 +275,16 @@ func TestLimitsReachTheDBMS(t *testing.T) {
 		t.Run(dbms, func(t *testing.T) {
 			switch e := m.slot(dbms).eng.(type) {
 			case *pgEngine:
+				// Writer roles are created lazily together with a copy of the schema.
+				if err := e.prepareCopy(ctx, testTemplate(Postgres), 1); err != nil {
+					t.Fatal(err)
+				}
 				conn, err := e.adminConn(ctx)
 				if err != nil {
 					t.Fatal(err)
 				}
 				defer conn.Close(ctx)
-				for _, role := range []string{e.readerUser, e.writerRole(1)} {
+				for _, role := range []string{e.readerUser, e.writerRole(testSchemaID, 1)} {
 					var settings []string
 					if err := conn.QueryRow(ctx, "SELECT rolconfig FROM pg_roles WHERE rolname = $1", role).Scan(&settings); err != nil {
 						t.Fatal(err)

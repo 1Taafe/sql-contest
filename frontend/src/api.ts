@@ -69,10 +69,16 @@ export interface UserChange {
   comment: string
 }
 
+export type RegistrationMode = 'open' | 'domain' | 'invite'
+
 export interface Me {
   user: User | null
   dbms: Dbms[]
   googleEnabled: boolean
+  /** How new participant accounts may be registered. */
+  registrationMode: RegistrationMode
+  /** E-mail domains allowed in domain registration mode. */
+  registrationDomains: string[]
   /** RUN_INTERVAL: the minimum pause between two trial runs of a user. */
   runIntervalMs: number
   /** SUBMIT_INTERVAL: the minimum pause between two submissions of a participant. */

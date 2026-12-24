@@ -170,8 +170,8 @@ func (s *Server) handleGoogleStart(w http.ResponseWriter, r *http.Request, _ *Us
 	s.beginGoogle(w, r, googleFlow{Mode: "login"})
 }
 
-// handleGoogleInviteStart creates a staff account (administrator or observer)
-// from an invite code and links it to the chosen Google identity.
+// handleGoogleInviteStart creates an invite account (participant,
+// administrator or observer) linked to the chosen Google identity.
 func (s *Server) handleGoogleInviteStart(w http.ResponseWriter, r *http.Request, _ *User) {
 	code := normalizeCode(r.URL.Query().Get("code"))
 	if code == "" {
@@ -182,8 +182,13 @@ func (s *Server) handleGoogleInviteStart(w http.ResponseWriter, r *http.Request,
 		fail(w, http.StatusBadRequest, "google_disabled")
 		return
 	}
-	if !s.limiter.allow("google-start:"+s.clientIP(r), time.Second) {
+	ip := s.clientIP(r)
+	if !s.limiter.allow("google-start:"+ip, time.Second) {
 		fail(w, http.StatusTooManyRequests, "rate_limited")
+		return
+	}
+	if ok, wait := s.authWindows.allow("google-invite:"+ip, 120, 10*time.Minute); !ok {
+		failTooMany(w, wait)
 		return
 	}
 	var ok bool
@@ -433,6 +438,10 @@ func (s *Server) googleSignIn(ctx context.Context, w http.ResponseWriter, r *htt
 			u.GoogleLinked = true
 		} else {
 			// 3. A brand-new participant; the profile is completed on the next page.
+			if code := s.registrationError(email); code != "" {
+				s.googleFlowError(w, r, flow, code)
+				return
+			}
 			var id int64
 			err = s.db.QueryRow(ctx,
 				`INSERT INTO users (email, google_id, role, last_name, first_name, email_verified_at)
@@ -457,8 +466,9 @@ func (s *Server) googleSignIn(ctx context.Context, w http.ResponseWriter, r *htt
 	s.googleFinishSignIn(ctx, w, r, flow, u)
 }
 
-// googleInvite creates a staff account with the role of an unused invite and
-// consumes the invite in the same transaction.
+// googleInvite creates an account with the role of an unused invite and
+// consumes the invite in the same transaction. Participant accounts finish
+// their profile on the /google page.
 func (s *Server) googleInvite(ctx context.Context, w http.ResponseWriter, r *http.Request, flow *googleFlow, gu *googleUser, email string) {
 	if flow.Invite == "" {
 		s.googleFlowError(w, r, flow, "invalid_invite")
@@ -665,7 +675,7 @@ func (s *Server) handleGoogleProfile(w http.ResponseWriter, r *http.Request, u *
 		Course     *int   `json:"course"`
 		Group      string `json:"group"`
 	}
-	if !decode(w, r, &q) {
+	if !decodeLimit(w, r, &q, maxAuthBody) {
 		return
 	}
 	q.LastName, q.FirstName, q.MiddleName = strings.TrimSpace(q.LastName), strings.TrimSpace(q.FirstName), strings.TrimSpace(q.MiddleName)

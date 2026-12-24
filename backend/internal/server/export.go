@@ -123,6 +123,5 @@ func (s *Server) handleLeaderboardExport(w http.ResponseWriter, r *http.Request,
 	w.Header().Set("Content-Type", types[format])
 	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": "leaderboard." + format})+"; filename*=UTF-8''"+url.PathEscape(name))
 	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("X-Content-Type-Options", "nosniff")
 	_, _ = w.Write(body)
 }

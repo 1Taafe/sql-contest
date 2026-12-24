@@ -1002,7 +1002,7 @@ func (s *Server) handleInviteCreate(w http.ResponseWriter, r *http.Request, u *U
 	if !decode(w, r, &q) {
 		return
 	}
-	if q.Role != RoleAdmin && q.Role != RoleObserver {
+	if q.Role != RoleParticipant && q.Role != RoleObserver && q.Role != RoleAdmin {
 		fail(w, http.StatusBadRequest, "bad_request")
 		return
 	}

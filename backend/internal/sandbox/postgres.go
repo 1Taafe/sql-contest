@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
+	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -23,9 +25,10 @@ type pgEngine struct {
 	maxConns                         atomic.Int32 // queries at once (the gate of the manager)
 	reader                           *pgxpool.Pool
 
-	writerUser string   // prefix of the writer roles, one per copy slot
-	slots      int      // copy slots
-	writerPass []string // by slot, generated once per process
+	writerUser string // prefix of the writer roles, one role per schema and copy slot
+	slots      int    // copy slots
+	writerMu   sync.Mutex
+	writerPass map[copyKey]string // by schema and slot, generated once per process
 
 	copyMu   sync.Mutex
 	pgCopies map[copyKey]*pgCopy
@@ -73,8 +76,26 @@ func (e *pgEngine) applyLimits(ctx context.Context) error {
 	defer conn.Close(context.WithoutCancel(ctx))
 	ms := e.timeout().Milliseconds()
 	stmts := []string{fmt.Sprintf("ALTER ROLE %s SET statement_timeout = %d", pgx.Identifier{e.readerUser}.Sanitize(), ms)}
-	for i := 1; i <= e.slots; i++ {
-		role := pgx.Identifier{e.writerRole(i)}.Sanitize()
+	rows, err := conn.Query(ctx, `SELECT rolname FROM pg_roles WHERE rolname ~ $1`,
+		fmt.Sprintf(`^%s_[0-9]+_[0-9]+$`, regexp.QuoteMeta(e.writerUser)))
+	if err != nil {
+		return err
+	}
+	var writers []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			rows.Close()
+			return err
+		}
+		writers = append(writers, name)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, name := range writers {
+		role := pgx.Identifier{name}.Sanitize()
 		stmts = append(stmts, fmt.Sprintf("ALTER ROLE %s SET statement_timeout = %d", role, ms), fmt.Sprintf("ALTER ROLE %s SET lock_timeout = %d", role, ms))
 	}
 	for _, q := range stmts {
@@ -149,8 +170,8 @@ func (e *pgEngine) bootstrap(ctx context.Context) error {
 			return fmt.Errorf("%s: %w", strings.SplitN(q, " PASSWORD ", 2)[0], err)
 		}
 	}
-	if err := e.bootstrapWriters(ctx, conn, dbIdent); err != nil {
-		return err
+	if err := e.dropLegacyWriters(ctx, conn, dbIdent); err != nil {
+		slog.Warn("cannot remove legacy PostgreSQL writer roles", "err", err)
 	}
 
 	if e.reader == nil {

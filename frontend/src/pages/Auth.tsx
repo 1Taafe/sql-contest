@@ -166,7 +166,7 @@ export function Login() {
   const { t } = useTranslation()
   const location = useLocation()
   const [params] = useSearchParams()
-  const { googleEnabled } = useMe()
+  const { googleEnabled, registrationMode } = useMe()
   const googleError = params.get('googleError')
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
@@ -199,12 +199,14 @@ export function Login() {
           <GoogleButton label={t('auth.googleLogin')} />
         </>
       )}
-      <Typography variant="body2">
-        {t('auth.noAccount')}{' '}
-        <Link component={RouterLink} to="/register">
-          {t('auth.register')}
-        </Link>
-      </Typography>
+      {registrationMode !== 'invite' && (
+        <Typography variant="body2">
+          {t('auth.noAccount')}{' '}
+          <Link component={RouterLink} to="/register">
+            {t('auth.register')}
+          </Link>
+        </Typography>
+      )}
       <Typography variant="body2">
         <Link component={RouterLink} to="/invite">
           {t('auth.haveInvite')}
@@ -243,12 +245,33 @@ function ProfileFields({ value, onChange }: { value: Profile; onChange: (v: Prof
 
 export function Register() {
   const { t } = useTranslation()
-  const { googleEnabled } = useMe()
+  const { googleEnabled, registrationMode, registrationDomains, loading } = useMe()
   const [profile, setProfile] = useState(emptyProfile)
   const [course, setCourse] = useState('')
   const [group, setGroup] = useState('')
   const [consent, setConsent] = useState(false)
   const { error, busy, sent, submit } = useAuthSubmit('/')
+  const { emailProps, showEmailError } = useEmailError()
+  if (loading) {
+    return (
+      <AuthCard title={t('auth.registerTitle')}>
+        <Typography>{t('common.loading')}</Typography>
+      </AuthCard>
+    )
+  }
+  if (registrationMode === 'invite') {
+    return (
+      <AuthCard title={t('auth.registerTitle')}>
+        <Alert severity="info">{t('auth.registrationClosed')}</Alert>
+        <Button component={RouterLink} to="/invite" variant="contained" size="large">
+          {t('auth.inviteTitle')}
+        </Button>
+        <Button component={RouterLink} to="/login" variant="outlined">
+          {t('auth.login')}
+        </Button>
+      </AuthCard>
+    )
+  }
   if (sent) {
     return (
       <AuthCard title={t('auth.registerTitle')}>
@@ -258,8 +281,13 @@ export function Register() {
   }
   // The rest of the form appears only after a valid e-mail and a password are in.
   const badEmail = profile.email.trim() !== '' && !emailValid(profile.email)
-  const { emailProps, showEmailError } = useEmailError()
-  const accountReady = emailValid(profile.email) && profile.password.length >= 8
+  const domains = registrationDomains.map((d) => d.toLowerCase())
+  const emailDomain = profile.email.trim().toLowerCase().split('@')[1] ?? ''
+  const badDomain = registrationMode === 'domain' && emailValid(profile.email) && !domains.includes(emailDomain)
+  const domainHint = registrationMode === 'domain'
+    ? (domains.length ? t('auth.domainAllowed', { domains: domains.join(', ') }) : t('auth.domainNone'))
+    : undefined
+  const accountReady = emailValid(profile.email) && !badDomain && profile.password.length >= 8
   const complete = accountReady && profile.lastName && profile.firstName && course && group && consent
   const set = (name: keyof Profile, value: string) => setProfile({ ...profile, [name]: value })
   const submitRegistration = submit(() => api('POST', '/auth/register', { ...profile, course: Number(course), group }))
@@ -291,8 +319,14 @@ export function Register() {
         autoFocus
         value={profile.email}
         onChange={(e) => set('email', e.target.value)}
-        error={showEmailError(badEmail)}
-        helperText={showEmailError(badEmail) ? t('auth.invalidEmail') : undefined}
+        error={showEmailError(badEmail || badDomain)}
+        helperText={
+          showEmailError(badEmail || badDomain)
+            ? badEmail
+              ? t('auth.invalidEmail')
+              : t('auth.domainNotAllowed', { domains: domains.join(', ') })
+            : domainHint
+        }
         {...emailProps}
       />
       <TextField label={t('auth.password')} type="password" autoComplete="new-password" required helperText={t('auth.passwordHint')} value={profile.password} onChange={(e) => set('password', e.target.value)} />
@@ -437,6 +471,8 @@ export function Invite() {
   const [profile, setProfile] = useState(emptyProfile)
   const [checkError, setCheckError] = useState('')
   const [checking, setChecking] = useState(false)
+  const [course, setCourse] = useState('')
+  const [group, setGroup] = useState('')
   const [consent, setConsent] = useState(false)
   const { error, busy, sent, submit } = useAuthSubmit('/')
 
@@ -483,8 +519,12 @@ export function Invite() {
       </AuthCard>
     )
   }
-  const complete = profile.email && profile.password.length >= 8 && profile.lastName && profile.firstName && consent
-  const submitInvite = submit(() => api('POST', '/auth/invite/register', { ...profile, code }))
+  const participant = role === 'participant'
+  const complete = emailValid(profile.email) && profile.password.length >= 8 && profile.lastName && profile.firstName &&
+    (!participant || (course && group.trim())) && consent
+  const submitInvite = submit(() => api('POST', '/auth/invite/register', participant
+    ? { ...profile, code, course: Number(course), group }
+    : { ...profile, code }))
   return (
     <AuthCard
       title={t('auth.inviteTitle')}
@@ -512,6 +552,18 @@ export function Invite() {
       )}
       {!googleEnabled && <ConsentCheckbox checked={consent} onChange={setConsent} />}
       <ProfileFields value={profile} onChange={setProfile} />
+      {participant && (
+        <Stack direction="row" spacing={2}>
+          <TextField select label={t('auth.course')} value={course} onChange={(e) => setCourse(e.target.value)} required sx={{ width: 140 }}>
+            {[1, 2, 3, 4, 5, 6].map((n) => (
+              <MenuItem key={n} value={n}>
+                {n}
+              </MenuItem>
+            ))}
+          </TextField>
+          <TextField label={t('auth.group')} value={group} onChange={(e) => setGroup(e.target.value)} required fullWidth />
+        </Stack>
+      )}
       <Button type="submit" variant="contained" size="large" disabled={busy || !complete || !consent}>
         {t('auth.createAccount')}
       </Button>

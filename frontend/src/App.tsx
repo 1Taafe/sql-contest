@@ -106,7 +106,7 @@ const adminLinks = [
 
 function Header() {
   const { t } = useTranslation()
-  const { user, isAdmin, isStaff, googleEnabled } = useMe()
+  const { user, isAdmin, isStaff, googleEnabled, registrationMode } = useMe()
   const refresh = useRefreshMe()
   const navigate = useNavigate()
   const { fail } = useNotify()
@@ -215,9 +215,11 @@ function Header() {
               <Button color="inherit" component={RouterLink} to="/login">
                 {t('auth.login')}
               </Button>
-              <Button color="inherit" variant="outlined" component={RouterLink} to="/register" sx={{ display: { xs: 'none', sm: 'inline-flex' } }}>
-                {t('auth.register')}
-              </Button>
+              {registrationMode !== 'invite' && (
+                <Button color="inherit" variant="outlined" component={RouterLink} to="/register" sx={{ display: { xs: 'none', sm: 'inline-flex' } }}>
+                  {t('auth.register')}
+                </Button>
+              )}
             </>
           )}
         </Toolbar>
