@@ -52,6 +52,25 @@ func TestGoogleFlowCookieIsSigned(t *testing.T) {
 	}
 }
 
+func TestClearGoogleFlowCookieFlags(t *testing.T) {
+	s := &Server{cfg: &config.Config{CookieSecure: true}}
+	rec := httptest.NewRecorder()
+	s.clearGoogleFlow(rec)
+	c := rec.Header().Get("Set-Cookie")
+	for _, want := range []string{
+		oauthStateCookie + "=;",
+		"Path=/api/auth/google",
+		"Max-Age=0",
+		"HttpOnly",
+		"Secure",
+		"SameSite=Lax",
+	} {
+		if !strings.Contains(c, want) {
+			t.Fatalf("clear cookie %q missing %q", c, want)
+		}
+	}
+}
+
 func TestGoogleAuthURLParams(t *testing.T) {
 	// The authorization URL carries the parameters Google requires.
 	u, err := url.Parse(googleAuthURL)

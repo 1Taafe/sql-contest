@@ -101,7 +101,10 @@ func (s *Server) readGoogleFlow(r *http.Request) (*googleFlow, bool) {
 }
 
 func (s *Server) clearGoogleFlow(w http.ResponseWriter) {
-	http.SetCookie(w, &http.Cookie{Name: oauthStateCookie, Path: "/api/auth/google", MaxAge: -1})
+	http.SetCookie(w, &http.Cookie{
+		Name: oauthStateCookie, Path: "/api/auth/google", MaxAge: -1,
+		HttpOnly: true, Secure: s.cfg.CookieSecure, SameSite: http.SameSiteLaxMode,
+	})
 }
 
 func (s *Server) beginGoogle(w http.ResponseWriter, r *http.Request, flow googleFlow) bool {
