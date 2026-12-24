@@ -438,6 +438,7 @@ export default function ContestTasks() {
             <Typography variant="h4">{contest.title}</Typography>
             {contest.kind === 'exam' && <Chip size="small" color="secondary" variant="outlined" label={t('contest.kind.exam')} />}
             {contest.variantsEnabled && <Chip size="small" color="secondary" variant="outlined" label={t('admin.variantsBadge')} />}
+            {contest.proctoringEnabled && <Chip size="small" color="warning" variant="outlined" label={t('admin.proctoringBadge')} />}
             {!contest.isPublished && <Chip size="small" label={t('contest.draft')} />}
           </Stack>
           <Typography color="text.secondary">
@@ -455,6 +456,11 @@ export default function ContestTasks() {
         {contest.variantsEnabled && (
           <Button variant="outlined" startIcon={<TuneIcon />} onClick={() => setShowVariants(true)}>
             {t('variants.manage')}
+          </Button>
+        )}
+        {contest.proctoringEnabled && (
+          <Button component={RouterLink} to={`/contests/${contest.id}/proctoring`} variant="outlined">
+            {t('admin.openProctoring')}
           </Button>
         )}
         <Button variant="outlined" startIcon={<UnarchiveIcon />} onClick={() => setPicking(true)}>

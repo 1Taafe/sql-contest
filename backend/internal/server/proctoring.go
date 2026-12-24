@@ -1,0 +1,813 @@
+package server
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"errors"
+	"image/jpeg"
+	"net/http"
+	"os"
+	"path"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+)
+
+const (
+	proctorStaleAfter     = 45 * time.Second
+	proctorMinIntervalSec = 5
+	proctorMaxIntervalSec = 300
+	proctorMaxImageBytes  = 2 << 20
+	proctorMaxDimension   = 1920
+	proctorJPEGQuality    = 60
+)
+
+func (s *Server) proctorRoot() string {
+	if s.cfg != nil && strings.TrimSpace(s.cfg.ProctoringDir) != "" {
+		return s.cfg.ProctoringDir
+	}
+	return "data/proctoring"
+}
+
+func (s *Server) proctorRetentionDays() int {
+	if s.cfg != nil && s.cfg.ProctoringRetentionDays > 0 {
+		return s.cfg.ProctoringRetentionDays
+	}
+	return 3
+}
+
+func (s *Server) ensureProctorDir() error {
+	return os.MkdirAll(s.proctorRoot(), 0o700)
+}
+
+func (s *Server) proctorContestDir(contestID int64) string {
+	return filepath.Join(s.proctorRoot(), strconv.FormatInt(contestID, 10))
+}
+
+// proctorFullPath maps a path stored in the database to a file under the
+// proctoring directory, refusing anything that would escape it.
+func (s *Server) proctorFullPath(rel string) (string, bool) {
+	clean := path.Clean(rel)
+	if clean == "." || clean == ".." || strings.HasPrefix(clean, "../") || strings.HasPrefix(clean, "/") {
+		return "", false
+	}
+	return filepath.Join(s.proctorRoot(), filepath.FromSlash(clean)), true
+}
+
+func (s *Server) removeProctorContestFiles(contestID int64) error {
+	err := os.RemoveAll(s.proctorContestDir(contestID))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	return err
+}
+
+func (s *Server) purgeProctorContest(ctx context.Context, contestID int64) error {
+	// Remove files first: if that fails, the database rows stay so the next
+	// cleanup pass retries instead of losing track of orphaned snapshots.
+	if err := s.removeProctorContestFiles(contestID); err != nil {
+		return err
+	}
+	_, err := s.db.Exec(ctx, "DELETE FROM proctor_sessions WHERE contest_id = $1", contestID)
+	return err
+}
+
+// purgeExpiredProctoring deletes snapshots, events and sessions of contests
+// that ended more than ProctoringRetentionDays ago.
+func (s *Server) purgeExpiredProctoring(ctx context.Context) error {
+	rows, err := s.db.Query(ctx,
+		`SELECT c.id FROM contests c
+		 WHERE c.ends_at < now() - ($1 * interval '1 day')
+		   AND EXISTS (SELECT 1 FROM proctor_sessions ps WHERE ps.contest_id = c.id)`,
+		s.proctorRetentionDays())
+	if err != nil {
+		return err
+	}
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return err
+		}
+		ids = append(ids, id)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, id := range ids {
+		if err := s.purgeProctorContest(ctx, id); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// sweepStaleProctorSessions closes sessions whose heartbeat stopped. A
+// session that went silent during a running contest becomes an organizer
+// alert; after the contest it is closed quietly.
+func (s *Server) sweepStaleProctorSessions(ctx context.Context) error {
+	_, err := s.db.Exec(ctx,
+		`WITH stale AS (
+		   UPDATE proctor_sessions ps
+		   SET ended_at = now(),
+		       stop_count = ps.stop_count + CASE WHEN c.starts_at <= now() AND c.ends_at >= now() THEN 1 ELSE 0 END
+		   FROM contests c
+		   WHERE c.id = ps.contest_id AND ps.ended_at IS NULL
+		     AND ps.last_seen_at < now() - ($1 * interval '1 second')
+		   RETURNING ps.id, ps.contest_id, ps.user_id
+		 )
+		 INSERT INTO proctor_events (session_id, contest_id, user_id, kind, detail)
+		 SELECT st.id, st.contest_id, st.user_id,
+		        CASE WHEN c.starts_at <= now() AND c.ends_at >= now() THEN 'screen_stopped' ELSE 'session_ended' END,
+		        CASE WHEN c.starts_at <= now() AND c.ends_at >= now() THEN 'heartbeat_lost' ELSE 'contest_finished' END
+		 FROM stale st JOIN contests c ON c.id = st.contest_id`,
+		int(proctorStaleAfter.Seconds()))
+	return err
+}
+
+func (s *Server) hasFreshProctorSession(ctx context.Context, contestID, userID int64) (bool, error) {
+	var ok bool
+	err := s.db.QueryRow(ctx,
+		`SELECT EXISTS (
+		   SELECT 1 FROM proctor_sessions
+		   WHERE contest_id = $1 AND user_id = $2 AND ended_at IS NULL
+		     AND last_seen_at > now() - ($3 * interval '1 second'))`,
+		contestID, userID, int(proctorStaleAfter.Seconds())).Scan(&ok)
+	return ok, err
+}
+
+type proctorContest struct {
+	ID          int64
+	Title       string
+	Published   bool
+	StartsAt    time.Time
+	EndsAt      time.Time
+	Enabled     bool
+	IntervalSec int
+}
+
+func (s *Server) loadProctorContest(ctx context.Context, id int64) (*proctorContest, error) {
+	c := &proctorContest{}
+	err := s.db.QueryRow(ctx,
+		`SELECT id, title, is_published, starts_at, ends_at, proctoring_enabled, proctoring_interval_sec
+		 FROM contests WHERE id = $1`, id).
+		Scan(&c.ID, &c.Title, &c.Published, &c.StartsAt, &c.EndsAt, &c.Enabled, &c.IntervalSec)
+	return c, err
+}
+
+func (s *Server) proctorContestForUser(w http.ResponseWriter, r *http.Request, u *User) (*proctorContest, bool) {
+	c, err := s.loadProctorContest(r.Context(), pathID(r, "id"))
+	if errors.Is(err, pgx.ErrNoRows) || (err == nil && !c.Published) {
+		fail(w, http.StatusNotFound, "not_found")
+		return nil, false
+	}
+	if err != nil {
+		internal(w, r, err)
+		return nil, false
+	}
+	if !c.Enabled {
+		fail(w, http.StatusConflict, "proctoring_disabled")
+		return nil, false
+	}
+	return c, true
+}
+
+func requireProctorRunning(w http.ResponseWriter, c *proctorContest) bool {
+	now := time.Now()
+	if now.Before(c.StartsAt) {
+		fail(w, http.StatusForbidden, "contest_not_started")
+		return false
+	}
+	if now.After(c.EndsAt) {
+		fail(w, http.StatusForbidden, "contest_finished")
+		return false
+	}
+	return true
+}
+
+func (s *Server) handleProctorStart(w http.ResponseWriter, r *http.Request, u *User) {
+	if u.Role != RoleParticipant {
+		fail(w, http.StatusForbidden, "participants_only")
+		return
+	}
+	var q struct {
+		Consent bool `json:"consent"`
+	}
+	if !decodeLimit(w, r, &q, 1024) {
+		return
+	}
+	if !q.Consent {
+		fail(w, http.StatusBadRequest, "proctoring_consent_required")
+		return
+	}
+	c, ok := s.proctorContestForUser(w, r, u)
+	if !ok || !requireProctorRunning(w, c) {
+		return
+	}
+	ctx := r.Context()
+	tx, err := s.db.Begin(ctx)
+	if err != nil {
+		internal(w, r, err)
+		return
+	}
+	defer tx.Rollback(ctx)
+
+	var id int64
+	var stopCount int
+	for attempt := 0; attempt < 2; attempt++ {
+		var endedAt *time.Time
+		var stale bool
+		err = tx.QueryRow(ctx,
+			`SELECT id, ended_at, stop_count, last_seen_at < now() - ($3 * interval '1 second')
+			 FROM proctor_sessions WHERE contest_id = $1 AND user_id = $2 FOR UPDATE`,
+			c.ID, u.ID, int(proctorStaleAfter.Seconds())).Scan(&id, &endedAt, &stopCount, &stale)
+		if errors.Is(err, pgx.ErrNoRows) {
+			// ON CONFLICT DO NOTHING makes two simultaneous start requests
+			// (for example a heartbeat and a snapshot both recovering the
+			// session) share one session instead of failing on the unique key.
+			err = tx.QueryRow(ctx,
+				`INSERT INTO proctor_sessions (contest_id, user_id) VALUES ($1, $2)
+				 ON CONFLICT (contest_id, user_id) DO NOTHING RETURNING id`,
+				c.ID, u.ID).Scan(&id)
+			if errors.Is(err, pgx.ErrNoRows) {
+				// The other transaction inserted the session first: read it now.
+				continue
+			}
+			if err == nil {
+				_, err = tx.Exec(ctx,
+					"INSERT INTO proctor_events (session_id, contest_id, user_id, kind) VALUES ($1, $2, $3, 'screen_started')",
+					id, c.ID, u.ID)
+			}
+			stopCount = 0
+			break
+		}
+		if err != nil {
+			break
+		}
+		switch {
+		case endedAt == nil && stale:
+			// The previous capture went silent without a stop request. Record it
+			// as a stop before reviving the session so an organizer still sees it.
+			if _, err = tx.Exec(ctx,
+				"UPDATE proctor_sessions SET stop_count = stop_count + 1, last_seen_at = now() WHERE id = $1", id); err == nil {
+				if _, err = tx.Exec(ctx,
+					"INSERT INTO proctor_events (session_id, contest_id, user_id, kind, detail) VALUES ($1, $2, $3, 'screen_stopped', 'heartbeat_lost')",
+					id, c.ID, u.ID); err == nil {
+					_, err = tx.Exec(ctx,
+						"INSERT INTO proctor_events (session_id, contest_id, user_id, kind) VALUES ($1, $2, $3, 'screen_resumed')",
+						id, c.ID, u.ID)
+				}
+			}
+			stopCount++
+		case endedAt == nil:
+			_, err = tx.Exec(ctx, "UPDATE proctor_sessions SET last_seen_at = now() WHERE id = $1", id)
+		default:
+			if _, err = tx.Exec(ctx, "UPDATE proctor_sessions SET ended_at = NULL, last_seen_at = now() WHERE id = $1", id); err == nil {
+				_, err = tx.Exec(ctx,
+					"INSERT INTO proctor_events (session_id, contest_id, user_id, kind) VALUES ($1, $2, $3, 'screen_resumed')",
+					id, c.ID, u.ID)
+			}
+		}
+		break
+	}
+	if err != nil {
+		internal(w, r, err)
+		return
+	}
+	if err := tx.Commit(ctx); err != nil {
+		internal(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"sessionId": id, "active": true, "intervalSec": c.IntervalSec, "stopCount": stopCount,
+		"staleAfterSec": int(proctorStaleAfter.Seconds()), "now": time.Now(),
+	})
+}
+
+func (s *Server) handleProctorStop(w http.ResponseWriter, r *http.Request, u *User) {
+	if u.Role != RoleParticipant {
+		fail(w, http.StatusForbidden, "participants_only")
+		return
+	}
+	var q struct {
+		Reason string `json:"reason"`
+	}
+	if !decodeLimit(w, r, &q, 1024) {
+		return
+	}
+	reason := strings.TrimSpace(q.Reason)
+	switch reason {
+	case "screen_stopped", "page_left", "contest_finished":
+	default:
+		reason = "screen_stopped"
+	}
+	c, err := s.loadProctorContest(r.Context(), pathID(r, "id"))
+	if errors.Is(err, pgx.ErrNoRows) || (err == nil && !c.Published) {
+		fail(w, http.StatusNotFound, "not_found")
+		return
+	}
+	if err != nil {
+		internal(w, r, err)
+		return
+	}
+	// Whether the stop is an alert is decided by the server clock, not by the
+	// reason sent by the client: a participant cannot hide a stop during the
+	// contest by claiming it ended.
+	now := time.Now()
+	notify := c.Enabled && !now.Before(c.StartsAt) && !now.After(c.EndsAt)
+	if notify && reason == "contest_finished" {
+		reason = "screen_stopped"
+	}
+	increment := 0
+	kind := "session_ended"
+	if notify {
+		increment = 1
+		kind = "screen_stopped"
+	}
+	ctx := r.Context()
+	tx, err := s.db.Begin(ctx)
+	if err != nil {
+		internal(w, r, err)
+		return
+	}
+	defer tx.Rollback(ctx)
+
+	var id int64
+	err = tx.QueryRow(ctx,
+		`UPDATE proctor_sessions SET ended_at = now(), last_seen_at = now(), stop_count = stop_count + $3
+		 WHERE contest_id = $1 AND user_id = $2 AND ended_at IS NULL RETURNING id`,
+		c.ID, u.ID, increment).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "active": false, "now": time.Now()})
+		return
+	}
+	if err != nil {
+		internal(w, r, err)
+		return
+	}
+	if _, err := tx.Exec(ctx,
+		"INSERT INTO proctor_events (session_id, contest_id, user_id, kind, detail) VALUES ($1, $2, $3, $4, $5)",
+		id, c.ID, u.ID, kind, reason); err != nil {
+		internal(w, r, err)
+		return
+	}
+	if err := tx.Commit(ctx); err != nil {
+		internal(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "active": false, "sessionId": id, "now": time.Now()})
+}
+
+func (s *Server) handleProctorHeartbeat(w http.ResponseWriter, r *http.Request, u *User) {
+	if u.Role != RoleParticipant {
+		fail(w, http.StatusForbidden, "participants_only")
+		return
+	}
+	var q struct{}
+	if !decodeLimit(w, r, &q, 1024) {
+		return
+	}
+	c, ok := s.proctorContestForUser(w, r, u)
+	if !ok || !requireProctorRunning(w, c) {
+		return
+	}
+	if !s.limiter.allow("proctor-hb:"+itoa(u.ID), 2*time.Second) {
+		fail(w, http.StatusTooManyRequests, "rate_limited")
+		return
+	}
+	tag, err := s.db.Exec(r.Context(),
+		`UPDATE proctor_sessions SET last_seen_at = now()
+		 WHERE contest_id = $1 AND user_id = $2 AND ended_at IS NULL`, c.ID, u.ID)
+	if err != nil {
+		internal(w, r, err)
+		return
+	}
+	if tag.RowsAffected() == 0 {
+		fail(w, http.StatusConflict, "proctor_inactive")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "active": true, "now": time.Now()})
+}
+
+// decodeProctorSnapshot validates a JPEG data URL and re-encodes the image:
+// this proves it is a real image, strips metadata and bounds its size.
+func decodeProctorSnapshot(v string) (out []byte, width, height int, ok bool) {
+	const prefix = "data:image/jpeg;base64,"
+	if !strings.HasPrefix(v, prefix) {
+		return nil, 0, 0, false
+	}
+	raw, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(v, prefix))
+	if err != nil || len(raw) == 0 || len(raw) > proctorMaxImageBytes {
+		return nil, 0, 0, false
+	}
+	cfg, err := jpeg.DecodeConfig(bytes.NewReader(raw))
+	if err != nil || cfg.Width < 16 || cfg.Height < 16 || cfg.Width > proctorMaxDimension || cfg.Height > proctorMaxDimension {
+		return nil, 0, 0, false
+	}
+	img, err := jpeg.Decode(bytes.NewReader(raw))
+	if err != nil {
+		return nil, 0, 0, false
+	}
+	var buf bytes.Buffer
+	if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: proctorJPEGQuality}); err != nil {
+		return nil, 0, 0, false
+	}
+	if buf.Len() == 0 || buf.Len() > proctorMaxImageBytes {
+		return nil, 0, 0, false
+	}
+	return buf.Bytes(), cfg.Width, cfg.Height, true
+}
+
+func (s *Server) handleProctorSnapshot(w http.ResponseWriter, r *http.Request, u *User) {
+	if u.Role != RoleParticipant {
+		fail(w, http.StatusForbidden, "participants_only")
+		return
+	}
+	var q struct {
+		Image string `json:"image"`
+	}
+	if !decodeLimit(w, r, &q, 4<<20) {
+		return
+	}
+	c, ok := s.proctorContestForUser(w, r, u)
+	if !ok || !requireProctorRunning(w, c) {
+		return
+	}
+	if !s.limiter.allow("proctor-snap:"+itoa(u.ID), time.Second) {
+		fail(w, http.StatusTooManyRequests, "rate_limited")
+		return
+	}
+	img, width, height, ok := decodeProctorSnapshot(q.Image)
+	if !ok {
+		fail(w, http.StatusBadRequest, "invalid_proctoring_image")
+		return
+	}
+	ctx := r.Context()
+	tx, err := s.db.Begin(ctx)
+	if err != nil {
+		internal(w, r, err)
+		return
+	}
+	defer tx.Rollback(ctx)
+
+	var sessionID int64
+	err = tx.QueryRow(ctx,
+		`SELECT id FROM proctor_sessions
+		 WHERE contest_id = $1 AND user_id = $2 AND ended_at IS NULL FOR UPDATE`,
+		c.ID, u.ID).Scan(&sessionID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		fail(w, http.StatusConflict, "proctor_inactive")
+		return
+	}
+	if err != nil {
+		internal(w, r, err)
+		return
+	}
+
+	sum := sha256.Sum256(img)
+	var lastID int64
+	var lastHash []byte
+	var oldEnough bool
+	err = tx.QueryRow(ctx,
+		`SELECT id, sha256, created_at < now() - ($2::double precision * interval '1 second')
+		 FROM proctor_snapshots WHERE session_id = $1 ORDER BY id DESC LIMIT 1`,
+		sessionID, float64(c.IntervalSec)*0.5).Scan(&lastID, &lastHash, &oldEnough)
+	if err == nil && !oldEnough {
+		fail(w, http.StatusTooManyRequests, "rate_limited")
+		return
+	}
+	if err == nil && bytes.Equal(lastHash, sum[:]) {
+		if _, err := tx.Exec(ctx, "UPDATE proctor_sessions SET last_seen_at = now() WHERE id = $1", sessionID); err != nil {
+			internal(w, r, err)
+			return
+		}
+		if err := tx.Commit(ctx); err != nil {
+			internal(w, r, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"id": lastID, "duplicate": true, "now": time.Now()})
+		return
+	}
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		internal(w, r, err)
+		return
+	}
+
+	var snapshotID int64
+	err = tx.QueryRow(ctx,
+		`INSERT INTO proctor_snapshots (session_id, contest_id, user_id, width, height, bytes, sha256, path)
+		 VALUES ($1, $2, $3, $4, $5, $6, $7, '') RETURNING id`,
+		sessionID, c.ID, u.ID, width, height, len(img), sum[:]).Scan(&snapshotID)
+	if err != nil {
+		internal(w, r, err)
+		return
+	}
+	rel := path.Join(strconv.FormatInt(c.ID, 10), strconv.FormatInt(u.ID, 10),
+		strconv.FormatInt(sessionID, 10), strconv.FormatInt(snapshotID, 10)+".jpg")
+	full, ok := s.proctorFullPath(rel)
+	if !ok {
+		internal(w, r, errors.New("invalid proctoring snapshot path"))
+		return
+	}
+	if err := os.MkdirAll(filepath.Dir(full), 0o700); err != nil {
+		internal(w, r, err)
+		return
+	}
+	if err := os.WriteFile(full, img, 0o600); err != nil {
+		internal(w, r, err)
+		return
+	}
+	if _, err := tx.Exec(ctx, "UPDATE proctor_snapshots SET path = $2 WHERE id = $1", snapshotID, rel); err != nil {
+		_ = os.Remove(full)
+		internal(w, r, err)
+		return
+	}
+	if _, err := tx.Exec(ctx, "UPDATE proctor_sessions SET last_seen_at = now() WHERE id = $1", sessionID); err != nil {
+		_ = os.Remove(full)
+		internal(w, r, err)
+		return
+	}
+	if err := tx.Commit(ctx); err != nil {
+		_ = os.Remove(full)
+		internal(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"id": snapshotID, "duplicate": false, "now": time.Now()})
+}
+
+// --- staff views ---
+
+type proctorSessionDTO struct {
+	ID             int64      `json:"id"`
+	ContestID      int64      `json:"contestId,omitempty"`
+	UserID         int64      `json:"userId"`
+	UserName       string     `json:"userName"`
+	Group          string     `json:"group"`
+	StartedAt      time.Time  `json:"startedAt"`
+	LastSeenAt     time.Time  `json:"lastSeenAt"`
+	EndedAt        *time.Time `json:"endedAt"`
+	StopCount      int        `json:"stopCount"`
+	Status         string     `json:"status"` // active | stopped | offline
+	Online         bool       `json:"online"`
+	SnapshotCount  int        `json:"snapshotCount"`
+	LastSnapshotID *int64     `json:"lastSnapshotId,omitempty"`
+	LastSnapshotAt *time.Time `json:"lastSnapshotAt"`
+	UnackAlerts    int        `json:"unackAlerts"`
+	Flags          []string   `json:"flags"`
+}
+
+func finalizeProctorSession(s *proctorSessionDTO, now time.Time) {
+	s.Online = s.EndedAt == nil && !s.LastSeenAt.IsZero() && now.Sub(s.LastSeenAt) <= proctorStaleAfter
+	switch {
+	case s.EndedAt != nil:
+		s.Status = "stopped"
+	case s.Online:
+		s.Status = "active"
+	default:
+		s.Status = "offline"
+	}
+	s.Flags = []string{}
+	if s.StopCount > 0 {
+		s.Flags = append(s.Flags, "screen_stopped")
+	}
+}
+
+func (s *Server) handleProctorOverview(w http.ResponseWriter, r *http.Request, _ *User) {
+	ctx := r.Context()
+	id := pathID(r, "id")
+	c, err := s.loadProctorContest(ctx, id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		fail(w, http.StatusNotFound, "not_found")
+		return
+	}
+	if err != nil {
+		internal(w, r, err)
+		return
+	}
+	rows, err := s.db.Query(ctx,
+		`SELECT ps.id, ps.contest_id, ps.user_id, trim(u.last_name || ' ' || u.first_name || ' ' || u.middle_name), u.study_group,
+		        ps.started_at, ps.last_seen_at, ps.ended_at, ps.stop_count,
+		        (SELECT count(*) FROM proctor_snapshots sn WHERE sn.session_id = ps.id),
+		        (SELECT sn.id FROM proctor_snapshots sn WHERE sn.session_id = ps.id ORDER BY sn.id DESC LIMIT 1),
+		        (SELECT sn.created_at FROM proctor_snapshots sn WHERE sn.session_id = ps.id ORDER BY sn.id DESC LIMIT 1),
+		        (SELECT count(*) FROM proctor_events e WHERE e.session_id = ps.id AND e.kind = 'screen_stopped' AND e.acknowledged_at IS NULL)
+		 FROM proctor_sessions ps JOIN users u ON u.id = ps.user_id
+		 WHERE ps.contest_id = $1 ORDER BY ps.started_at DESC, ps.id DESC`, id)
+	if err != nil {
+		internal(w, r, err)
+		return
+	}
+	defer rows.Close()
+	now := time.Now()
+	list := []proctorSessionDTO{}
+	unackAlerts := 0
+	for rows.Next() {
+		var row proctorSessionDTO
+		if err := rows.Scan(&row.ID, &row.ContestID, &row.UserID, &row.UserName, &row.Group,
+			&row.StartedAt, &row.LastSeenAt, &row.EndedAt, &row.StopCount,
+			&row.SnapshotCount, &row.LastSnapshotID, &row.LastSnapshotAt, &row.UnackAlerts); err != nil {
+			internal(w, r, err)
+			return
+		}
+		finalizeProctorSession(&row, now)
+		unackAlerts += row.UnackAlerts
+		list = append(list, row)
+	}
+	if err := rows.Err(); err != nil {
+		internal(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"contest": map[string]any{
+			"id": id, "title": c.Title, "proctoringEnabled": c.Enabled, "proctoringIntervalSec": c.IntervalSec,
+		},
+		"sessions": list, "unackAlerts": unackAlerts, "staleAfterSec": int(proctorStaleAfter.Seconds()), "now": now,
+	})
+}
+
+type proctorEventDTO struct {
+	ID             int64      `json:"id"`
+	Kind           string     `json:"kind"`
+	Detail         string     `json:"detail,omitempty"`
+	CreatedAt      time.Time  `json:"createdAt"`
+	AcknowledgedAt *time.Time `json:"acknowledgedAt,omitempty"`
+}
+
+type proctorSnapshotDTO struct {
+	ID        int64     `json:"id"`
+	CreatedAt time.Time `json:"createdAt"`
+	Width     int       `json:"width"`
+	Height    int       `json:"height"`
+	Bytes     int       `json:"bytes"`
+	URL       string    `json:"url"`
+}
+
+func (s *Server) handleProctorSession(w http.ResponseWriter, r *http.Request, _ *User) {
+	ctx := r.Context()
+	contestID, sessionID := pathID(r, "id"), pathID(r, "sessionId")
+	var row proctorSessionDTO
+	err := s.db.QueryRow(ctx,
+		`SELECT ps.id, ps.contest_id, ps.user_id, trim(u.last_name || ' ' || u.first_name || ' ' || u.middle_name), u.study_group,
+		        ps.started_at, ps.last_seen_at, ps.ended_at, ps.stop_count,
+		        (SELECT count(*) FROM proctor_snapshots sn WHERE sn.session_id = ps.id),
+		        (SELECT sn.id FROM proctor_snapshots sn WHERE sn.session_id = ps.id ORDER BY sn.id DESC LIMIT 1),
+		        (SELECT sn.created_at FROM proctor_snapshots sn WHERE sn.session_id = ps.id ORDER BY sn.id DESC LIMIT 1),
+		        (SELECT count(*) FROM proctor_events e WHERE e.session_id = ps.id AND e.kind = 'screen_stopped' AND e.acknowledged_at IS NULL)
+		 FROM proctor_sessions ps JOIN users u ON u.id = ps.user_id
+		 WHERE ps.id = $1 AND ps.contest_id = $2`, sessionID, contestID).
+		Scan(&row.ID, &row.ContestID, &row.UserID, &row.UserName, &row.Group,
+			&row.StartedAt, &row.LastSeenAt, &row.EndedAt, &row.StopCount,
+			&row.SnapshotCount, &row.LastSnapshotID, &row.LastSnapshotAt, &row.UnackAlerts)
+	if errors.Is(err, pgx.ErrNoRows) {
+		fail(w, http.StatusNotFound, "not_found")
+		return
+	}
+	if err != nil {
+		internal(w, r, err)
+		return
+	}
+	now := time.Now()
+	finalizeProctorSession(&row, now)
+
+	events := []proctorEventDTO{}
+	evRows, err := s.db.Query(ctx,
+		`SELECT id, kind, detail, created_at, acknowledged_at FROM proctor_events
+		 WHERE session_id = $1 ORDER BY id DESC LIMIT 500`, sessionID)
+	if err != nil {
+		internal(w, r, err)
+		return
+	}
+	for evRows.Next() {
+		var e proctorEventDTO
+		if err := evRows.Scan(&e.ID, &e.Kind, &e.Detail, &e.CreatedAt, &e.AcknowledgedAt); err != nil {
+			evRows.Close()
+			internal(w, r, err)
+			return
+		}
+		events = append(events, e)
+	}
+	evRows.Close()
+	if err := evRows.Err(); err != nil {
+		internal(w, r, err)
+		return
+	}
+
+	snapshots := []proctorSnapshotDTO{}
+	snRows, err := s.db.Query(ctx,
+		`SELECT id, created_at, width, height, bytes FROM proctor_snapshots
+		 WHERE session_id = $1 ORDER BY id DESC LIMIT 2000`, sessionID)
+	if err != nil {
+		internal(w, r, err)
+		return
+	}
+	for snRows.Next() {
+		var sn proctorSnapshotDTO
+		if err := snRows.Scan(&sn.ID, &sn.CreatedAt, &sn.Width, &sn.Height, &sn.Bytes); err != nil {
+			snRows.Close()
+			internal(w, r, err)
+			return
+		}
+		sn.URL = "/api/proctor/snapshots/" + itoa(sn.ID)
+		snapshots = append(snapshots, sn)
+	}
+	snRows.Close()
+	if err := snRows.Err(); err != nil {
+		internal(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"session": row, "events": events, "snapshots": snapshots, "now": now})
+}
+
+func (s *Server) handleProctorAck(w http.ResponseWriter, r *http.Request, _ *User) {
+	tag, err := s.db.Exec(r.Context(),
+		`UPDATE proctor_events SET acknowledged_at = now()
+		 WHERE contest_id = $1 AND kind = 'screen_stopped' AND acknowledged_at IS NULL`,
+		pathID(r, "id"))
+	if err != nil {
+		internal(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "updated": tag.RowsAffected()})
+}
+
+func (s *Server) handleProctorSnapshotImage(w http.ResponseWriter, r *http.Request, _ *User) {
+	var rel string
+	err := s.db.QueryRow(r.Context(), "SELECT path FROM proctor_snapshots WHERE id = $1", pathID(r, "id")).Scan(&rel)
+	if errors.Is(err, pgx.ErrNoRows) {
+		fail(w, http.StatusNotFound, "not_found")
+		return
+	}
+	if err != nil {
+		internal(w, r, err)
+		return
+	}
+	full, ok := s.proctorFullPath(rel)
+	if !ok {
+		fail(w, http.StatusNotFound, "not_found")
+		return
+	}
+	img, err := os.ReadFile(full)
+	if errors.Is(err, os.ErrNotExist) {
+		fail(w, http.StatusNotFound, "not_found")
+		return
+	}
+	if err != nil {
+		internal(w, r, err)
+		return
+	}
+	w.Header().Set("Content-Type", "image/jpeg")
+	w.Header().Set("Cache-Control", "private, no-store")
+	w.Header().Set("Content-Disposition", "inline")
+	_, _ = w.Write(img)
+}
+
+type proctorAlertDTO struct {
+	ID           int64     `json:"id"`
+	ContestID    int64     `json:"contestId"`
+	ContestTitle string    `json:"contestTitle"`
+	UserID       int64     `json:"userId"`
+	UserName     string    `json:"userName"`
+	Group        string    `json:"group"`
+	SessionID    int64     `json:"sessionId"`
+	CreatedAt    time.Time `json:"createdAt"`
+	Detail       string    `json:"detail,omitempty"`
+}
+
+func (s *Server) handleProctorAlerts(w http.ResponseWriter, r *http.Request, _ *User) {
+	rows, err := s.db.Query(r.Context(),
+		`SELECT e.id, e.contest_id, c.title, e.user_id,
+		        trim(u.last_name || ' ' || u.first_name || ' ' || u.middle_name), u.study_group,
+		        e.session_id, e.created_at, e.detail
+		 FROM proctor_events e
+		 JOIN contests c ON c.id = e.contest_id
+		 JOIN users u ON u.id = e.user_id
+		 WHERE e.kind = 'screen_stopped' AND e.acknowledged_at IS NULL
+		 ORDER BY e.created_at DESC, e.id DESC LIMIT 50`)
+	if err != nil {
+		internal(w, r, err)
+		return
+	}
+	defer rows.Close()
+	list := []proctorAlertDTO{}
+	for rows.Next() {
+		var a proctorAlertDTO
+		if err := rows.Scan(&a.ID, &a.ContestID, &a.ContestTitle, &a.UserID, &a.UserName, &a.Group,
+			&a.SessionID, &a.CreatedAt, &a.Detail); err != nil {
+			internal(w, r, err)
+			return
+		}
+		list = append(list, a)
+	}
+	if err := rows.Err(); err != nil {
+		internal(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, list)
+}

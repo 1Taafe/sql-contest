@@ -466,6 +466,7 @@ func (s *Server) handleMe(w http.ResponseWriter, _ *http.Request, u *User) {
 		"registrationMode": s.cfg.RegistrationMode, "registrationDomains": s.cfg.RegistrationDomains,
 		// The interface pauses the run and submit buttons for as long as the server would refuse them.
 		"runIntervalMs": lim.RunIntervalMs, "submitIntervalMs": lim.SubmitIntervalMs,
+		"proctorRetentionDays": s.proctorRetentionDays(),
 	})
 }
 

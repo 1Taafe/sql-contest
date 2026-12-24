@@ -46,36 +46,43 @@ type Config struct {
 	// Sign-in with Google. Empty values disable the feature (the button is hidden).
 	GoogleClientID     string
 	GoogleClientSecret string
+
+	// Proctoring screen snapshots are kept on disk for ProctoringRetentionDays
+	// days after a contest ends, then deleted together with their metadata.
+	ProctoringDir           string
+	ProctoringRetentionDays int
 }
 
 func Load() *Config {
 	return &Config{
-		ListenAddr:           str("LISTEN_ADDR", ":8080"),
-		AppDatabaseURL:       str("APP_DATABASE_URL", "postgres://contest:contest@localhost:5432/contest_app"),
-		AppDBMaxConns:        num("APP_DB_MAX_CONNS", 10),
-		PGSandboxAdminURL:    str("PG_SANDBOX_ADMIN_URL", ""),
-		PGReaderUser:         str("PG_SANDBOX_READER_USER", "contest_reader"),
-		PGReaderPassword:     str("PG_SANDBOX_READER_PASSWORD", "contest_reader"),
-		PGWriterUser:         str("PG_SANDBOX_WRITER_USER", "contest_writer"),
-		OracleAdminURL:       str("ORACLE_ADMIN_URL", ""),
-		OracleReaderUser:     str("ORACLE_READER_USER", "CONTEST_READER"),
-		OracleReaderPassword: str("ORACLE_READER_PASSWORD", "ContestReader1"),
-		SandboxMaxConns:      num("SANDBOX_MAX_CONNS", 8),
-		QueryTimeout:         dur("QUERY_TIMEOUT", 5*time.Second),
-		MaxRows:              num("MAX_ROWS", 1000),
-		ScriptSlots:          num("SANDBOX_SCRIPT_SLOTS", 4),
-		ScriptTimeout:        dur("SCRIPT_TIMEOUT", 15*time.Second),
-		RunInterval:          dur("RUN_INTERVAL", 2*time.Second),
-		SubmitInterval:       dur("SUBMIT_INTERVAL", 5*time.Second),
-		SessionTTL:           dur("SESSION_TTL", 14*24*time.Hour),
-		CookieSecure:         boolean("COOKIE_SECURE", false),
-		TrustProxy:           boolean("TRUST_PROXY", false),
-		EmailVerification:    boolean("EMAIL_VERIFICATION", false),
-		PublicURL:            str("PUBLIC_URL", "http://localhost:8080"),
-		RegistrationMode:     registrationMode("REGISTRATION_MODE", "invite"),
-		RegistrationDomains:  emailDomains("REGISTRATION_EMAIL_DOMAINS", ""),
-		GoogleClientID:       str("GOOGLE_CLIENT_ID", ""),
-		GoogleClientSecret:   str("GOOGLE_CLIENT_SECRET", ""),
+		ListenAddr:              str("LISTEN_ADDR", ":8080"),
+		AppDatabaseURL:          str("APP_DATABASE_URL", "postgres://contest:contest@localhost:5432/contest_app"),
+		AppDBMaxConns:           num("APP_DB_MAX_CONNS", 10),
+		PGSandboxAdminURL:       str("PG_SANDBOX_ADMIN_URL", ""),
+		PGReaderUser:            str("PG_SANDBOX_READER_USER", "contest_reader"),
+		PGReaderPassword:        str("PG_SANDBOX_READER_PASSWORD", "contest_reader"),
+		PGWriterUser:            str("PG_SANDBOX_WRITER_USER", "contest_writer"),
+		OracleAdminURL:          str("ORACLE_ADMIN_URL", ""),
+		OracleReaderUser:        str("ORACLE_READER_USER", "CONTEST_READER"),
+		OracleReaderPassword:    str("ORACLE_READER_PASSWORD", "ContestReader1"),
+		SandboxMaxConns:         num("SANDBOX_MAX_CONNS", 8),
+		QueryTimeout:            dur("QUERY_TIMEOUT", 5*time.Second),
+		MaxRows:                 num("MAX_ROWS", 1000),
+		ScriptSlots:             num("SANDBOX_SCRIPT_SLOTS", 4),
+		ScriptTimeout:           dur("SCRIPT_TIMEOUT", 15*time.Second),
+		RunInterval:             dur("RUN_INTERVAL", 2*time.Second),
+		SubmitInterval:          dur("SUBMIT_INTERVAL", 5*time.Second),
+		SessionTTL:              dur("SESSION_TTL", 14*24*time.Hour),
+		CookieSecure:            boolean("COOKIE_SECURE", false),
+		TrustProxy:              boolean("TRUST_PROXY", false),
+		EmailVerification:       boolean("EMAIL_VERIFICATION", false),
+		PublicURL:               str("PUBLIC_URL", "http://localhost:8080"),
+		RegistrationMode:        registrationMode("REGISTRATION_MODE", "invite"),
+		RegistrationDomains:     emailDomains("REGISTRATION_EMAIL_DOMAINS", ""),
+		GoogleClientID:          str("GOOGLE_CLIENT_ID", ""),
+		GoogleClientSecret:      str("GOOGLE_CLIENT_SECRET", ""),
+		ProctoringDir:           str("PROCTOR_DATA_DIR", "data/proctoring"),
+		ProctoringRetentionDays: num("PROCTOR_RETENTION_DAYS", 3),
 	}
 }
 

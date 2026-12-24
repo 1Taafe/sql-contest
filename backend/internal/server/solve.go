@@ -45,6 +45,7 @@ type taskInfo struct {
 	EndsAt          time.Time
 	Published       bool
 	MaxAttempts     *int
+	Proctoring      bool              // the contest requires an active screen capture session
 	DBMS            []string          // where the schema is deployed
 	Hashes          map[string]string // MD5 of the deployed schema script by DBMS
 	until           time.Time
@@ -58,10 +59,11 @@ func (s *Server) loadTask(r *http.Request, id int64) (*taskInfo, error) {
 	var solutions, checks, options, expected []byte
 	err := s.db.QueryRow(r.Context(),
 		`SELECT t.contest_id, c.schema_id, t.kind, t.points, t.order_matters, t.solutions, t.checks, t.options, t.multiple,
-		        t.expected, c.starts_at, c.ends_at, c.is_published, c.max_attempts, t.variant_id, c.variants_enabled
+		        t.expected, c.starts_at, c.ends_at, c.is_published, c.max_attempts, t.variant_id, c.variants_enabled,
+		        c.proctoring_enabled
 		 FROM tasks t JOIN contests c ON c.id = t.contest_id WHERE t.id = $1`, id).
 		Scan(&t.ContestID, &t.SchemaID, &t.Kind, &t.Points, &t.OrderMatters, &solutions, &checks, &options, &t.Multiple,
-			&expected, &t.StartsAt, &t.EndsAt, &t.Published, &t.MaxAttempts, &t.VariantID, &t.VariantsEnabled)
+			&expected, &t.StartsAt, &t.EndsAt, &t.Published, &t.MaxAttempts, &t.VariantID, &t.VariantsEnabled, &t.Proctoring)
 	if err != nil {
 		return nil, err
 	}
@@ -178,6 +180,17 @@ func (s *Server) taskForUser(w http.ResponseWriter, r *http.Request, u *User, su
 	case now.After(t.EndsAt):
 		fail(w, http.StatusForbidden, "contest_finished")
 	default:
+		if t.Proctoring {
+			fresh, err := s.hasFreshProctorSession(r.Context(), t.ContestID, u.ID)
+			if err != nil {
+				internal(w, r, err)
+				return nil
+			}
+			if !fresh {
+				fail(w, http.StatusForbidden, "proctoring_required")
+				return nil
+			}
+		}
 		if t.VariantsEnabled {
 			// A participant may only work with the tasks of their own variant.
 			var assigned *int64
@@ -595,6 +608,33 @@ type mySubmission struct {
 }
 
 func (s *Server) handleMySubmissions(w http.ResponseWriter, r *http.Request, u *User) {
+	if !u.IsStaff() {
+		var contestID int64
+		var proctoring bool
+		var startsAt, endsAt time.Time
+		err := s.db.QueryRow(r.Context(),
+			`SELECT c.id, c.proctoring_enabled, c.starts_at, c.ends_at
+			 FROM tasks t JOIN contests c ON c.id = t.contest_id WHERE t.id = $1`, pathID(r, "id")).
+			Scan(&contestID, &proctoring, &startsAt, &endsAt)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			internal(w, r, err)
+			return
+		}
+		if err == nil && proctoring {
+			now := time.Now()
+			if !now.Before(startsAt) && !now.After(endsAt) {
+				fresh, err := s.hasFreshProctorSession(r.Context(), contestID, u.ID)
+				if err != nil {
+					internal(w, r, err)
+					return
+				}
+				if !fresh {
+					fail(w, http.StatusForbidden, "proctoring_required")
+					return
+				}
+			}
+		}
+	}
 	rows, err := s.db.Query(r.Context(),
 		`SELECT id, dbms, answer, status, score, CASE WHEN status = 'error' THEN error ELSE '' END, created_at
 		 FROM submissions WHERE task_id = $1 AND user_id = $2 ORDER BY id DESC LIMIT 50`, pathID(r, "id"), u.ID)

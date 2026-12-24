@@ -8,10 +8,13 @@ import { get, type ContestDetail } from '../api'
 import { contestState, errorText, useFormat, useMe, useNow } from '../util'
 import { Loading } from '../App'
 import SchemaDiagram from '../components/SchemaDiagram'
+import ProctorGate from '../components/ProctorGate'
+import { useProctorCapture } from '../proctor'
 import Tasks from './contest/Tasks'
 import Leaderboard from './contest/Leaderboard'
 import Submissions from './contest/Submissions'
 import Plagiarism from './contest/Plagiarism'
+import Proctoring from './contest/Proctoring'
 
 export default function ContestPage() {
   const { t } = useTranslation()
@@ -29,20 +32,47 @@ export default function ContestPage() {
   })
   const contest = q.data?.contest
   const state = contest ? contestState(contest, now) : 'upcoming'
+  const isParticipant = user?.role === 'participant'
+  const proctor = useProctorCapture(
+    Number(id) || 0,
+    isParticipant && !!contest && contest.proctoringEnabled && state === 'running',
+    contest?.proctoringIntervalSec ?? 25,
+  )
 
   // Load the tasks the moment the contest starts.
   useEffect(() => {
     void qc.invalidateQueries({ queryKey: ['contest', id] })
   }, [state, id, qc])
 
+  // Tasks open once the server sees the active screen capture session.
+  useEffect(() => {
+    if (proctor.active) void qc.invalidateQueries({ queryKey: ['contest', id] })
+  }, [proctor.active, id, qc])
+
+  // If the browser had to restore a session while the capture stayed active,
+  // refresh the contest until the server confirms the session again.
+  useEffect(() => {
+    if (!proctor.active || !q.data?.proctoringRequired) return
+    const timer = window.setInterval(() => {
+      void qc.invalidateQueries({ queryKey: ['contest', id] })
+    }, 3000)
+    return () => window.clearInterval(timer)
+  }, [proctor.active, q.data?.proctoringRequired, id, qc])
+
   if (q.isLoading) return <Loading />
   if (q.error || !q.data || !contest) return <Alert severity="error">{errorText(t, q.error)}</Alert>
   const { tasks, schema } = q.data
 
   // Finished contests hide the tasks from participants and guests.
-  const tabs = ['overview', ...(isStaff || state !== 'finished' ? ['tasks'] : []), 'leaderboard', ...(isStaff ? ['submissions', 'plagiarism'] : [])]
+  const tabs = [
+    'overview',
+    ...(isStaff || state !== 'finished' ? ['tasks'] : []),
+    'leaderboard',
+    ...(isStaff ? ['submissions', 'plagiarism'] : []),
+    ...(isStaff && contest.proctoringEnabled ? ['proctoring'] : []),
+  ]
   const current = tabs.includes(tab) ? tab : 'overview'
-  const canSubmit = user?.role === 'participant' && state === 'running'
+  const canSubmit = isParticipant && state === 'running' && (!contest.proctoringEnabled || proctor.active)
 
   return (
     <Stack spacing={2}>
@@ -55,6 +85,7 @@ export default function ContestPage() {
             {!q.data.variant && contest.variantsEnabled && isStaff && (
               <Chip size="small" color="secondary" variant="outlined" label={t('admin.variantsBadge')} />
             )}
+            {contest.proctoringEnabled && <Chip size="small" color="warning" variant="outlined" label={t('proctor.badge')} />}
             {!contest.isPublished && <Chip size="small" label={t('contest.draft')} />}
           </Stack>
           <Typography color="text.secondary">
@@ -76,6 +107,21 @@ export default function ContestPage() {
         )}
       </Stack>
 
+      {isParticipant && contest.proctoringEnabled && state === 'running' && current !== 'tasks' && (proctor.stoppedWarning || proctor.errorCode) && (
+        <Alert
+          severity={proctor.stoppedWarning ? 'error' : 'warning'}
+          action={
+            <Button color="inherit" size="small" onClick={() => navigate(`/contests/${id}/tasks`)}>
+              {t('proctor.goToTasks')}
+            </Button>
+          }
+        >
+          {proctor.stoppedWarning
+            ? `${t('proctor.statusStopped')}. ${t('proctor.stoppedWarning')}`
+            : t(`errors.${proctor.errorCode}`, { defaultValue: t('errors.unknown', { code: proctor.errorCode }) })}
+        </Alert>
+      )}
+
       <Tabs value={current} onChange={(_, v) => navigate(`/contests/${id}/${v}`)} variant="scrollable" sx={{ borderBottom: 1, borderColor: 'divider' }}>
         {tabs.map((name) => (
           <Tab key={name} value={name} label={t(`contest.tab.${name}`, { context: contest.kind })} />
@@ -88,6 +134,11 @@ export default function ContestPage() {
             <Paper variant="outlined" sx={{ p: 2 }}>
               <Typography sx={{ whiteSpace: 'pre-wrap' }}>{contest.description}</Typography>
             </Paper>
+          )}
+          {contest.proctoringEnabled && state !== 'finished' && (
+            <Alert severity={isParticipant && state === 'running' ? 'warning' : 'info'}>
+              {t('proctor.overviewNotice', { seconds: contest.proctoringIntervalSec })}
+            </Alert>
           )}
           {!user && <Alert severity="info">{t('contest.loginToSolve', { context: contest.kind })}</Alert>}
           {user && !isStaff && state === 'upcoming' && <Alert severity="info">{t('contest.notStarted', { context: contest.kind })}</Alert>}
@@ -108,8 +159,21 @@ export default function ContestPage() {
       )}
 
       {current === 'tasks' &&
-        (tasks ? (
-          <Tasks contest={contest} tasks={tasks} schema={schema} canSubmit={canSubmit} state={state} />
+        (isParticipant && contest.proctoringEnabled && state === 'running' && !proctor.active ? (
+          <ProctorGate contest={contest} proctor={proctor} consentKey={`proctor-consent:${user?.id}:${contest.id}`} />
+        ) : tasks ? (
+          <Stack spacing={2}>
+            {isParticipant && contest.proctoringEnabled && state === 'running' && proctor.active && (
+              <Alert severity={proctor.errorCode ? 'warning' : 'info'} variant="outlined">
+                {proctor.errorCode
+                  ? t(`errors.${proctor.errorCode}`, { defaultValue: t('errors.unknown', { code: proctor.errorCode }) })
+                  : t('proctor.activeNotice', { seconds: contest.proctoringIntervalSec })}
+              </Alert>
+            )}
+            <Tasks contest={contest} tasks={tasks} schema={schema} canSubmit={canSubmit} state={state} />
+          </Stack>
+        ) : proctor.active ? (
+          <Loading />
         ) : (
           <Alert severity="info">{t(user ? 'contest.notStarted' : 'contest.loginToSolve', { context: contest.kind })}</Alert>
         ))}
@@ -124,6 +188,7 @@ export default function ContestPage() {
       )}
       {current === 'submissions' && isStaff && <Submissions contestId={contest.id} tasks={tasks ?? []} live={state === 'running'} />}
       {current === 'plagiarism' && isStaff && <Plagiarism contestId={contest.id} />}
+      {current === 'proctoring' && isStaff && <Proctoring contestId={contest.id} live={state === 'running'} />}
     </Stack>
   )
 }

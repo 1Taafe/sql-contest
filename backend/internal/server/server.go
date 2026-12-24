@@ -117,6 +117,12 @@ func (s *Server) Bootstrap(ctx context.Context) error {
 	if err := s.loadLimits(ctx); err != nil {
 		return err
 	}
+	if err := s.ensureProctorDir(); err != nil {
+		return fmt.Errorf("proctoring directory: %w", err)
+	}
+	if err := s.purgeExpiredProctoring(ctx); err != nil {
+		slog.Warn("proctoring cleanup failed", "err", err)
+	}
 	// Sandbox accounts must not be able to connect to the application database.
 	var db string
 	if err := s.db.QueryRow(ctx, "SELECT current_database()").Scan(&db); err == nil {
@@ -130,6 +136,7 @@ func (s *Server) Bootstrap(ctx context.Context) error {
 	go func() {
 		t := time.NewTicker(time.Minute)
 		defer t.Stop()
+		lastProctorCleanup := time.Now()
 		for {
 			select {
 			case <-ctx.Done():
@@ -141,6 +148,15 @@ func (s *Server) Bootstrap(ctx context.Context) error {
 				s.loginFails.sweep()
 				if _, err := s.db.Exec(ctx, "DELETE FROM sessions WHERE expires_at < now()"); err != nil && ctx.Err() == nil {
 					slog.Warn("session cleanup failed", "err", err)
+				}
+				if err := s.sweepStaleProctorSessions(ctx); err != nil && ctx.Err() == nil {
+					slog.Warn("proctoring stale-session sweep failed", "err", err)
+				}
+				if time.Since(lastProctorCleanup) >= 30*time.Minute {
+					if err := s.purgeExpiredProctoring(ctx); err != nil && ctx.Err() == nil {
+						slog.Warn("proctoring cleanup failed", "err", err)
+					}
+					lastProctorCleanup = time.Now()
 				}
 			}
 		}
@@ -210,6 +226,16 @@ func (s *Server) Handler() http.Handler {
 	api("POST /tasks/{id}/run", accAuthed, s.handleRun)
 	api("POST /tasks/{id}/submit", accAuthed, s.handleSubmit)
 
+	api("POST /contests/{id}/proctor/start", accAuthed, s.handleProctorStart)
+	api("POST /contests/{id}/proctor/stop", accAuthed, s.handleProctorStop)
+	api("POST /contests/{id}/proctor/heartbeat", accAuthed, s.handleProctorHeartbeat)
+	api("POST /contests/{id}/proctor/snapshots", accAuthed, s.handleProctorSnapshot)
+	api("GET /contests/{id}/proctor", accStaff, s.handleProctorOverview)
+	api("GET /contests/{id}/proctor/{sessionId}", accStaff, s.handleProctorSession)
+	api("POST /contests/{id}/proctor/ack", accStaff, s.handleProctorAck)
+	api("GET /proctor/snapshots/{id}", accStaff, s.handleProctorSnapshotImage)
+	api("GET /proctor/alerts", accStaff, s.handleProctorAlerts)
+
 	api("GET /contests/{id}/submissions", accStaff, s.handleSubmissions)
 	api("GET /submissions/{id}", accStaff, s.handleSubmission)
 	api("PUT /contests/{id}/results/{userId}/{taskId}", accStaff, s.handleGrade)
@@ -263,7 +289,7 @@ func (s *Server) securityHeaders(next http.Handler) http.Handler {
 	const csp = "default-src 'self'; base-uri 'self'; object-src 'none'; frame-ancestors 'self'; form-action 'self'; " +
 		"script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; " +
 		"connect-src 'self'; worker-src 'self' blob:; manifest-src 'self'"
-	const permissions = "accelerometer=(), autoplay=(), camera=(), display-capture=(), encrypted-media=(), " +
+	const permissions = "accelerometer=(), autoplay=(), camera=(), display-capture=(self), encrypted-media=(), " +
 		"fullscreen=(self), geolocation=(), gyroscope=(), magnetometer=(), microphone=(), midi=(), payment=(), " +
 		"picture-in-picture=(), usb=()"
 	hsts := s.cfg != nil && strings.HasPrefix(strings.ToLower(s.cfg.PublicURL), "https://")

@@ -11,7 +11,7 @@ import ListAltIcon from '@mui/icons-material/ListAlt'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import { api, get, type Contest, type ContestKind, type DbSchema } from '../api'
-import { contestState, errorText, toLocalInput, useFormat, useNotify, useNow } from '../util'
+import { contestState, errorText, toLocalInput, useFormat, useMe, useNotify, useNow } from '../util'
 import { Loading } from '../App'
 
 export function ContestDialog({ contest, kind: initialKind = 'olympiad', onClose }: { contest: Contest | null; kind?: ContestKind; onClose: () => void }) {
@@ -19,6 +19,7 @@ export function ContestDialog({ contest, kind: initialKind = 'olympiad', onClose
   const qc = useQueryClient()
   const navigate = useNavigate()
   const { notify, fail } = useNotify()
+  const { proctorRetentionDays } = useMe()
   const defaultStart = () => {
     const d = new Date(Date.now() + 24 * 3600 * 1000)
     d.setMinutes(0, 0, 0)
@@ -33,17 +34,23 @@ export function ContestDialog({ contest, kind: initialKind = 'olympiad', onClose
   const [kind, setKind] = useState<ContestKind>(contest?.kind ?? initialKind)
   const [attempts, setAttempts] = useState(contest?.maxAttempts ? String(contest.maxAttempts) : '')
   const [variantsEnabled, setVariantsEnabled] = useState(contest?.variantsEnabled ?? false)
+  const [proctoringEnabled, setProctoringEnabled] = useState(contest?.proctoringEnabled ?? false)
+  const [proctorInterval, setProctorInterval] = useState(String(contest?.proctoringIntervalSec ?? 25))
   const schemas = useQuery({ queryKey: ['schemas'], queryFn: () => get<DbSchema[]>('/admin/schemas') })
 
   const validDates = startsAt && endsAt && new Date(endsAt) > new Date(startsAt)
   const attemptsNum = Number(attempts)
   const validAttempts = kind !== 'exam' || attempts.trim() === '' || (Number.isInteger(attemptsNum) && attemptsNum >= 1 && attemptsNum <= 1000)
+  const intervalNum = Number(proctorInterval)
+  const validProctorInterval = !proctoringEnabled || (proctorInterval.trim() !== '' && Number.isInteger(intervalNum) && intervalNum >= 5 && intervalNum <= 300)
   const save = useMutation({
     mutationFn: () =>
       api<{ id: number; warnings?: string[] }>(contest ? 'PUT' : 'POST', contest ? `/admin/contests/${contest.id}` : '/admin/contests', {
         kind,
         maxAttempts: kind === 'exam' && attempts.trim() ? attemptsNum : null,
         variantsEnabled: kind === 'exam' && variantsEnabled,
+        proctoringEnabled,
+        proctoringIntervalSec: Number.isInteger(intervalNum) && intervalNum >= 5 && intervalNum <= 300 ? intervalNum : 25,
         title,
         description,
         schemaId: schemaId ? Number(schemaId) : null,
@@ -136,6 +143,25 @@ export function ContestDialog({ contest, kind: initialKind = 'olympiad', onClose
               </Typography>
             </>
           )}
+          <FormControlLabel
+            control={<Switch checked={proctoringEnabled} onChange={(e) => setProctoringEnabled(e.target.checked)} />}
+            label={t('admin.proctoringEnabled')}
+          />
+          {proctoringEnabled && (
+            <TextField
+              label={t('admin.proctoringInterval')}
+              type="number"
+              value={proctorInterval}
+              onChange={(e) => setProctorInterval(e.target.value)}
+              error={!validProctorInterval}
+              helperText={validProctorInterval ? t('admin.proctoringIntervalHint', { days: proctorRetentionDays }) : t('errors.invalid_proctoring_interval')}
+              slotProps={{ htmlInput: { min: 5, max: 300 }, inputLabel: { shrink: true } }}
+              sx={{ maxWidth: 360 }}
+            />
+          )}
+          <Typography variant="body2" color="text.secondary">
+            {t(proctoringEnabled ? 'admin.proctoringEnabledHint' : 'admin.proctoringDisabledHint')}
+          </Typography>
           <FormControlLabel control={<Switch checked={isPublished} onChange={(e) => setPublished(e.target.checked)} />} label={t('admin.published')} />
           <Typography variant="body2" color="text.secondary">
             {t('admin.publishedHint', { context: kind })}
@@ -144,7 +170,11 @@ export function ContestDialog({ contest, kind: initialKind = 'olympiad', onClose
       </DialogContent>
       <DialogActions>
         <Button onClick={onClose}>{t('common.cancel')}</Button>
-        <Button variant="contained" disabled={save.isPending || !title.trim() || !validDates || !validAttempts} onClick={() => save.mutate()}>
+        <Button
+          variant="contained"
+          disabled={save.isPending || !title.trim() || !validDates || !validAttempts || !validProctorInterval}
+          onClick={() => save.mutate()}
+        >
           {t('common.save')}
         </Button>
       </DialogActions>
@@ -209,6 +239,7 @@ export default function Contests({ kind }: { kind: ContestKind }) {
                     <Stack direction="row" spacing={1}>
                       <Chip size="small" label={t(`admin.states.${contestState(c, now)}`)} color={contestState(c, now) === 'running' ? 'success' : 'default'} />
                       {c.variantsEnabled && <Chip size="small" color="secondary" variant="outlined" label={t('admin.variantsBadge')} />}
+                      {c.proctoringEnabled && <Chip size="small" color="warning" variant="outlined" label={t('admin.proctoringBadge')} />}
                       {!c.isPublished && <Chip size="small" variant="outlined" label={t('contest.draft')} />}
                     </Stack>
                   </TableCell>

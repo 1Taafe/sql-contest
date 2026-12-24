@@ -83,6 +83,8 @@ export interface Me {
   runIntervalMs: number
   /** SUBMIT_INTERVAL: the minimum pause between two submissions of a participant. */
   submitIntervalMs: number
+  /** How many days screen snapshots are kept after a contest ends. */
+  proctorRetentionDays: number
 }
 
 /** An exam (control work) may contain script tasks and limit the attempts per task. */
@@ -99,6 +101,10 @@ export interface Contest {
   isPublished: boolean
   /** Submissions allowed per task; null is unlimited. */
   maxAttempts: number | null
+  /** Screen capture proctoring is required during the contest. */
+  proctoringEnabled: boolean
+  /** How often a compressed screen snapshot is taken, seconds. */
+  proctoringIntervalSec: number
   /** The exam uses variants: each has its own set of tasks. */
   variantsEnabled: boolean
   /** Number of variants of the exam. */
@@ -183,6 +189,71 @@ export interface ContestDetail {
   schema?: SchemaInfo
   /** The participant's variant in a variant-based exam. */
   variant?: ExamVariant
+  /** A participant must start screen capture before tasks and the schema open. */
+  proctoringRequired?: boolean
+}
+
+export interface ProctorSession {
+  id: number
+  contestId: number
+  userId: number
+  userName: string
+  group: string
+  startedAt: string
+  lastSeenAt: string
+  endedAt: string | null
+  stopCount: number
+  status: 'active' | 'stopped' | 'offline'
+  online: boolean
+  snapshotCount: number
+  lastSnapshotId?: number
+  lastSnapshotAt: string | null
+  unackAlerts: number
+  flags: string[]
+}
+
+export interface ProctorOverview {
+  contest: { id: number; title: string; proctoringEnabled: boolean; proctoringIntervalSec: number }
+  sessions: ProctorSession[]
+  unackAlerts: number
+  staleAfterSec: number
+  now: string
+}
+
+export interface ProctorEvent {
+  id: number
+  kind: string
+  detail?: string
+  createdAt: string
+  acknowledgedAt?: string | null
+}
+
+export interface ProctorSnapshot {
+  id: number
+  createdAt: string
+  width: number
+  height: number
+  bytes: number
+  url: string
+}
+
+export interface ProctorSessionDetail {
+  session: ProctorSession
+  events: ProctorEvent[]
+  snapshots: ProctorSnapshot[]
+  now: string
+}
+
+export interface ProctorAlert {
+  id: number
+  contestId: number
+  contestTitle: string
+  userId: number
+  userName: string
+  group: string
+  sessionId: number
+  createdAt: string
+  detail?: string
 }
 
 /** A record of the archive of tasks: every task of every contest is kept there, to be added to another contest. */

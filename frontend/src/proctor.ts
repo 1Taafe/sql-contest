@@ -1,0 +1,313 @@
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { api, ApiError } from './api'
+
+export type ProctorPhase = 'gate' | 'requesting' | 'active'
+
+export interface ProctorController {
+  phase: ProctorPhase
+  active: boolean
+  /** Shown to the participant after the browser sharing was stopped. */
+  stoppedWarning: boolean
+  errorCode: string | null
+  start: () => void
+}
+
+/**
+ * Runs screen capture for one contest: asks the browser for a screen, opens a
+ * proctor session on the server, keeps it alive and uploads compressed
+ * snapshots. The server independently refuses tasks and submissions unless a
+ * fresh session exists, so this hook also makes sure the capture really runs
+ * on this page rather than relying on a stale session after a reload.
+ */
+export function useProctorCapture(contestId: number, enabled: boolean, intervalSec: number): ProctorController {
+  const [phase, setPhase] = useState<ProctorPhase>('gate')
+  const [stoppedWarning, setStoppedWarning] = useState(false)
+  const [errorCode, setErrorCode] = useState<string | null>(null)
+
+  const streamRef = useRef<MediaStream | null>(null)
+  const videoRef = useRef<HTMLVideoElement | null>(null)
+  const canvasRef = useRef<HTMLCanvasElement | null>(null)
+  const sessionRef = useRef(false)
+  const sessionContestRef = useRef(0)
+  const busyRef = useRef(false)
+  const snapshotBusyRef = useRef(false)
+  const hbTimerRef = useRef<number | undefined>(undefined)
+  const snapTimerRef = useRef<number | undefined>(undefined)
+  const firstSnapTimerRef = useRef<number | undefined>(undefined)
+  const contestIdRef = useRef(contestId)
+  const enabledRef = useRef(enabled)
+  const intervalRef = useRef(intervalSec)
+
+  contestIdRef.current = contestId
+  enabledRef.current = enabled
+  intervalRef.current = intervalSec
+
+  const clearTimers = () => {
+    if (hbTimerRef.current !== undefined) window.clearInterval(hbTimerRef.current)
+    if (snapTimerRef.current !== undefined) window.clearInterval(snapTimerRef.current)
+    if (firstSnapTimerRef.current !== undefined) window.clearTimeout(firstSnapTimerRef.current)
+    hbTimerRef.current = undefined
+    snapTimerRef.current = undefined
+    firstSnapTimerRef.current = undefined
+  }
+
+  const endStream = useCallback((reason: string, keepalive = false) => {
+    const stream = streamRef.current
+    const video = videoRef.current
+    const id = sessionContestRef.current
+    const hadSession = sessionRef.current
+    clearTimers()
+    streamRef.current = null
+    videoRef.current = null
+    sessionRef.current = false
+    sessionContestRef.current = 0
+    busyRef.current = false
+    snapshotBusyRef.current = false
+    if (video) {
+      video.pause()
+      video.srcObject = null
+      video.remove()
+    }
+    if (stream) {
+      for (const track of stream.getTracks()) {
+        track.onended = null
+        track.stop()
+      }
+    }
+    if (hadSession && id > 0) {
+      try {
+        void fetch(`/api/contests/${id}/proctor/stop`, {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ reason }),
+          keepalive,
+        }).catch(() => {})
+      } catch {
+        // the page may already be unloading
+      }
+    }
+  }, [])
+
+  const restartSession = useCallback(async (): Promise<boolean> => {
+    const id = contestIdRef.current
+    if (!id || !streamRef.current) return false
+    try {
+      await api('POST', `/contests/${id}/proctor/start`, { consent: true })
+      sessionRef.current = true
+      setErrorCode(null)
+      return true
+    } catch (e) {
+      if (e instanceof ApiError) {
+        if (e.code === 'contest_finished' || e.code === 'proctoring_disabled' || e.code === 'not_found') {
+          endStream('contest_finished')
+          setPhase('gate')
+        } else {
+          setErrorCode(e.code)
+        }
+      } else {
+        setErrorCode('network')
+      }
+      return false
+    }
+  }, [endStream])
+
+  const sendHeartbeat = useCallback(async () => {
+    if (!sessionRef.current || !streamRef.current) return
+    const id = contestIdRef.current
+    try {
+      await api('POST', `/contests/${id}/proctor/heartbeat`, {})
+      setErrorCode((prev) => (prev === 'network' ? null : prev))
+    } catch (e) {
+      if (e instanceof ApiError) {
+        if (e.code === 'proctor_inactive') {
+          await restartSession()
+        } else if (e.code === 'contest_finished' || e.code === 'proctoring_disabled' || e.code === 'not_found') {
+          endStream('contest_finished')
+          setPhase('gate')
+        } else if (e.code !== 'rate_limited') {
+          setErrorCode(e.code)
+        }
+      } else {
+        setErrorCode('network')
+      }
+    }
+  }, [endStream, restartSession])
+
+  const takeSnapshot = useCallback(async () => {
+    if (!sessionRef.current || snapshotBusyRef.current) return
+    const video = videoRef.current
+    if (!video || video.readyState < 2 || video.videoWidth === 0 || video.videoHeight === 0) return
+    const id = contestIdRef.current
+    const scale = Math.min(1, 1280 / Math.max(video.videoWidth, video.videoHeight))
+    const width = Math.max(1, Math.round(video.videoWidth * scale))
+    const height = Math.max(1, Math.round(video.videoHeight * scale))
+    let canvas = canvasRef.current
+    if (!canvas) {
+      canvas = document.createElement('canvas')
+      canvasRef.current = canvas
+    }
+    canvas.width = width
+    canvas.height = height
+    const ctx = canvas.getContext('2d')
+    if (!ctx) return
+    let image: string
+    try {
+      ctx.drawImage(video, 0, 0, width, height)
+      image = canvas.toDataURL('image/jpeg', 0.65)
+    } catch {
+      setErrorCode('proctor_capture_failed')
+      return
+    }
+    snapshotBusyRef.current = true
+    try {
+      await api('POST', `/contests/${id}/proctor/snapshots`, { image })
+      setErrorCode(null)
+    } catch (e) {
+      if (e instanceof ApiError) {
+        if (e.code === 'proctor_inactive') {
+          await restartSession()
+        } else if (e.code === 'contest_finished' || e.code === 'proctoring_disabled' || e.code === 'not_found') {
+          endStream('contest_finished')
+          setPhase('gate')
+        } else if (e.code !== 'rate_limited') {
+          setErrorCode(e.code)
+        }
+      } else {
+        setErrorCode('network')
+      }
+    } finally {
+      snapshotBusyRef.current = false
+    }
+  }, [endStream, restartSession])
+
+  const start = useCallback(() => {
+    if (!enabledRef.current || busyRef.current || sessionRef.current) return
+    if (!navigator.mediaDevices?.getDisplayMedia) {
+      setErrorCode('proctor_unsupported')
+      return
+    }
+    busyRef.current = true
+    setPhase('requesting')
+    setErrorCode(null)
+    void (async () => {
+      let stream: MediaStream
+      try {
+        // Must be called directly from the click: the browser needs a user gesture.
+        stream = await navigator.mediaDevices.getDisplayMedia({
+          video: { frameRate: { ideal: 5, max: 10 } },
+          audio: false,
+        })
+      } catch (e) {
+        busyRef.current = false
+        setPhase('gate')
+        const name = e instanceof DOMException ? e.name : ''
+        if (name === 'NotAllowedError' || name === 'AbortError') setErrorCode('proctor_permission_denied')
+        else if (name === 'NotSupportedError') setErrorCode('proctor_unsupported')
+        else setErrorCode('proctor_capture_failed')
+        return
+      }
+      if (!enabledRef.current) {
+        stream.getTracks().forEach((t) => t.stop())
+        busyRef.current = false
+        setPhase('gate')
+        return
+      }
+      const id = contestIdRef.current
+      try {
+        await api('POST', `/contests/${id}/proctor/start`, { consent: true })
+      } catch (e) {
+        stream.getTracks().forEach((t) => t.stop())
+        busyRef.current = false
+        setPhase('gate')
+        if (e instanceof ApiError) setErrorCode(e.code)
+        else setErrorCode('proctor_capture_failed')
+        return
+      }
+      busyRef.current = false
+      // If the contest ended while the browser prompt was open, close the session quietly.
+      if (!enabledRef.current) {
+        streamRef.current = stream
+        sessionRef.current = true
+        sessionContestRef.current = id
+        endStream('contest_finished')
+        setPhase('gate')
+        return
+      }
+
+      streamRef.current = stream
+      sessionContestRef.current = id
+      sessionRef.current = true
+      setStoppedWarning(false)
+
+      const video = document.createElement('video')
+      video.muted = true
+      video.playsInline = true
+      video.autoplay = true
+      video.setAttribute('aria-hidden', 'true')
+      video.style.cssText = 'position:fixed;left:-10px;top:-10px;width:1px;height:1px;opacity:0;pointer-events:none'
+      video.srcObject = stream
+      document.body.appendChild(video)
+      videoRef.current = video
+      void video.play().catch(() => setErrorCode('proctor_capture_failed'))
+
+      const track = stream.getVideoTracks()[0]
+      if (track) {
+        track.onended = () => {
+          endStream('screen_stopped')
+          setStoppedWarning(true)
+          setPhase('gate')
+        }
+      }
+      setPhase('active')
+      void sendHeartbeat()
+      firstSnapTimerRef.current = window.setTimeout(() => {
+        void takeSnapshot()
+      }, 1000)
+      const snapMs = Math.max(5, intervalRef.current) * 1000
+      snapTimerRef.current = window.setInterval(() => {
+        void takeSnapshot()
+      }, snapMs)
+      hbTimerRef.current = window.setInterval(() => {
+        void sendHeartbeat()
+      }, 15_000)
+    })()
+  }, [endStream, restartSession, sendHeartbeat, takeSnapshot])
+
+  // Close the stream when the contest stops needing it, the contest changes,
+  // or the page is left.
+  useEffect(() => {
+    setPhase('gate')
+    setStoppedWarning(false)
+    setErrorCode(null)
+    return () => {
+      if (streamRef.current) endStream('page_left')
+    }
+  }, [enabled, contestId, endStream])
+
+  // A reload or navigation away stops the browser stream: tell the server at
+  // once with a keepalive request instead of waiting for the stale sweep.
+  useEffect(() => {
+    const onLeave = () => {
+      if (streamRef.current) {
+        endStream('page_left', true)
+        setPhase('gate')
+        setStoppedWarning(true)
+      }
+    }
+    window.addEventListener('pagehide', onLeave)
+    window.addEventListener('beforeunload', onLeave)
+    return () => {
+      window.removeEventListener('pagehide', onLeave)
+      window.removeEventListener('beforeunload', onLeave)
+    }
+  }, [endStream])
+
+  return {
+    phase,
+    active: enabled && phase === 'active' && sessionRef.current,
+    stoppedWarning,
+    errorCode,
+    start,
+  }
+}

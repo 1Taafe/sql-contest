@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"sort"
 	"strings"
@@ -23,23 +24,25 @@ const (
 )
 
 type contestDTO struct {
-	ID              int64     `json:"id"`
-	Kind            string    `json:"kind"`
-	Title           string    `json:"title"`
-	Description     string    `json:"description"`
-	SchemaID        *int64    `json:"schemaId"`
-	StartsAt        time.Time `json:"startsAt"`
-	EndsAt          time.Time `json:"endsAt"`
-	IsPublished     bool      `json:"isPublished"`
-	MaxAttempts     *int      `json:"maxAttempts"` // per task; null is unlimited
-	VariantsEnabled bool      `json:"variantsEnabled"`
-	Variants        int       `json:"variants"`
-	TaskCount       int       `json:"taskCount"`
-	Participants    int       `json:"participants"`
+	ID                    int64     `json:"id"`
+	Kind                  string    `json:"kind"`
+	Title                 string    `json:"title"`
+	Description           string    `json:"description"`
+	SchemaID              *int64    `json:"schemaId"`
+	StartsAt              time.Time `json:"startsAt"`
+	EndsAt                time.Time `json:"endsAt"`
+	IsPublished           bool      `json:"isPublished"`
+	MaxAttempts           *int      `json:"maxAttempts"` // per task; null is unlimited
+	ProctoringEnabled     bool      `json:"proctoringEnabled"`
+	ProctoringIntervalSec int       `json:"proctoringIntervalSec"`
+	VariantsEnabled       bool      `json:"variantsEnabled"`
+	Variants              int       `json:"variants"`
+	TaskCount             int       `json:"taskCount"`
+	Participants          int       `json:"participants"`
 }
 
 const contestColumns = `c.id, c.kind, c.title, c.description, c.schema_id, c.starts_at, c.ends_at, c.is_published, c.max_attempts,
-	c.variants_enabled,
+	c.proctoring_enabled, c.proctoring_interval_sec, c.variants_enabled,
 	(SELECT count(*) FROM exam_variants v WHERE v.contest_id = c.id),
 	(SELECT count(*) FROM tasks t WHERE t.contest_id = c.id),
 	(SELECT count(DISTINCT r.user_id) FROM results r JOIN users u ON u.id = r.user_id WHERE r.contest_id = c.id AND u.role = 'participant')`
@@ -47,7 +50,7 @@ const contestColumns = `c.id, c.kind, c.title, c.description, c.schema_id, c.sta
 func scanContest(row pgx.Row) (*contestDTO, error) {
 	c := &contestDTO{}
 	return c, row.Scan(&c.ID, &c.Kind, &c.Title, &c.Description, &c.SchemaID, &c.StartsAt, &c.EndsAt, &c.IsPublished, &c.MaxAttempts,
-		&c.VariantsEnabled, &c.Variants, &c.TaskCount, &c.Participants)
+		&c.ProctoringEnabled, &c.ProctoringIntervalSec, &c.VariantsEnabled, &c.Variants, &c.TaskCount, &c.Participants)
 }
 
 func (s *Server) handleContests(w http.ResponseWriter, r *http.Request, u *User) {
@@ -117,7 +120,16 @@ func (s *Server) handleContest(w http.ResponseWriter, r *http.Request, u *User) 
 	}
 	now := time.Now()
 	running := !now.Before(c.StartsAt) && !now.After(c.EndsAt)
-	resp := map[string]any{"now": now, "contest": c}
+	proctorRequired := false
+	if u != nil && u.Role == RoleParticipant && c.ProctoringEnabled && running {
+		fresh, err := s.hasFreshProctorSession(ctx, c.ID, u.ID)
+		if err != nil {
+			internal(w, r, err)
+			return
+		}
+		proctorRequired = !fresh
+	}
+	resp := map[string]any{"now": now, "contest": c, "proctoringRequired": proctorRequired}
 
 	var userID int64
 	if u != nil {
@@ -127,8 +139,9 @@ func (s *Server) handleContest(w http.ResponseWriter, r *http.Request, u *User) 
 	var taskVariantID *int64
 	if u != nil && !u.IsStaff() && c.VariantsEnabled && running {
 		// A variant is fixed at the first opening of the tasks page; the
-		// overview page does not assign one yet.
-		if r.URL.Query().Get("tasks") == "1" {
+		// overview page does not assign one yet. A participant must start
+		// proctoring before the tasks page opens.
+		if r.URL.Query().Get("tasks") == "1" && !proctorRequired {
 			assignedVariant, err = s.ensureExamVariant(ctx, c.ID, u.ID)
 			if errors.Is(err, errNoVariants) {
 				fail(w, http.StatusConflict, "no_variants")
@@ -153,8 +166,8 @@ func (s *Server) handleContest(w http.ResponseWriter, r *http.Request, u *User) 
 
 	var deployed []string
 	var hashes map[string]string
-	canSeeSchema := u.IsStaff() || (u != nil && running)
-	canSeeTasks := u.IsStaff() || (u != nil && running && (!c.VariantsEnabled || assignedVariant != nil))
+	canSeeSchema := u.IsStaff() || (u != nil && running && !proctorRequired)
+	canSeeTasks := u.IsStaff() || (u != nil && running && !proctorRequired && (!c.VariantsEnabled || assignedVariant != nil))
 	if canSeeSchema || canSeeTasks {
 		if c.SchemaID != nil {
 			if hashes, err = s.schemaHashes(ctx, *c.SchemaID); err != nil {
@@ -283,12 +296,20 @@ func (s *Server) handleSchemaImage(w http.ResponseWriter, r *http.Request, u *Us
 	id := pathID(r, "id")
 	var img []byte
 	var mime string
-	// Participants may see the diagram only once a contest using it has started.
+	// Participants may see the diagram only once a contest using it has started,
+	// and only while they have an active screen capture session when that
+	// contest requires proctoring.
 	err := s.db.QueryRow(r.Context(),
 		`SELECT diagram_image, diagram_mime FROM db_schemas d WHERE d.id = $1 AND diagram_image IS NOT NULL
-		   AND ($2 OR EXISTS (SELECT 1 FROM contests c WHERE c.schema_id = d.id AND c.is_published
-		                         AND c.starts_at <= now() AND c.ends_at >= now()))`,
-		id, u.IsStaff()).Scan(&img, &mime)
+		   AND ($2 OR EXISTS (
+		         SELECT 1 FROM contests c
+		          WHERE c.schema_id = d.id AND c.is_published
+		            AND c.starts_at <= now() AND c.ends_at >= now()
+		            AND (NOT c.proctoring_enabled OR EXISTS (
+		                  SELECT 1 FROM proctor_sessions ps
+		                   WHERE ps.contest_id = c.id AND ps.user_id = $3 AND ps.ended_at IS NULL
+		                     AND ps.last_seen_at > now() - ($4 * interval '1 second')))))`,
+		id, u.IsStaff(), u.ID, int(proctorStaleAfter.Seconds())).Scan(&img, &mime)
 	if err != nil {
 		fail(w, http.StatusNotFound, "not_found")
 		return
@@ -466,15 +487,17 @@ func (s *Server) buildLeaderboard(ctx context.Context, id int64) ([]lbTask, []*l
 
 func (s *Server) handleContestSave(w http.ResponseWriter, r *http.Request, u *User) {
 	var q struct {
-		Kind            string    `json:"kind"`
-		Title           string    `json:"title"`
-		Description     string    `json:"description"`
-		SchemaID        *int64    `json:"schemaId"`
-		StartsAt        time.Time `json:"startsAt"`
-		EndsAt          time.Time `json:"endsAt"`
-		IsPublished     bool      `json:"isPublished"`
-		MaxAttempts     *int      `json:"maxAttempts"`
-		VariantsEnabled bool      `json:"variantsEnabled"`
+		Kind                  string    `json:"kind"`
+		Title                 string    `json:"title"`
+		Description           string    `json:"description"`
+		SchemaID              *int64    `json:"schemaId"`
+		StartsAt              time.Time `json:"startsAt"`
+		EndsAt                time.Time `json:"endsAt"`
+		IsPublished           bool      `json:"isPublished"`
+		MaxAttempts           *int      `json:"maxAttempts"`
+		ProctoringEnabled     bool      `json:"proctoringEnabled"`
+		ProctoringIntervalSec int       `json:"proctoringIntervalSec"`
+		VariantsEnabled       bool      `json:"variantsEnabled"`
 	}
 	if !decode(w, r, &q) {
 		return
@@ -482,6 +505,9 @@ func (s *Server) handleContestSave(w http.ResponseWriter, r *http.Request, u *Us
 	q.Title = strings.TrimSpace(q.Title)
 	if q.Kind != KindExam {
 		q.Kind, q.MaxAttempts, q.VariantsEnabled = KindOlympiad, nil, false
+	}
+	if q.ProctoringIntervalSec == 0 {
+		q.ProctoringIntervalSec = 25
 	}
 	switch {
 	case q.Title == "":
@@ -492,6 +518,9 @@ func (s *Server) handleContestSave(w http.ResponseWriter, r *http.Request, u *Us
 		return
 	case q.MaxAttempts != nil && (*q.MaxAttempts < 1 || *q.MaxAttempts > 1000):
 		fail(w, http.StatusBadRequest, "invalid_attempts")
+		return
+	case q.ProctoringIntervalSec < proctorMinIntervalSec || q.ProctoringIntervalSec > proctorMaxIntervalSec:
+		fail(w, http.StatusBadRequest, "invalid_proctoring_interval")
 		return
 	}
 	ctx := r.Context()
@@ -505,9 +534,11 @@ func (s *Server) handleContestSave(w http.ResponseWriter, r *http.Request, u *Us
 	schemaChanged := false
 	if r.Method == http.MethodPost {
 		err = tx.QueryRow(ctx,
-			`INSERT INTO contests (kind, title, description, schema_id, starts_at, ends_at, is_published, max_attempts, variants_enabled, created_by)
-			 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING id`,
-			q.Kind, q.Title, q.Description, q.SchemaID, q.StartsAt, q.EndsAt, q.IsPublished, q.MaxAttempts, q.VariantsEnabled, u.ID).Scan(&id)
+			`INSERT INTO contests (kind, title, description, schema_id, starts_at, ends_at, is_published, max_attempts,
+			                      proctoring_enabled, proctoring_interval_sec, variants_enabled, created_by)
+			 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) RETURNING id`,
+			q.Kind, q.Title, q.Description, q.SchemaID, q.StartsAt, q.EndsAt, q.IsPublished, q.MaxAttempts,
+			q.ProctoringEnabled, q.ProctoringIntervalSec, q.VariantsEnabled, u.ID).Scan(&id)
 		if err == nil && q.VariantsEnabled {
 			_, err = tx.Exec(ctx,
 				`INSERT INTO exam_variants (contest_id, title, position) VALUES ($1, 'Вариант 1', 1)`, id)
@@ -539,8 +570,10 @@ func (s *Server) handleContestSave(w http.ResponseWriter, r *http.Request, u *Us
 					(oldSchema != nil && q.SchemaID != nil && *oldSchema != *q.SchemaID)
 				_, err = tx.Exec(ctx,
 					`UPDATE contests SET kind = $2, title = $3, description = $4, schema_id = $5, starts_at = $6, ends_at = $7,
-					        is_published = $8, max_attempts = $9, variants_enabled = $10 WHERE id = $1`,
-					id, q.Kind, q.Title, q.Description, q.SchemaID, q.StartsAt, q.EndsAt, q.IsPublished, q.MaxAttempts, q.VariantsEnabled)
+					        is_published = $8, max_attempts = $9, proctoring_enabled = $10, proctoring_interval_sec = $11,
+					        variants_enabled = $12 WHERE id = $1`,
+					id, q.Kind, q.Title, q.Description, q.SchemaID, q.StartsAt, q.EndsAt, q.IsPublished, q.MaxAttempts,
+					q.ProctoringEnabled, q.ProctoringIntervalSec, q.VariantsEnabled)
 			}
 			if err == nil && q.VariantsEnabled && !oldVariants && variants == 0 {
 				// Turning variant mode on with existing tasks keeps them in the first variant.
@@ -579,9 +612,13 @@ func (s *Server) handleContestSave(w http.ResponseWriter, r *http.Request, u *Us
 }
 
 func (s *Server) handleContestDelete(w http.ResponseWriter, r *http.Request, _ *User) {
-	if _, err := s.db.Exec(r.Context(), "DELETE FROM contests WHERE id = $1", pathID(r, "id")); err != nil {
+	id := pathID(r, "id")
+	if _, err := s.db.Exec(r.Context(), "DELETE FROM contests WHERE id = $1", id); err != nil {
 		internal(w, r, err)
 		return
+	}
+	if err := s.removeProctorContestFiles(id); err != nil {
+		slog.Warn("cannot remove proctoring files of a deleted contest", "contest", id, "err", err)
 	}
 	s.invalidate()
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})

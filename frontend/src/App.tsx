@@ -20,6 +20,7 @@ import { api } from './api'
 import { useMe, useNotify, useRefreshMe, userName } from './util'
 import ChangePasswordDialog from './components/ChangePasswordDialog'
 import AppearanceDialog from './components/AppearanceDialog'
+import ProctorAlertsBell from './components/ProctorAlertsBell'
 import Home from './pages/Home'
 import { GoogleFinish, Invite, Login, Register, Verify } from './pages/Auth'
 
@@ -155,6 +156,7 @@ function Header() {
               </Menu>
             </>
           )}
+          <ProctorAlertsBell />
           <ThemeToggle />
           <Tooltip title={t('theme.settings')}>
             <IconButton color="inherit" onClick={() => setAppearanceOpen(true)} aria-label={t('theme.settings')}>

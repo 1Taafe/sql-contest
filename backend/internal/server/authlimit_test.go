@@ -155,8 +155,9 @@ func TestSecurityHeaders(t *testing.T) {
 		if strings.Contains(csp, "unsafe-eval") {
 			t.Errorf("CSP allows unsafe-eval: %q", csp)
 		}
-		if !strings.Contains(hd.Get("Permissions-Policy"), "camera=()") {
-			t.Errorf("Permissions-Policy %q", hd.Get("Permissions-Policy"))
+		pp := hd.Get("Permissions-Policy")
+		if !strings.Contains(pp, "camera=()") || !strings.Contains(pp, "display-capture=(self)") {
+			t.Errorf("Permissions-Policy %q", pp)
 		}
 		hsts := hd.Get("Strict-Transport-Security")
 		if tc.hsts && !strings.Contains(hsts, "includeSubDomains") {

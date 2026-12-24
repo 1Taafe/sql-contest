@@ -27,8 +27,13 @@ services:
       REGISTRATION_EMAIL_DOMAINS: ${REGISTRATION_EMAIL_DOMAINS:-}
       GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
       GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
+      # Снимки экрана прокторинга хранятся на диске и удаляются через PROCTOR_RETENTION_DAYS дней после работы.
+      PROCTOR_DATA_DIR: ${PROCTOR_DATA_DIR:-/app/data/proctoring}
+      PROCTOR_RETENTION_DAYS: ${PROCTOR_RETENTION_DAYS:-3}
       TZ: ${TZ:-Europe/Moscow}
       GOMEMLIMIT: 200MiB
+    volumes:
+      - proctor_data:/app/data/proctoring
     depends_on:
       postgres:
         condition: service_healthy
@@ -62,4 +67,5 @@ services:
 
 volumes:
   pgdata:
+  proctor_data:
   oradata:
