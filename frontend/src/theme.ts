@@ -143,8 +143,14 @@ export function createAppTheme(id: ColorThemeId, locale: Localization): Theme {
         light: { palette: paletteOf(def.light) },
         dark: { palette: paletteOf(def.dark) },
       },
-      shape: { borderRadius: 10 },
-      typography: { button: { textTransform: 'none' } },
+      shape: { borderRadius: 12 },
+      typography: {
+        button: { textTransform: 'none', fontWeight: 600 },
+        h4: { fontWeight: 700, letterSpacing: '-0.02em' },
+        h5: { fontWeight: 700, letterSpacing: '-0.015em' },
+        h6: { fontWeight: 600, letterSpacing: '-0.01em' },
+        subtitle1: { fontWeight: 600 },
+      },
       components: {
         MuiCssBaseline: {
           styleOverrides: {
@@ -152,19 +158,105 @@ export function createAppTheme(id: ColorThemeId, locale: Localization): Theme {
             // horizontal scrollbar. A stable vertical scrollbar also keeps
             // modal scroll lock from shifting the header and content left.
             html: { overflowX: 'clip', overflowY: 'scroll' },
-            body: { overflowX: 'clip' },
+            body: {
+              overflowX: 'clip',
+              WebkitFontSmoothing: 'antialiased',
+              MozOsxFontSmoothing: 'grayscale',
+            },
+            '@keyframes pageIn': {
+              from: { opacity: 0 },
+              to: { opacity: 1 },
+            },
+            '@keyframes fadeUp': {
+              from: { opacity: 0, transform: 'translateY(8px)' },
+              to: { opacity: 1, transform: 'none' },
+            },
+            '@keyframes pulseSoft': {
+              '0%, 100%': { opacity: 1, transform: 'scale(1)' },
+              '50%': { opacity: 0.45, transform: 'scale(0.82)' },
+            },
+            '@media (prefers-reduced-motion: reduce)': {
+              '*, *::before, *::after': {
+                animationDuration: '0.01ms !important',
+                animationIterationCount: '1 !important',
+                animationDelay: '0s !important',
+                transitionDuration: '0.01ms !important',
+                scrollBehavior: 'auto !important',
+              },
+            },
           },
         },
         MuiButton: {
           styleOverrides: {
             // Keep labels on one line and the same height in action rows; the
             // row wraps as a whole instead of squeezing individual buttons.
-            root: { whiteSpace: 'nowrap', flexShrink: 0 },
+            root: {
+              whiteSpace: 'nowrap',
+              flexShrink: 0,
+              borderRadius: 10,
+              transition: 'background-color 180ms ease, border-color 180ms ease, box-shadow 180ms ease, transform 140ms ease',
+              '&:active': { transform: 'translateY(1px)' },
+            },
           },
         },
         MuiIconButton: {
           styleOverrides: {
-            root: { flexShrink: 0 },
+            root: {
+              flexShrink: 0,
+              transition: 'background-color 180ms ease, color 180ms ease, transform 140ms ease',
+              '&:active': { transform: 'scale(0.94)' },
+            },
+          },
+        },
+        MuiCard: {
+          styleOverrides: {
+            root: { borderRadius: 16 },
+          },
+        },
+        MuiPaper: {
+          styleOverrides: {
+            root: { backgroundImage: 'none' },
+          },
+        },
+        MuiDialog: {
+          styleOverrides: {
+            paper: { borderRadius: 16 },
+          },
+        },
+        MuiPopover: {
+          styleOverrides: {
+            paper: { borderRadius: 12 },
+          },
+        },
+        MuiAlert: {
+          styleOverrides: {
+            root: { borderRadius: 12, animation: 'fadeUp 200ms ease-out both' },
+          },
+        },
+        MuiChip: {
+          styleOverrides: {
+            root: { fontWeight: 500 },
+          },
+        },
+        MuiTab: {
+          styleOverrides: {
+            root: {
+              minHeight: 46,
+              fontWeight: 600,
+              borderRadius: '10px 10px 0 0',
+              transition: 'color 180ms ease, background-color 180ms ease',
+              '&:hover': { backgroundColor: 'action.hover' },
+            },
+          },
+        },
+        MuiTabs: {
+          styleOverrides: {
+            indicator: { height: 3, borderRadius: '3px 3px 0 0' },
+          },
+        },
+        MuiTooltip: {
+          styleOverrides: {
+            tooltip: { borderRadius: 8, padding: '6px 10px', fontSize: 12 },
           },
         },
         MuiTablePagination: {

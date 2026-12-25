@@ -122,6 +122,14 @@ function Header() {
   const [adminMenu, setAdminMenu] = useState<HTMLElement | null>(null)
   const [passwordOpen, setPasswordOpen] = useState(false)
   const [appearanceOpen, setAppearanceOpen] = useState(false)
+  const [scrolled, setScrolled] = useState(false)
+
+  useEffect(() => {
+    const onScroll = () => setScrolled(window.scrollY > 4)
+    onScroll()
+    window.addEventListener('scroll', onScroll, { passive: true })
+    return () => window.removeEventListener('scroll', onScroll)
+  }, [])
 
   const logout = async () => {
     setUserMenu(null)
@@ -135,18 +143,44 @@ function Header() {
   }
 
   return (
-    <AppBar position="sticky" elevation={0} sx={{ borderBottom: 1, borderColor: 'divider' }}>
+    <AppBar
+      position="sticky"
+      elevation={0}
+      sx={{
+        borderBottom: 1,
+        borderColor: 'divider',
+        boxShadow: scrolled ? '0 10px 28px -22px rgba(0, 0, 0, 0.55)' : 'none',
+        transition: 'box-shadow 200ms ease',
+      }}
+    >
       {/* The bar spans the window; its content lines up with the page content
           (the same container as in AppLayout: width and side gutters). */}
       <Container maxWidth="xl">
-        <Toolbar disableGutters sx={{ gap: { xs: 0.25, sm: 1 } }}>
-          <StorageIcon />
+        <Toolbar disableGutters sx={{ gap: { xs: 0.5, sm: 1 } }}>
+          <Box
+            sx={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              width: 34,
+              height: 34,
+              borderRadius: 2,
+              border: 1,
+              borderColor: 'rgba(255, 255, 255, 0.18)',
+              bgcolor: 'rgba(255, 255, 255, 0.12)',
+              color: 'inherit',
+              flexShrink: 0,
+            }}
+          >
+            <StorageIcon sx={{ fontSize: 20 }} />
+          </Box>
           <Typography
             variant="h6"
             component={RouterLink}
             to="/"
             sx={{
               color: 'inherit', textDecoration: 'none', flexGrow: 1, flexShrink: 1, minWidth: 0,
+              fontWeight: 700, letterSpacing: '-0.01em',
               whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
             }}
           >
@@ -350,11 +384,13 @@ function AppLayout() {
           minHeight: { xs: 'calc(100dvh - 56px)', sm: 'calc(100dvh - 64px)' },
         }}
       >
-        <Suspense fallback={<Loading />}>
-          <PageBoundary resetKey={location.key}>
-            <Outlet />
-          </PageBoundary>
-        </Suspense>
+        <Box key={location.pathname} sx={{ animation: 'pageIn 240ms cubic-bezier(0.2, 0.7, 0.2, 1) both' }}>
+          <Suspense fallback={<Loading />}>
+            <PageBoundary resetKey={location.key}>
+              <Outlet />
+            </PageBoundary>
+          </Suspense>
+        </Box>
       </Container>
       <Footer />
     </Box>

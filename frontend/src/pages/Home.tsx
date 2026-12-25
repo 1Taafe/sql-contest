@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { Link as RouterLink } from 'react-router-dom'
 import { Alert, Box, Card, CardActionArea, CardContent, Chip, Container, Stack, Tab, Tabs, Typography } from '@mui/material'
+import ArrowForwardRoundedIcon from '@mui/icons-material/ArrowForwardRounded'
 import EventIcon from '@mui/icons-material/Event'
 import GroupIcon from '@mui/icons-material/Group'
 import AssignmentIcon from '@mui/icons-material/Assignment'
@@ -11,24 +12,90 @@ import { contestState, errorText, useFormat, useNow, type ContestState } from '.
 import { Loading } from '../App'
 import LogoBackdrop from '../components/LogoBackdrop'
 
-function ContestCard({ contest, state, now }: { contest: Contest; state: ContestState; now: number }) {
+function ContestCard({ contest, state, now, index }: { contest: Contest; state: ContestState; now: number; index: number }) {
   const { t } = useTranslation()
   const fmt = useFormat()
   return (
-    <Card variant="outlined" sx={state === 'running' ? { borderColor: 'success.main', borderWidth: 2 } : undefined}>
-      <CardActionArea component={RouterLink} to={`/contests/${contest.id}`} sx={{ height: '100%' }}>
-        <CardContent>
+    <Card
+      variant="outlined"
+      sx={{
+        height: '100%',
+        position: 'relative',
+        overflow: 'hidden',
+        display: 'flex',
+        flexDirection: 'column',
+        borderColor: state === 'running' ? 'success.main' : 'divider',
+        borderWidth: state === 'running' ? 1.5 : 1,
+        animation: 'fadeUp 300ms cubic-bezier(0.2, 0.7, 0.2, 1) both',
+        animationDelay: `${Math.min(index, 8) * 45}ms`,
+        transition: 'transform 200ms ease, box-shadow 200ms ease, border-color 200ms ease',
+        '&:hover': {
+          transform: 'translateY(-3px)',
+          boxShadow: state === 'running' ? '0 16px 32px -22px var(--mui-palette-success-main)' : 4,
+          borderColor: state === 'running' ? 'success.main' : 'primary.main',
+        },
+      }}
+    >
+      {state === 'running' && (
+        <Box
+          sx={{
+            position: 'absolute',
+            inset: '0 0 auto 0',
+            height: 3,
+            background: 'linear-gradient(90deg, var(--mui-palette-success-main), var(--mui-palette-primary-main))',
+          }}
+        />
+      )}
+      <CardActionArea component={RouterLink} to={`/contests/${contest.id}`} sx={{ height: '100%', display: 'flex', alignItems: 'stretch' }}>
+        <CardContent sx={{ p: 2.5, pb: 2.25, width: '100%' }}>
           <Stack direction="row" spacing={1} sx={{ alignItems: 'flex-start', mb: 1 }}>
-            <Typography variant="h6" sx={{ flexGrow: 1, lineHeight: 1.3 }}>
+            <Typography
+              variant="h6"
+              sx={{
+                flexGrow: 1,
+                lineHeight: 1.3,
+                transition: 'color 180ms ease',
+                '.MuiCardActionArea-root:hover &': { color: 'primary.main' },
+              }}
+            >
               {contest.title}
             </Typography>
             {!contest.isPublished && <Chip size="small" label={t('contest.draft')} />}
+            <ArrowForwardRoundedIcon
+              fontSize="small"
+              sx={{
+                mt: '2px',
+                flexShrink: 0,
+                color: 'text.disabled',
+                transition: 'transform 180ms ease, color 180ms ease',
+                '.MuiCardActionArea-root:hover &': { transform: 'translateX(3px)', color: 'primary.main' },
+              }}
+            />
           </Stack>
           {state === 'running' && (
-            <Chip color="success" size="small" sx={{ mb: 1 }} label={t('contest.endsIn', { left: fmt.left(new Date(contest.endsAt).getTime() - now) })} />
+            <Chip
+              color="success"
+              size="small"
+              sx={{ mb: 1.5, '& .MuiChip-label': { display: 'inline-flex', alignItems: 'center', gap: 0.75 } }}
+              label={
+                <>
+                  <Box
+                    component="span"
+                    sx={{
+                      width: 6,
+                      height: 6,
+                      borderRadius: '50%',
+                      bgcolor: 'currentColor',
+                      animation: 'pulseSoft 1.8s ease-in-out infinite',
+                    }}
+                  />
+                  {t('contest.endsIn', { left: fmt.left(new Date(contest.endsAt).getTime() - now) })}
+                </>
+              }
+            />
           )}
           {state === 'upcoming' && (
-            <Chip color="info" size="small" sx={{ mb: 1 }} label={t('contest.startsIn', { left: fmt.left(new Date(contest.startsAt).getTime() - now) })} />
+            <Chip color="info" size="small" sx={{ mb: 1.5 }} label={t('contest.startsIn', { left: fmt.left(new Date(contest.startsAt).getTime() - now) })} />
           )}
           <Stack spacing={0.5} sx={{ color: 'text.secondary' }}>
             <Stack direction="row" spacing={1} sx={{ alignItems: 'flex-start' }}>
@@ -111,12 +178,20 @@ function KindSection({ kind, contests, now }: { kind: ContestKind; contests: Con
         .filter((state) => groups[state].length > 0)
         .map((state) => (
           <Box key={state}>
-            <Typography variant="h6" color="text.secondary" sx={{ mb: 1.5 }}>
-              {t(`home.${state}`)}
-            </Typography>
+            <Stack direction="row" spacing={1} sx={{ alignItems: 'center', mb: 1.5 }}>
+              <Typography variant="h6" color="text.secondary">
+                {t(`home.${state}`)}
+              </Typography>
+              <Chip
+                size="small"
+                variant="outlined"
+                label={groups[state].length}
+                sx={{ color: 'text.secondary', borderColor: 'divider', height: 22, minWidth: 28 }}
+              />
+            </Stack>
             <Box sx={{ display: 'grid', gap: 2, gridTemplateColumns: 'repeat(auto-fill, minmax(min(100%, 320px), 1fr))' }}>
-              {groups[state].map((c) => (
-                <ContestCard key={c.id} contest={c} state={state} now={now} />
+              {groups[state].map((c, i) => (
+                <ContestCard key={c.id} contest={c} state={state} now={now} index={i} />
               ))}
             </Box>
           </Box>

@@ -88,8 +88,15 @@ export default function Leaderboard({ contestId, live, canExport, onCellClick }:
           </Menu>
         </Box>
       )}
-      <TableContainer component={Paper} variant="outlined" sx={{ maxHeight: 'calc(100vh - 260px)' }}>
-        <Table size="small" stickyHeader>
+      <TableContainer component={Paper} variant="outlined" sx={{ maxHeight: 'calc(100vh - 260px)', borderRadius: 2.5 }}>
+        <Table
+          size="small"
+          stickyHeader
+          sx={{
+            '& td, & th': { fontVariantNumeric: 'tabular-nums' },
+            '& th': { fontWeight: 600, color: 'text.secondary' },
+          }}
+        >
           <TableHead>
             <TableRow>
               <TableCell align="right" sx={{ width: '1%' }}>
@@ -124,7 +131,33 @@ export default function Leaderboard({ contestId, live, canExport, onCellClick }:
           <TableBody>
             {rows.map((row) => (
               <TableRow key={row.userId} hover selected={row.userId === user?.id}>
-                <TableCell align="right">{row.place}</TableCell>
+                <TableCell align="right">
+                  {row.place <= 3 ? (
+                    <Box
+                      component="span"
+                      sx={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        width: 24,
+                        height: 24,
+                        borderRadius: '50%',
+                        fontSize: 12.5,
+                        fontWeight: 700,
+                        color: row.place === 1 ? 'warning.main' : row.place === 2 ? 'text.primary' : 'secondary.main',
+                        bgcolor: 'action.hover',
+                        border: 1,
+                        borderColor: 'divider',
+                      }}
+                    >
+                      {row.place}
+                    </Box>
+                  ) : (
+                    <Box component="span" sx={{ color: 'text.secondary' }}>
+                      {row.place}
+                    </Box>
+                  )}
+                </TableCell>
                 <TableCell sx={{ fontWeight: row.userId === user?.id ? 600 : undefined }}>{row.name}</TableCell>
                 <TableCell>{row.group}</TableCell>
                 <TableCell align="center">{row.course ?? ''}</TableCell>

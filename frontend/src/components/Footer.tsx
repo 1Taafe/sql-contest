@@ -1,4 +1,7 @@
 import { Box, Container, Typography } from '@mui/material'
+import pkg from '../../package.json'
+
+const APP_VERSION = pkg.version.replace(/\.0$/, '')
 
 /** A quiet footer shown at the bottom of every layout page. */
 export default function Footer() {
@@ -23,6 +26,12 @@ export default function Footer() {
             Dmitry Zayankovsky
           </Box>{' '}
           2026
+          <Box component="span" sx={{ mx: 0.75, opacity: 0.5 }}>
+            ·
+          </Box>
+          <Box component="span" sx={{ color: 'text.primary', fontWeight: 600 }}>
+            v{APP_VERSION}
+          </Box>
         </Typography>
       </Container>
     </Box>
