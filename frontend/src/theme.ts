@@ -146,6 +146,15 @@ export function createAppTheme(id: ColorThemeId, locale: Localization): Theme {
       shape: { borderRadius: 10 },
       typography: { button: { textTransform: 'none' } },
       components: {
+        MuiCssBaseline: {
+          styleOverrides: {
+            // Clip a stray wide element so it cannot create a page-level
+            // horizontal scrollbar. A stable vertical scrollbar also keeps
+            // modal scroll lock from shifting the header and content left.
+            html: { overflowX: 'clip', overflowY: 'scroll' },
+            body: { overflowX: 'clip' },
+          },
+        },
         MuiButton: {
           styleOverrides: {
             // Keep labels on one line and the same height in action rows; the

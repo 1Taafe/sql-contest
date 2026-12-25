@@ -98,6 +98,11 @@ type myResult struct {
 	Comment string `json:"comment,omitempty"`
 }
 
+type resetMessageDTO struct {
+	Message   string    `json:"message"`
+	CreatedAt time.Time `json:"createdAt"`
+}
+
 type schemaInfo struct {
 	ID       int64    `json:"id"`
 	Name     string   `json:"name"`
@@ -120,8 +125,34 @@ func (s *Server) handleContest(w http.ResponseWriter, r *http.Request, u *User) 
 	}
 	now := time.Now()
 	running := !now.Before(c.StartsAt) && !now.After(c.EndsAt)
+	resp := map[string]any{"now": now, "contest": c}
+
+	var userID int64
+	var blocked bool
+	if u != nil {
+		userID = u.ID
+		var reset resetMessageDTO
+		err := s.db.QueryRow(ctx,
+			`SELECT message, created_at FROM result_resets
+			 WHERE contest_id = $1 AND user_id = $2 ORDER BY id DESC LIMIT 1`, c.ID, userID).
+			Scan(&reset.Message, &reset.CreatedAt)
+		switch {
+		case err == nil:
+			blocked = true
+			resp["resetMessage"] = reset
+			if !u.IsStaff() {
+				resp["participationBlocked"] = true
+			}
+		case !errors.Is(err, pgx.ErrNoRows):
+			internal(w, r, err)
+			return
+		}
+	}
+	if blocked && u.IsStaff() {
+		blocked = false // only participants are blocked by a reset
+	}
 	proctorRequired := false
-	if u != nil && u.Role == RoleParticipant && c.ProctoringEnabled && running {
+	if u != nil && u.Role == RoleParticipant && c.ProctoringEnabled && running && !blocked {
 		fresh, err := s.hasFreshProctorSession(ctx, c.ID, u.ID)
 		if err != nil {
 			internal(w, r, err)
@@ -129,15 +160,11 @@ func (s *Server) handleContest(w http.ResponseWriter, r *http.Request, u *User) 
 		}
 		proctorRequired = !fresh
 	}
-	resp := map[string]any{"now": now, "contest": c, "proctoringRequired": proctorRequired}
+	resp["proctoringRequired"] = proctorRequired
 
-	var userID int64
-	if u != nil {
-		userID = u.ID
-	}
 	var assignedVariant *examVariantDTO
 	var taskVariantID *int64
-	if u != nil && !u.IsStaff() && c.VariantsEnabled && running {
+	if u != nil && !u.IsStaff() && c.VariantsEnabled && running && !blocked {
 		// A variant is fixed at the first opening of the tasks page; the
 		// overview page does not assign one yet. A participant must start
 		// proctoring before the tasks page opens.
@@ -166,8 +193,8 @@ func (s *Server) handleContest(w http.ResponseWriter, r *http.Request, u *User) 
 
 	var deployed []string
 	var hashes map[string]string
-	canSeeSchema := u.IsStaff() || (u != nil && running && !proctorRequired)
-	canSeeTasks := u.IsStaff() || (u != nil && running && !proctorRequired && (!c.VariantsEnabled || assignedVariant != nil))
+	canSeeSchema := u.IsStaff() || (u != nil && running && !proctorRequired && !blocked)
+	canSeeTasks := u.IsStaff() || (u != nil && running && !proctorRequired && !blocked && (!c.VariantsEnabled || assignedVariant != nil))
 	if canSeeSchema || canSeeTasks {
 		if c.SchemaID != nil {
 			if hashes, err = s.schemaHashes(ctx, *c.SchemaID); err != nil {
@@ -292,19 +319,30 @@ func hashDBMS(hashes map[string]string) []string {
 	return out
 }
 
+// participationBlocked reports whether staff reset the participant's results
+// in the contest, which ends their participation there.
+func (s *Server) participationBlocked(ctx context.Context, contestID, userID int64) (bool, error) {
+	var blocked bool
+	err := s.db.QueryRow(ctx,
+		"SELECT EXISTS (SELECT 1 FROM result_resets WHERE contest_id = $1 AND user_id = $2)",
+		contestID, userID).Scan(&blocked)
+	return blocked, err
+}
+
 func (s *Server) handleSchemaImage(w http.ResponseWriter, r *http.Request, u *User) {
 	id := pathID(r, "id")
 	var img []byte
 	var mime string
-	// Participants may see the diagram only once a contest using it has started,
-	// and only while they have an active screen capture session when that
-	// contest requires proctoring.
+	// Participants may see the diagram only while a contest using it is
+	// running, they have not been removed from it, and they have an active
+	// screen capture session when that contest requires proctoring.
 	err := s.db.QueryRow(r.Context(),
 		`SELECT diagram_image, diagram_mime FROM db_schemas d WHERE d.id = $1 AND diagram_image IS NOT NULL
 		   AND ($2 OR EXISTS (
 		         SELECT 1 FROM contests c
 		          WHERE c.schema_id = d.id AND c.is_published
 		            AND c.starts_at <= now() AND c.ends_at >= now()
+		            AND NOT EXISTS (SELECT 1 FROM result_resets rr WHERE rr.contest_id = c.id AND rr.user_id = $3)
 		            AND (NOT c.proctoring_enabled OR EXISTS (
 		                  SELECT 1 FROM proctor_sessions ps
 		                   WHERE ps.contest_id = c.id AND ps.user_id = $3 AND ps.ended_at IS NULL

@@ -77,8 +77,7 @@ export default function Home() {
         sx={{
           mt: -3,
           mb: 3,
-          width: '100vw',
-          ml: 'calc(50% - 50vw)',
+          mx: { xs: -2, sm: -3 },
           bgcolor: 'background.paper',
           borderBottom: 1,
           borderColor: 'divider',

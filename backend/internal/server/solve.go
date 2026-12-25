@@ -175,6 +175,17 @@ func (s *Server) taskForUser(w http.ResponseWriter, r *http.Request, u *User, su
 		fail(w, http.StatusForbidden, "profile_incomplete")
 	case u.IsStaff():
 		return t
+	}
+	blocked, err := s.participationBlocked(r.Context(), t.ContestID, u.ID)
+	if err != nil {
+		internal(w, r, err)
+		return nil
+	}
+	if blocked {
+		fail(w, http.StatusForbidden, "participation_blocked")
+		return nil
+	}
+	switch {
 	case now.Before(t.StartsAt):
 		fail(w, http.StatusForbidden, "contest_not_started")
 	case now.After(t.EndsAt):
@@ -526,6 +537,24 @@ func (s *Server) handleSubmit(w http.ResponseWriter, r *http.Request, u *User) {
 		return
 	}
 	defer tx.Rollback(ctx)
+	// A reset and a submission of the same participant are serialized: a
+	// submission either lands before the reset is zeroed, or is rejected.
+	if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+		fmt.Sprintf("reset:%d:%d", t.ContestID, u.ID)); err != nil {
+		internal(w, r, err)
+		return
+	}
+	var blocked bool
+	if err := tx.QueryRow(ctx,
+		"SELECT EXISTS (SELECT 1 FROM result_resets WHERE contest_id = $1 AND user_id = $2)",
+		t.ContestID, u.ID).Scan(&blocked); err != nil {
+		internal(w, r, err)
+		return
+	}
+	if blocked {
+		fail(w, http.StatusForbidden, "participation_blocked")
+		return
+	}
 	if t.MaxAttempts != nil {
 		// Recount under a lock: the attempts must not be exceeded whatever happens.
 		if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", fmt.Sprintf("attempts:%d:%d", t.ID, u.ID)); err != nil {
@@ -619,6 +648,17 @@ func (s *Server) handleMySubmissions(w http.ResponseWriter, r *http.Request, u *
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			internal(w, r, err)
 			return
+		}
+		if err == nil {
+			blocked, err := s.participationBlocked(r.Context(), contestID, u.ID)
+			if err != nil {
+				internal(w, r, err)
+				return
+			}
+			if blocked {
+				fail(w, http.StatusForbidden, "participation_blocked")
+				return
+			}
 		}
 		if err == nil && proctoring {
 			now := time.Now()

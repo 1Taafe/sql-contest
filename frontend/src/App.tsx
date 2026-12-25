@@ -173,7 +173,7 @@ function Header() {
                   <SettingsIcon />
                 </IconButton>
               </Tooltip>
-              <Menu anchorEl={adminMenu} open={!!adminMenu} onClose={() => setAdminMenu(null)}>
+              <Menu disableScrollLock anchorEl={adminMenu} open={!!adminMenu} onClose={() => setAdminMenu(null)}>
                 {adminLinks.map(([to, key]) => (
                   <MenuItem key={to} component={RouterLink} to={to} onClick={() => setAdminMenu(null)}>
                     {t(key)}
@@ -209,7 +209,7 @@ function Header() {
                   {user.lastName} {user.firstName}
                 </Box>
               </Button>
-              <Menu anchorEl={userMenu} open={!!userMenu} onClose={() => setUserMenu(null)}>
+              <Menu disableScrollLock anchorEl={userMenu} open={!!userMenu} onClose={() => setUserMenu(null)}>
                 <Box sx={{ px: 2, py: 1 }}>
                   <Typography variant="subtitle2">{userName(user)}</Typography>
                   {user.email && (

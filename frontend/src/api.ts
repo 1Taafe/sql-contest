@@ -189,6 +189,10 @@ export interface ContestDetail {
   variant?: ExamVariant
   /** A participant must start screen capture before tasks and the schema open. */
   proctoringRequired?: boolean
+  /** Staff reset this participant's results; further participation is closed. */
+  participationBlocked?: boolean
+  /** Latest message left by staff when resetting this participant's results. */
+  resetMessage?: { message: string; createdAt: string }
 }
 
 export interface ProctorSession {

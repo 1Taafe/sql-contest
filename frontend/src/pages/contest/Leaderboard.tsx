@@ -1,13 +1,17 @@
 import { useState } from 'react'
-import { Alert, Box, Button, ListItemIcon, ListItemText, Menu, MenuItem, Paper, Table, TableBody, TableCell, TableContainer, TableHead, TableRow, Tooltip, Typography } from '@mui/material'
+import {
+  Alert, Box, Button, Dialog, DialogActions, DialogContent, DialogTitle, IconButton, ListItemIcon, ListItemText, Menu, MenuItem, Paper, Stack,
+  Table, TableBody, TableCell, TableContainer, TableHead, TableRow, TextField, Tooltip, Typography,
+} from '@mui/material'
 import DescriptionIcon from '@mui/icons-material/Description'
 import DownloadIcon from '@mui/icons-material/Download'
 import PictureAsPdfIcon from '@mui/icons-material/PictureAsPdf'
+import RestartAltIcon from '@mui/icons-material/RestartAlt'
 import TableChartIcon from '@mui/icons-material/TableChart'
-import { useQuery } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
-import { get, type LeaderboardData } from '../../api'
-import { errorText, useMe } from '../../util'
+import { api, get, type LeaderboardData } from '../../api'
+import { errorText, useMe, useNotify } from '../../util'
 import { Loading } from '../../App'
 
 const formats = [
@@ -29,8 +33,27 @@ interface Props {
 
 export default function Leaderboard({ contestId, live, canExport, onCellClick }: Props) {
   const { t } = useTranslation()
+  const qc = useQueryClient()
+  const { notify, fail } = useNotify()
   const [menu, setMenu] = useState<HTMLElement | null>(null)
-  const { user } = useMe()
+  const [resetTarget, setResetTarget] = useState<{ userId: number; name: string } | null>(null)
+  const [resetMessage, setResetMessage] = useState('')
+  const { user, isStaff } = useMe()
+  const reset = useMutation({
+    mutationFn: () =>
+      api<{ ok: boolean }>('POST', `/contests/${contestId}/results/${resetTarget!.userId}/reset`, {
+        message: resetMessage.trim(),
+      }),
+    onSuccess: () => {
+      notify(t('sub.resetDone', { name: resetTarget?.name ?? '' }))
+      setResetTarget(null)
+      setResetMessage('')
+      void qc.invalidateQueries({ queryKey: ['leaderboard', contestId] })
+      void qc.invalidateQueries({ queryKey: ['submissions', contestId] })
+      void qc.invalidateQueries({ queryKey: ['contest', String(contestId)] })
+    },
+    onError: fail,
+  })
   const q = useQuery({
     queryKey: ['leaderboard', contestId],
     queryFn: () => get<LeaderboardData>(`/contests/${contestId}/leaderboard`),
@@ -49,7 +72,7 @@ export default function Leaderboard({ contestId, live, canExport, onCellClick }:
           <Button size="small" variant="outlined" startIcon={<DownloadIcon />} onClick={(e) => setMenu(e.currentTarget)}>
             {t('lb.export')}
           </Button>
-          <Menu anchorEl={menu} open={!!menu} onClose={() => setMenu(null)}>
+          <Menu disableScrollLock anchorEl={menu} open={!!menu} onClose={() => setMenu(null)}>
             {formats.map(([format, icon]) => (
               <MenuItem
                 key={format}
@@ -95,6 +118,7 @@ export default function Leaderboard({ contestId, live, canExport, onCellClick }:
                   </Typography>
                 )}
               </TableCell>
+              {isStaff && <TableCell />}
             </TableRow>
           </TableHead>
           <TableBody>
@@ -132,6 +156,23 @@ export default function Leaderboard({ contestId, live, canExport, onCellClick }:
                     <span>{row.total}</span>
                   </Tooltip>
                 </TableCell>
+                {isStaff && (
+                  <TableCell align="right" sx={{ whiteSpace: 'nowrap' }}>
+                    <Tooltip title={t('sub.reset')}>
+                      <IconButton
+                        size="small"
+                        color="error"
+                        aria-label={t('sub.reset')}
+                        onClick={() => {
+                          setResetMessage('')
+                          setResetTarget({ userId: row.userId, name: row.name })
+                        }}
+                      >
+                        <RestartAltIcon fontSize="small" />
+                      </IconButton>
+                    </Tooltip>
+                  </TableCell>
+                )}
               </TableRow>
             ))}
           </TableBody>
@@ -140,6 +181,34 @@ export default function Leaderboard({ contestId, live, canExport, onCellClick }:
       <Typography variant="caption" color="text.secondary">
         {t('lb.legend')}
       </Typography>
+      <Dialog open={!!resetTarget} onClose={reset.isPending ? undefined : () => setResetTarget(null)} maxWidth="sm" fullWidth>
+        <DialogTitle>{t('sub.resetTitle', { name: resetTarget?.name ?? '' })}</DialogTitle>
+        <DialogContent dividers>
+          <Stack spacing={2}>
+            <Alert severity="warning">{t('sub.resetWarning')}</Alert>
+            <TextField
+              autoFocus
+              required
+              multiline
+              minRows={3}
+              maxRows={8}
+              label={t('sub.resetMessage')}
+              value={resetMessage}
+              onChange={(e) => setResetMessage(e.target.value)}
+              helperText={t('sub.resetMessageHint')}
+              slotProps={{ htmlInput: { maxLength: 1000 } }}
+            />
+          </Stack>
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setResetTarget(null)} disabled={reset.isPending}>
+            {t('common.cancel')}
+          </Button>
+          <Button color="error" variant="contained" disabled={reset.isPending || resetMessage.trim() === ''} onClick={() => reset.mutate()}>
+            {t('sub.resetConfirm')}
+          </Button>
+        </DialogActions>
+      </Dialog>
     </Box>
   )
 }

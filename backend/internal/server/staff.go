@@ -3,12 +3,15 @@ package server
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
+	"log/slog"
 	"math"
 	"net/http"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 
@@ -186,6 +189,87 @@ func (s *Server) handleGrade(w http.ResponseWriter, r *http.Request, u *User) {
 	}
 	s.lbCache.Delete(contestID)
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+// handleResetParticipantResults zeroes all results of one participant in a
+// contest and ends their participation there. Submissions stay for the jury,
+// results keep zero scores with the staff comment, and the participant sees
+// the message on the contest page.
+func (s *Server) handleResetParticipantResults(w http.ResponseWriter, r *http.Request, u *User) {
+	var q struct {
+		Message string `json:"message"`
+	}
+	if !decodeLimit(w, r, &q, 4096) {
+		return
+	}
+	message := strings.TrimSpace(q.Message)
+	if message == "" {
+		fail(w, http.StatusBadRequest, "reset_message_required")
+		return
+	}
+	if utf8.RuneCountInString(message) > 1000 {
+		fail(w, http.StatusBadRequest, "reset_message_too_long")
+		return
+	}
+	ctx := r.Context()
+	contestID, userID := pathID(r, "id"), pathID(r, "userId")
+	var exists bool
+	if err := s.db.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM contests WHERE id = $1)", contestID).Scan(&exists); err != nil {
+		internal(w, r, err)
+		return
+	}
+	if !exists {
+		fail(w, http.StatusNotFound, "not_found")
+		return
+	}
+	var role string
+	err := s.db.QueryRow(ctx, "SELECT role FROM users WHERE id = $1", userID).Scan(&role)
+	if errors.Is(err, pgx.ErrNoRows) || (err == nil && (role != RoleParticipant || userID == u.ID)) {
+		fail(w, http.StatusNotFound, "not_found")
+		return
+	}
+	if err != nil {
+		internal(w, r, err)
+		return
+	}
+	tx, err := s.db.Begin(ctx)
+	if err != nil {
+		internal(w, r, err)
+		return
+	}
+	defer tx.Rollback(ctx)
+	// Serialize with submissions: a submission already running finishes and is
+	// zeroed, while a later one sees the reset and is rejected.
+	if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+		fmt.Sprintf("reset:%d:%d", contestID, userID)); err != nil {
+		internal(w, r, err)
+		return
+	}
+	results, err := tx.Exec(ctx,
+		`UPDATE results
+		    SET auto_score = 0, manual_score = 0, comment = $3, graded_by = $4, graded_at = now()
+		  WHERE contest_id = $1 AND user_id = $2`,
+		contestID, userID, message, u.ID)
+	if err != nil {
+		internal(w, r, err)
+		return
+	}
+	if _, err := tx.Exec(ctx,
+		"INSERT INTO result_resets (contest_id, user_id, message, created_by) VALUES ($1, $2, $3, $4)",
+		contestID, userID, message, u.ID); err != nil {
+		internal(w, r, err)
+		return
+	}
+	if err := tx.Commit(ctx); err != nil {
+		internal(w, r, err)
+		return
+	}
+	s.lbCache.Delete(contestID)
+	slog.Info("participant results reset", "contest", contestID, "user", userID, "by", u.ID,
+		"results", results.RowsAffected())
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok": true, "zeroedResults": results.RowsAffected(),
+	})
 }
 
 // --- plagiarism report ---

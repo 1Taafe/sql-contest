@@ -1,6 +1,6 @@
 import { useEffect } from 'react'
 import { Link as RouterLink, useNavigate, useParams } from 'react-router-dom'
-import { Alert, Button, Chip, Paper, Stack, Tab, Tabs, Typography } from '@mui/material'
+import { Alert, AlertTitle, Button, Chip, Paper, Stack, Tab, Tabs, Typography } from '@mui/material'
 import EditIcon from '@mui/icons-material/Edit'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
@@ -34,9 +34,10 @@ export default function ContestPage() {
   const contest = q.data?.contest
   const state = contest ? contestState(contest, now) : 'upcoming'
   const isParticipant = user?.role === 'participant'
+  const blocked = !!q.data?.participationBlocked
   const proctor = useProctorCapture(
     Number(id) || 0,
-    isParticipant && !!contest && contest.proctoringEnabled && state === 'running',
+    isParticipant && !!contest && !blocked && contest.proctoringEnabled && state === 'running',
     contest?.proctoringIntervalSec ?? 25,
   )
 
@@ -67,13 +68,13 @@ export default function ContestPage() {
   // Finished contests hide the tasks from participants and guests.
   const tabs = [
     'overview',
-    ...(isStaff || state !== 'finished' ? ['tasks'] : []),
+    ...(isStaff || (state !== 'finished' && !blocked) ? ['tasks'] : []),
     'leaderboard',
     ...(isStaff ? ['submissions', 'plagiarism'] : []),
     ...(isStaff && contest.proctoringEnabled ? ['proctoring'] : []),
   ]
   const current = tabs.includes(tab) ? tab : 'overview'
-  const canSubmit = isParticipant && state === 'running' && (!contest.proctoringEnabled || proctor.active)
+  const canSubmit = isParticipant && !blocked && state === 'running' && (!contest.proctoringEnabled || proctor.active)
 
   return (
     <Stack spacing={2}>
@@ -114,7 +115,19 @@ export default function ContestPage() {
         }
       />
 
-      {isParticipant && contest.proctoringEnabled && state === 'running' && current !== 'tasks' && (proctor.stoppedWarning || proctor.errorCode) && (
+      {q.data.resetMessage && (
+        <Alert severity="warning">
+          <AlertTitle>{t('contest.resetMessageTitle')}</AlertTitle>
+          <Typography sx={{ whiteSpace: 'pre-wrap' }}>{q.data.resetMessage.message}</Typography>
+          {blocked && (
+            <Typography variant="body2" sx={{ mt: 1 }}>
+              {t('contest.participationBlocked')}
+            </Typography>
+          )}
+        </Alert>
+      )}
+
+      {isParticipant && !blocked && contest.proctoringEnabled && state === 'running' && current !== 'tasks' && (proctor.stoppedWarning || proctor.errorCode) && (
         <Alert
           severity={proctor.stoppedWarning ? 'error' : 'warning'}
           action={
@@ -142,7 +155,7 @@ export default function ContestPage() {
               <Typography sx={{ whiteSpace: 'pre-wrap' }}>{contest.description}</Typography>
             </Paper>
           )}
-          {contest.proctoringEnabled && state !== 'finished' && (
+          {contest.proctoringEnabled && state !== 'finished' && !(isParticipant && blocked) && (
             <Alert severity={isParticipant && state === 'running' ? 'warning' : 'info'}>
               {t('proctor.overviewNotice')}
             </Alert>

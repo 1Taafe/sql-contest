@@ -249,6 +249,7 @@ func (s *Server) Handler() http.Handler {
 	api("GET /contests/{id}/submissions", accStaff, s.handleSubmissions)
 	api("GET /submissions/{id}", accStaff, s.handleSubmission)
 	api("PUT /contests/{id}/results/{userId}/{taskId}", accStaff, s.handleGrade)
+	api("POST /contests/{id}/results/{userId}/reset", accStaff, s.handleResetParticipantResults)
 	api("GET /contests/{id}/plagiarism", accStaff, s.handlePlagiarism)
 	api("GET /contests/{id}/leaderboard/export", accStaff, s.handleLeaderboardExport)
 

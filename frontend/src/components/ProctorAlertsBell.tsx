@@ -44,6 +44,7 @@ export default function ProctorAlertsBell() {
         </IconButton>
       </Tooltip>
       <Menu
+        disableScrollLock
         anchorEl={anchor}
         open={!!anchor}
         onClose={() => setAnchor(null)}
