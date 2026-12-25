@@ -260,7 +260,8 @@ func TestContestProctoringFlowIntegration(t *testing.T) {
 		t.Fatalf("snapshot response: %v, body %s", err, rec.Body.String())
 	}
 	var relPath string
-	if err := pool.QueryRow(ctx, "SELECT path FROM proctor_snapshots WHERE id = $1", snapOut.ID).Scan(&relPath); err != nil {
+	var snapBytes int64
+	if err := pool.QueryRow(ctx, "SELECT path, bytes FROM proctor_snapshots WHERE id = $1", snapOut.ID).Scan(&relPath, &snapBytes); err != nil {
 		t.Fatalf("read snapshot path: %v", err)
 	}
 	fullPath := filepath.Join(s.cfg.ProctoringDir, filepath.FromSlash(relPath))
@@ -308,6 +309,10 @@ func TestContestProctoringFlowIntegration(t *testing.T) {
 	var overview struct {
 		Sessions    []proctorSessionDTO `json:"sessions"`
 		UnackAlerts int                 `json:"unackAlerts"`
+		Storage     struct {
+			Snapshots int   `json:"snapshots"`
+			Bytes     int64 `json:"bytes"`
+		} `json:"storage"`
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &overview); err != nil {
 		t.Fatalf("decode overview: %v", err)
@@ -315,8 +320,11 @@ func TestContestProctoringFlowIntegration(t *testing.T) {
 	if len(overview.Sessions) != 1 || overview.UnackAlerts != 1 {
 		t.Fatalf("overview sessions=%d alerts=%d", len(overview.Sessions), overview.UnackAlerts)
 	}
+	if overview.Storage.Snapshots != 1 || overview.Storage.Bytes != snapBytes {
+		t.Fatalf("overview storage = %+v, want snapshots=1 bytes=%d", overview.Storage, snapBytes)
+	}
 	row := overview.Sessions[0]
-	if row.Status != "stopped" || row.StopCount != 1 || row.SnapshotCount != 1 || row.UnackAlerts != 1 {
+	if row.Status != "stopped" || row.StopCount != 1 || row.SnapshotCount != 1 || row.SnapshotBytes != snapBytes || row.UnackAlerts != 1 {
 		t.Fatalf("overview session row: %+v", row)
 	}
 	rec = invokeHandler(s.handleProctorSession, admin, http.MethodGet, "/api/contests/x/proctor/y", "",
@@ -325,11 +333,15 @@ func TestContestProctoringFlowIntegration(t *testing.T) {
 		t.Fatalf("session detail: status %d, body %s", rec.Code, rec.Body.String())
 	}
 	var detail struct {
+		Session   proctorSessionDTO    `json:"session"`
 		Events    []proctorEventDTO    `json:"events"`
 		Snapshots []proctorSnapshotDTO `json:"snapshots"`
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &detail); err != nil || len(detail.Events) < 2 || len(detail.Snapshots) != 1 {
 		t.Fatalf("session detail: %v, events=%d snapshots=%d", err, len(detail.Events), len(detail.Snapshots))
+	}
+	if detail.Session.SnapshotBytes != snapBytes {
+		t.Fatalf("session detail snapshot bytes = %d, want %d", detail.Session.SnapshotBytes, snapBytes)
 	}
 	// A session of another contest is not exposed through this contest.
 	rec = invokeHandler(s.handleProctorSession, admin, http.MethodGet, "/api/contests/x/proctor/y", "",
@@ -393,6 +405,156 @@ func TestContestProctoringFlowIntegration(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(s.cfg.ProctoringDir, contestIDStr)); !os.IsNotExist(err) {
 		t.Fatalf("contest proctoring directory still exists after delete: %v", err)
+	}
+}
+
+func TestAdminProctorStorageAndClearIntegration(t *testing.T) {
+	s, pool, prefix := newVariantTestServer(t)
+	s.cfg = &config.Config{ProctoringDir: t.TempDir(), ProctoringRetentionDays: 3}
+	ctx := context.Background()
+
+	adminID := insertVariantUser(t, ctx, pool, prefix+"-admin@example.test", RoleAdmin, "Админ")
+	admin := &User{ID: adminID, Email: prefix + "-admin@example.test", Role: RoleAdmin}
+	p1ID := insertVariantUser(t, ctx, pool, prefix+"-p1@example.test", RoleParticipant, "Первый")
+	p2ID := insertVariantUser(t, ctx, pool, prefix+"-p2@example.test", RoleParticipant, "Второй")
+
+	insertContest := func(title string) int64 {
+		var id int64
+		if err := pool.QueryRow(ctx,
+			`INSERT INTO contests (title, description, starts_at, ends_at, is_published, proctoring_enabled, proctoring_interval_sec)
+			 VALUES ($1, '', now() - interval '1 hour', now() + interval '1 hour', true, true, 25) RETURNING id`, title).Scan(&id); err != nil {
+			t.Fatalf("insert contest: %v", err)
+		}
+		t.Cleanup(func() { _, _ = pool.Exec(context.Background(), "DELETE FROM contests WHERE id = $1", id) })
+		return id
+	}
+	c1 := insertContest(prefix + "-one")
+	c2 := insertContest(prefix + "-two")
+
+	insertSession := func(contestID, userID int64) int64 {
+		var id int64
+		if err := pool.QueryRow(ctx,
+			"INSERT INTO proctor_sessions (contest_id, user_id) VALUES ($1, $2) RETURNING id", contestID, userID).Scan(&id); err != nil {
+			t.Fatalf("insert proctor session: %v", err)
+		}
+		return id
+	}
+	insertSnapshot := func(contestID, userID, sessionID int64, size int) (int64, string) {
+		var id int64
+		if err := pool.QueryRow(ctx,
+			`INSERT INTO proctor_snapshots (session_id, contest_id, user_id, width, height, bytes, sha256, path)
+			 VALUES ($1, $2, $3, 10, 10, $4, $5, '') RETURNING id`,
+			sessionID, contestID, userID, size, make([]byte, 32)).Scan(&id); err != nil {
+			t.Fatalf("insert proctor snapshot: %v", err)
+		}
+		rel := filepath.ToSlash(filepath.Join(
+			strconv.FormatInt(contestID, 10), strconv.FormatInt(userID, 10),
+			strconv.FormatInt(sessionID, 10), strconv.FormatInt(id, 10)+".jpg",
+		))
+		full := filepath.Join(s.cfg.ProctoringDir, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0o700); err != nil {
+			t.Fatalf("mkdir snapshot: %v", err)
+		}
+		if err := os.WriteFile(full, bytes.Repeat([]byte{1}, size), 0o600); err != nil {
+			t.Fatalf("write snapshot: %v", err)
+		}
+		if _, err := pool.Exec(ctx, "UPDATE proctor_snapshots SET path = $2 WHERE id = $1", id, rel); err != nil {
+			t.Fatalf("update snapshot path: %v", err)
+		}
+		return id, full
+	}
+
+	s1 := insertSession(c1, p1ID)
+	insertSnapshot(c1, p1ID, s1, 100)
+	insertSnapshot(c1, p1ID, s1, 200)
+	s2 := insertSession(c2, p1ID)
+	insertSnapshot(c2, p1ID, s2, 50)
+	s3 := insertSession(c1, p2ID)
+	insertSnapshot(c1, p2ID, s3, 300)
+
+	// Global storage statistics sum snapshots by user across contests.
+	rec := invokeHandler(s.handleAdminProctorStorage, admin, http.MethodGet, "/api/admin/proctoring/storage", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("storage: status %d, body %s", rec.Code, rec.Body.String())
+	}
+	var storage struct {
+		Snapshots int                     `json:"snapshots"`
+		Bytes     int64                   `json:"bytes"`
+		Users     []proctorStorageUserDTO `json:"users"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &storage); err != nil {
+		t.Fatalf("decode storage: %v", err)
+	}
+	if storage.Snapshots != 4 || storage.Bytes != 650 || len(storage.Users) != 2 {
+		t.Fatalf("storage = %+v, want snapshots=4 bytes=650 users=2", storage)
+	}
+	byUser := map[int64]proctorStorageUserDTO{}
+	for _, u := range storage.Users {
+		byUser[u.UserID] = u
+	}
+	if u := byUser[p1ID]; u.Snapshots != 3 || u.Bytes != 350 {
+		t.Fatalf("p1 storage = %+v, want snapshots=3 bytes=350", u)
+	}
+	if u := byUser[p2ID]; u.Snapshots != 1 || u.Bytes != 300 {
+		t.Fatalf("p2 storage = %+v, want snapshots=1 bytes=300", u)
+	}
+
+	// Clearing one contest removes its files and snapshot rows but keeps sessions.
+	rec = invokeHandler(s.handleAdminProctorClearContest, admin, http.MethodDelete,
+		"/api/admin/contests/x/proctor/snapshots", "", "id", strconv.FormatInt(c1, 10))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("clear contest snapshots: status %d, body %s", rec.Code, rec.Body.String())
+	}
+	var cleared struct {
+		Deleted int   `json:"deleted"`
+		Bytes   int64 `json:"bytes"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &cleared); err != nil || cleared.Deleted != 3 || cleared.Bytes != 600 {
+		t.Fatalf("clear contest response = %+v, err %v", cleared, err)
+	}
+	if _, err := os.Stat(filepath.Join(s.cfg.ProctoringDir, strconv.FormatInt(c1, 10))); !os.IsNotExist(err) {
+		t.Fatalf("contest snapshot directory still exists: %v", err)
+	}
+	var contestsSnapshots, contestSessions int
+	_ = pool.QueryRow(ctx, "SELECT count(*) FROM proctor_snapshots WHERE contest_id = $1", c1).Scan(&contestsSnapshots)
+	_ = pool.QueryRow(ctx, "SELECT count(*) FROM proctor_sessions WHERE contest_id = $1", c1).Scan(&contestSessions)
+	if contestsSnapshots != 0 || contestSessions != 2 {
+		t.Fatalf("after contest clear: snapshots=%d sessions=%d", contestsSnapshots, contestSessions)
+	}
+	rec = invokeHandler(s.handleAdminProctorClearContest, admin, http.MethodDelete,
+		"/api/admin/contests/x/proctor/snapshots", "", "id", "999999999")
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("clear missing contest: status %d, want 404", rec.Code)
+	}
+
+	// Only the other contest's snapshot remains; global clear removes it too.
+	rec = invokeHandler(s.handleAdminProctorStorage, admin, http.MethodGet, "/api/admin/proctoring/storage", "")
+	if err := json.Unmarshal(rec.Body.Bytes(), &storage); err != nil || storage.Snapshots != 1 || storage.Bytes != 50 || len(storage.Users) != 1 || storage.Users[0].UserID != p1ID {
+		t.Fatalf("storage after contest clear = %+v, err %v", storage, err)
+	}
+	rec = invokeHandler(s.handleAdminProctorClearAll, admin, http.MethodDelete, "/api/admin/proctoring/snapshots", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("clear all snapshots: status %d, body %s", rec.Code, rec.Body.String())
+	}
+	cleared = struct {
+		Deleted int   `json:"deleted"`
+		Bytes   int64 `json:"bytes"`
+	}{}
+	if err := json.Unmarshal(rec.Body.Bytes(), &cleared); err != nil || cleared.Deleted != 1 || cleared.Bytes != 50 {
+		t.Fatalf("clear all response = %+v, err %v", cleared, err)
+	}
+	if _, err := os.Stat(s.cfg.ProctoringDir); err != nil {
+		t.Fatalf("proctoring root missing after clear: %v", err)
+	}
+	var remaining int
+	_ = pool.QueryRow(ctx, "SELECT count(*) FROM proctor_snapshots").Scan(&remaining)
+	if remaining != 0 {
+		t.Fatalf("snapshots remaining after clear all: %d", remaining)
+	}
+	rec = invokeHandler(s.handleAdminProctorStorage, admin, http.MethodGet, "/api/admin/proctoring/storage", "")
+	storage.Users = nil
+	if err := json.Unmarshal(rec.Body.Bytes(), &storage); err != nil || storage.Snapshots != 0 || storage.Bytes != 0 || len(storage.Users) != 0 {
+		t.Fatalf("storage after clear all = %+v, err %v", storage, err)
 	}
 }
 

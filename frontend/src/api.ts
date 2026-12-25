@@ -204,6 +204,7 @@ export interface ProctorSession {
   status: 'active' | 'stopped' | 'offline'
   online: boolean
   snapshotCount: number
+  snapshotBytes: number
   lastSnapshotId?: number
   lastSnapshotAt: string | null
   unackAlerts: number
@@ -214,6 +215,7 @@ export interface ProctorOverview {
   contest: { id: number; title: string; proctoringEnabled: boolean; proctoringIntervalSec: number }
   sessions: ProctorSession[]
   unackAlerts: number
+  storage: { snapshots: number; bytes: number }
   staleAfterSec: number
   now: string
 }
@@ -252,6 +254,20 @@ export interface ProctorAlert {
   sessionId: number
   createdAt: string
   detail?: string
+}
+
+export interface ProctorStorageUser {
+  userId: number
+  userName: string
+  group: string
+  snapshots: number
+  bytes: number
+}
+
+export interface ProctorStorage {
+  snapshots: number
+  bytes: number
+  users: ProctorStorageUser[]
 }
 
 /** A record of the archive of tasks: every task of every contest is kept there, to be added to another contest. */

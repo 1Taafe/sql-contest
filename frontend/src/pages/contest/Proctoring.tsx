@@ -3,11 +3,12 @@ import {
   Alert, AlertTitle, Box, Button, Chip, Paper, Stack, Table, TableBody, TableCell, TableContainer, TableHead, TableRow, Typography,
 } from '@mui/material'
 import ArrowBackIcon from '@mui/icons-material/ArrowBack'
+import DeleteSweepIcon from '@mui/icons-material/DeleteSweep'
 import VisibilityIcon from '@mui/icons-material/Visibility'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import { api, get, type ProctorOverview, type ProctorSession, type ProctorSessionDetail } from '../../api'
-import { errorText, useFormat, useNotify } from '../../util'
+import { errorText, formatBytes, useFormat, useMe, useNotify } from '../../util'
 import { Loading } from '../../App'
 
 function StatusChip({ status }: { status: ProctorSession['status'] }) {
@@ -62,6 +63,9 @@ function SessionDetail({ contestId, sessionId, live, onBack }: {
           </Typography>
           <Typography variant="body2">
             {t('proctor.snapshots')}: <strong>{session.snapshotCount}</strong>
+          </Typography>
+          <Typography variant="body2">
+            {t('proctor.takenSpace')}: <strong>{formatBytes(session.snapshotBytes)}</strong>
           </Typography>
           <Typography variant="body2" color={session.stopCount > 0 ? 'error.main' : undefined}>
             {t('proctor.stops')}: <strong>{session.stopCount}</strong>
@@ -176,6 +180,7 @@ export default function Proctoring({ contestId, live }: { contestId: number; liv
   const fmt = useFormat()
   const qc = useQueryClient()
   const { notify, fail } = useNotify()
+  const { isAdmin } = useMe()
   const [selected, setSelected] = useState<number | null>(null)
   const q = useQuery({
     queryKey: ['proctor-overview', contestId],
@@ -191,13 +196,23 @@ export default function Proctoring({ contestId, live }: { contestId: number; liv
     },
     onError: fail,
   })
+  const clearAll = useMutation({
+    mutationFn: () => api<{ deleted: number; bytes: number }>('DELETE', `/admin/contests/${contestId}/proctor/snapshots`),
+    onSuccess: (res) => {
+      notify(t('proctor.cleared', { count: res.deleted, size: formatBytes(res.bytes) }))
+      void qc.invalidateQueries({ queryKey: ['proctor-overview', contestId] })
+      void qc.invalidateQueries({ queryKey: ['proctor-session', contestId] })
+      void qc.invalidateQueries({ queryKey: ['proctor-storage'] })
+    },
+    onError: fail,
+  })
 
   if (selected !== null) {
     return <SessionDetail contestId={contestId} sessionId={selected} live={live} onBack={() => setSelected(null)} />
   }
   if (q.isLoading) return <Loading />
   if (q.error || !q.data) return <Alert severity="error">{errorText(t, q.error)}</Alert>
-  const { sessions, unackAlerts, contest } = q.data
+  const { sessions, unackAlerts, contest, storage } = q.data
 
   return (
     <Stack spacing={2}>
@@ -223,6 +238,31 @@ export default function Proctoring({ contestId, live }: { contestId: number; liv
           {t('proctor.intervalNote', { seconds: contest.proctoringIntervalSec })}
         </Typography>
       </Stack>
+      <Paper variant="outlined" sx={{ p: 2 }}>
+        <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1.5} useFlexGap sx={{ alignItems: { xs: 'flex-start', sm: 'center' }, flexWrap: 'wrap' }}>
+          <Typography variant="subtitle2" sx={{ flexGrow: 1 }}>
+            {t('proctor.storageTitle')}
+          </Typography>
+          <Typography variant="body2">
+            {t('proctor.snapshots')}: <strong>{storage.snapshots}</strong>
+          </Typography>
+          <Typography variant="body2">
+            {t('proctor.totalSize')}: <strong>{formatBytes(storage.bytes)}</strong>
+          </Typography>
+          {isAdmin && (
+            <Button
+              size="small"
+              color="error"
+              variant="outlined"
+              startIcon={<DeleteSweepIcon />}
+              disabled={storage.snapshots === 0 || clearAll.isPending}
+              onClick={() => window.confirm(t('proctor.clearAllConfirm')) && clearAll.mutate()}
+            >
+              {t('proctor.clearAll')}
+            </Button>
+          )}
+        </Stack>
+      </Paper>
       <TableContainer component={Paper} variant="outlined">
         <Table>
           <TableHead>
@@ -232,6 +272,7 @@ export default function Proctoring({ contestId, live }: { contestId: number; liv
               <TableCell>{t('proctor.status')}</TableCell>
               <TableCell>{t('proctor.lastSeen')}</TableCell>
               <TableCell align="right">{t('proctor.snapshots')}</TableCell>
+              <TableCell align="right">{t('proctor.size')}</TableCell>
               <TableCell align="right">{t('proctor.stops')}</TableCell>
               <TableCell align="right">{t('proctor.alerts')}</TableCell>
               <TableCell />
@@ -247,6 +288,7 @@ export default function Proctoring({ contestId, live }: { contestId: number; liv
                 </TableCell>
                 <TableCell>{fmt.dateTimeSec(s.lastSeenAt)}</TableCell>
                 <TableCell align="right">{s.snapshotCount}</TableCell>
+                <TableCell align="right" sx={{ whiteSpace: 'nowrap' }}>{formatBytes(s.snapshotBytes)}</TableCell>
                 <TableCell align="right">
                   {s.stopCount > 0 ? <Chip size="small" color="warning" label={s.stopCount} /> : 0}
                 </TableCell>
@@ -262,7 +304,7 @@ export default function Proctoring({ contestId, live }: { contestId: number; liv
             ))}
             {sessions.length === 0 && (
               <TableRow>
-                <TableCell colSpan={8} align="center" sx={{ color: 'text.secondary', py: 4 }}>
+                <TableCell colSpan={9} align="center" sx={{ color: 'text.secondary', py: 4 }}>
                   {t('proctor.noSessions')}
                 </TableCell>
               </TableRow>

@@ -235,6 +235,9 @@ func (s *Server) Handler() http.Handler {
 	api("POST /contests/{id}/proctor/ack", accStaff, s.handleProctorAck)
 	api("GET /proctor/snapshots/{id}", accStaff, s.handleProctorSnapshotImage)
 	api("GET /proctor/alerts", accStaff, s.handleProctorAlerts)
+	api("GET /admin/proctoring/storage", accAdmin, s.handleAdminProctorStorage)
+	api("DELETE /admin/proctoring/snapshots", accAdmin, s.handleAdminProctorClearAll)
+	api("DELETE /admin/contests/{id}/proctor/snapshots", accAdmin, s.handleAdminProctorClearContest)
 
 	api("GET /contests/{id}/submissions", accStaff, s.handleSubmissions)
 	api("GET /submissions/{id}", accStaff, s.handleSubmission)

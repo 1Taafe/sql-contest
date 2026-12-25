@@ -67,6 +67,17 @@ func (s *Server) removeProctorContestFiles(contestID int64) error {
 	return err
 }
 
+func (s *Server) clearAllProctorFiles() error {
+	root := filepath.Clean(s.proctorRoot())
+	if root == "." || root == string(filepath.Separator) {
+		return errors.New("unsafe proctoring root")
+	}
+	if err := os.RemoveAll(root); err != nil {
+		return err
+	}
+	return os.MkdirAll(root, 0o700)
+}
+
 func (s *Server) purgeProctorContest(ctx context.Context, contestID int64) error {
 	// Remove files first: if that fails, the database rows stay so the next
 	// cleanup pass retries instead of losing track of orphaned snapshots.
@@ -557,6 +568,7 @@ type proctorSessionDTO struct {
 	Status         string     `json:"status"` // active | stopped | offline
 	Online         bool       `json:"online"`
 	SnapshotCount  int        `json:"snapshotCount"`
+	SnapshotBytes  int64      `json:"snapshotBytes"`
 	LastSnapshotID *int64     `json:"lastSnapshotId,omitempty"`
 	LastSnapshotAt *time.Time `json:"lastSnapshotAt"`
 	UnackAlerts    int        `json:"unackAlerts"`
@@ -595,6 +607,7 @@ func (s *Server) handleProctorOverview(w http.ResponseWriter, r *http.Request, _
 		`SELECT ps.id, ps.contest_id, ps.user_id, trim(u.last_name || ' ' || u.first_name || ' ' || u.middle_name), u.study_group,
 		        ps.started_at, ps.last_seen_at, ps.ended_at, ps.stop_count,
 		        (SELECT count(*) FROM proctor_snapshots sn WHERE sn.session_id = ps.id),
+		        COALESCE((SELECT sum(sn.bytes) FROM proctor_snapshots sn WHERE sn.session_id = ps.id), 0),
 		        (SELECT sn.id FROM proctor_snapshots sn WHERE sn.session_id = ps.id ORDER BY sn.id DESC LIMIT 1),
 		        (SELECT sn.created_at FROM proctor_snapshots sn WHERE sn.session_id = ps.id ORDER BY sn.id DESC LIMIT 1),
 		        (SELECT count(*) FROM proctor_events e WHERE e.session_id = ps.id AND e.kind = 'screen_stopped' AND e.acknowledged_at IS NULL)
@@ -608,16 +621,20 @@ func (s *Server) handleProctorOverview(w http.ResponseWriter, r *http.Request, _
 	now := time.Now()
 	list := []proctorSessionDTO{}
 	unackAlerts := 0
+	totalSnapshots := 0
+	totalBytes := int64(0)
 	for rows.Next() {
 		var row proctorSessionDTO
 		if err := rows.Scan(&row.ID, &row.ContestID, &row.UserID, &row.UserName, &row.Group,
 			&row.StartedAt, &row.LastSeenAt, &row.EndedAt, &row.StopCount,
-			&row.SnapshotCount, &row.LastSnapshotID, &row.LastSnapshotAt, &row.UnackAlerts); err != nil {
+			&row.SnapshotCount, &row.SnapshotBytes, &row.LastSnapshotID, &row.LastSnapshotAt, &row.UnackAlerts); err != nil {
 			internal(w, r, err)
 			return
 		}
 		finalizeProctorSession(&row, now)
 		unackAlerts += row.UnackAlerts
+		totalSnapshots += row.SnapshotCount
+		totalBytes += row.SnapshotBytes
 		list = append(list, row)
 	}
 	if err := rows.Err(); err != nil {
@@ -628,7 +645,9 @@ func (s *Server) handleProctorOverview(w http.ResponseWriter, r *http.Request, _
 		"contest": map[string]any{
 			"id": id, "title": c.Title, "proctoringEnabled": c.Enabled, "proctoringIntervalSec": c.IntervalSec,
 		},
-		"sessions": list, "unackAlerts": unackAlerts, "staleAfterSec": int(proctorStaleAfter.Seconds()), "now": now,
+		"sessions": list, "unackAlerts": unackAlerts, "storage": map[string]any{
+			"snapshots": totalSnapshots, "bytes": totalBytes,
+		}, "staleAfterSec": int(proctorStaleAfter.Seconds()), "now": now,
 	})
 }
 
@@ -657,6 +676,7 @@ func (s *Server) handleProctorSession(w http.ResponseWriter, r *http.Request, _ 
 		`SELECT ps.id, ps.contest_id, ps.user_id, trim(u.last_name || ' ' || u.first_name || ' ' || u.middle_name), u.study_group,
 		        ps.started_at, ps.last_seen_at, ps.ended_at, ps.stop_count,
 		        (SELECT count(*) FROM proctor_snapshots sn WHERE sn.session_id = ps.id),
+		        COALESCE((SELECT sum(sn.bytes) FROM proctor_snapshots sn WHERE sn.session_id = ps.id), 0),
 		        (SELECT sn.id FROM proctor_snapshots sn WHERE sn.session_id = ps.id ORDER BY sn.id DESC LIMIT 1),
 		        (SELECT sn.created_at FROM proctor_snapshots sn WHERE sn.session_id = ps.id ORDER BY sn.id DESC LIMIT 1),
 		        (SELECT count(*) FROM proctor_events e WHERE e.session_id = ps.id AND e.kind = 'screen_stopped' AND e.acknowledged_at IS NULL)
@@ -664,7 +684,7 @@ func (s *Server) handleProctorSession(w http.ResponseWriter, r *http.Request, _ 
 		 WHERE ps.id = $1 AND ps.contest_id = $2`, sessionID, contestID).
 		Scan(&row.ID, &row.ContestID, &row.UserID, &row.UserName, &row.Group,
 			&row.StartedAt, &row.LastSeenAt, &row.EndedAt, &row.StopCount,
-			&row.SnapshotCount, &row.LastSnapshotID, &row.LastSnapshotAt, &row.UnackAlerts)
+			&row.SnapshotCount, &row.SnapshotBytes, &row.LastSnapshotID, &row.LastSnapshotAt, &row.UnackAlerts)
 	if errors.Is(err, pgx.ErrNoRows) {
 		fail(w, http.StatusNotFound, "not_found")
 		return
@@ -766,6 +786,96 @@ func (s *Server) handleProctorSnapshotImage(w http.ResponseWriter, r *http.Reque
 	w.Header().Set("Cache-Control", "private, no-store")
 	w.Header().Set("Content-Disposition", "inline")
 	_, _ = w.Write(img)
+}
+
+type proctorStorageUserDTO struct {
+	UserID    int64  `json:"userId"`
+	UserName  string `json:"userName"`
+	Group     string `json:"group"`
+	Snapshots int    `json:"snapshots"`
+	Bytes     int64  `json:"bytes"`
+}
+
+func (s *Server) handleAdminProctorStorage(w http.ResponseWriter, r *http.Request, _ *User) {
+	rows, err := s.db.Query(r.Context(),
+		`SELECT sn.user_id, trim(u.last_name || ' ' || u.first_name || ' ' || u.middle_name), u.study_group,
+		        count(*), COALESCE(sum(sn.bytes), 0)
+		 FROM proctor_snapshots sn JOIN users u ON u.id = sn.user_id
+		 GROUP BY sn.user_id, u.last_name, u.first_name, u.middle_name, u.study_group
+		 ORDER BY COALESCE(sum(sn.bytes), 0) DESC, u.last_name, u.first_name, u.middle_name`)
+	if err != nil {
+		internal(w, r, err)
+		return
+	}
+	defer rows.Close()
+	users := []proctorStorageUserDTO{}
+	totalSnapshots := 0
+	totalBytes := int64(0)
+	for rows.Next() {
+		var u proctorStorageUserDTO
+		if err := rows.Scan(&u.UserID, &u.UserName, &u.Group, &u.Snapshots, &u.Bytes); err != nil {
+			internal(w, r, err)
+			return
+		}
+		totalSnapshots += u.Snapshots
+		totalBytes += u.Bytes
+		users = append(users, u)
+	}
+	if err := rows.Err(); err != nil {
+		internal(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"snapshots": totalSnapshots, "bytes": totalBytes, "users": users,
+	})
+}
+
+func (s *Server) handleAdminProctorClearAll(w http.ResponseWriter, r *http.Request, _ *User) {
+	ctx := r.Context()
+	var count int
+	var bytes int64
+	if err := s.db.QueryRow(ctx, "SELECT count(*), COALESCE(sum(bytes), 0) FROM proctor_snapshots").Scan(&count, &bytes); err != nil {
+		internal(w, r, err)
+		return
+	}
+	if err := s.clearAllProctorFiles(); err != nil {
+		internal(w, r, err)
+		return
+	}
+	if _, err := s.db.Exec(ctx, "DELETE FROM proctor_snapshots"); err != nil {
+		internal(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"deleted": count, "bytes": bytes})
+}
+
+func (s *Server) handleAdminProctorClearContest(w http.ResponseWriter, r *http.Request, _ *User) {
+	ctx := r.Context()
+	id := pathID(r, "id")
+	if _, err := s.loadProctorContest(ctx, id); errors.Is(err, pgx.ErrNoRows) {
+		fail(w, http.StatusNotFound, "not_found")
+		return
+	} else if err != nil {
+		internal(w, r, err)
+		return
+	}
+	var count int
+	var bytes int64
+	if err := s.db.QueryRow(ctx,
+		"SELECT count(*), COALESCE(sum(bytes), 0) FROM proctor_snapshots WHERE contest_id = $1", id).
+		Scan(&count, &bytes); err != nil {
+		internal(w, r, err)
+		return
+	}
+	if err := s.removeProctorContestFiles(id); err != nil {
+		internal(w, r, err)
+		return
+	}
+	if _, err := s.db.Exec(ctx, "DELETE FROM proctor_snapshots WHERE contest_id = $1", id); err != nil {
+		internal(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"deleted": count, "bytes": bytes})
 }
 
 type proctorAlertDTO struct {

@@ -41,6 +41,20 @@ export function errorText(t: TFunction, e: unknown): string {
   return String(e)
 }
 
+/** A short human-readable size for the proctoring storage summaries. */
+export function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 Б'
+  if (bytes < 1024) return `${Math.round(bytes)} Б`
+  const units = ['КБ', 'МБ', 'ГБ']
+  let value = bytes / 1024
+  let unit = 0
+  while (value >= 1024 && unit < units.length - 1) {
+    value /= 1024
+    unit++
+  }
+  return `${value.toLocaleString('ru-RU', { maximumFractionDigits: value < 10 ? 1 : 0 })} ${units[unit]}`
+}
+
 type Notify = (text: string, severity?: 'success' | 'error' | 'info' | 'warning') => void
 const NotifyContext = createContext<Notify>(() => {})
 
