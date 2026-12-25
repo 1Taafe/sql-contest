@@ -24,7 +24,7 @@ const (
 	proctorMaxIntervalSec = 300
 	proctorMaxImageBytes  = 2 << 20
 	proctorMaxDimension   = 1920
-	proctorJPEGQuality    = 60
+	proctorJPEGQuality    = 55
 )
 
 func (s *Server) proctorRoot() string {

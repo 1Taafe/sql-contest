@@ -24,6 +24,25 @@ function displaysWholeScreen(track: MediaStreamTrack | undefined): boolean {
 }
 
 /**
+ * A live, unmuted, enabled video track. Safari pauses screen sharing by
+ * muting the track (without ending it), so a paused share must be treated as
+ * interrupted just like stopping it.
+ */
+function trackIsActive(track: MediaStreamTrack | undefined): boolean {
+  return !!track && track.readyState === 'live' && !track.muted && track.enabled !== false
+}
+
+/** A frozen capture must not keep the session alive indefinitely. */
+const FRAME_STALL_MS = 8000
+
+/** Number of video frames decoded or presented so far, across browsers. */
+function videoFrameCount(video: HTMLVideoElement): number {
+  const legacy = video as HTMLVideoElement & { webkitDecodedFrameCount?: number }
+  const total = typeof video.getVideoPlaybackQuality === 'function' ? video.getVideoPlaybackQuality().totalVideoFrames : 0
+  return Math.max(total, legacy.webkitDecodedFrameCount ?? 0)
+}
+
+/**
  * Runs screen capture for one contest: asks the browser for a screen, opens a
  * proctor session on the server, keeps it alive and uploads compressed
  * snapshots. The server independently refuses tasks and submissions unless a
@@ -46,6 +65,7 @@ export function useProctorCapture(contestId: number, enabled: boolean, intervalS
   const snapTimerRef = useRef<number | undefined>(undefined)
   const firstSnapTimerRef = useRef<number | undefined>(undefined)
   const surfaceTimerRef = useRef<number | undefined>(undefined)
+  const frameWatchTimerRef = useRef<number | undefined>(undefined)
   const contestIdRef = useRef(contestId)
   const enabledRef = useRef(enabled)
   const intervalRef = useRef(intervalSec)
@@ -59,10 +79,12 @@ export function useProctorCapture(contestId: number, enabled: boolean, intervalS
     if (snapTimerRef.current !== undefined) window.clearInterval(snapTimerRef.current)
     if (firstSnapTimerRef.current !== undefined) window.clearTimeout(firstSnapTimerRef.current)
     if (surfaceTimerRef.current !== undefined) window.clearInterval(surfaceTimerRef.current)
+    if (frameWatchTimerRef.current !== undefined) window.clearInterval(frameWatchTimerRef.current)
     hbTimerRef.current = undefined
     snapTimerRef.current = undefined
     firstSnapTimerRef.current = undefined
     surfaceTimerRef.current = undefined
+    frameWatchTimerRef.current = undefined
   }
 
   const endStream = useCallback((reason: string, keepalive = false) => {
@@ -103,12 +125,13 @@ export function useProctorCapture(contestId: number, enabled: boolean, intervalS
     }
   }, [])
 
-  /** Only the whole screen is allowed; a window or tab is not accepted. */
+  /** Only a live, unmuted, whole-screen capture is allowed. */
   const enforceFullScreen = useCallback((): boolean => {
     const stream = streamRef.current
     if (!stream) return false
-    if (displaysWholeScreen(stream.getVideoTracks()[0])) return true
-    endStream('wrong_surface')
+    const track = stream.getVideoTracks()[0]
+    if (trackIsActive(track) && displaysWholeScreen(track)) return true
+    endStream(track && !trackIsActive(track) ? 'screen_stopped' : 'wrong_surface')
     setStoppedWarning(true)
     setPhase('gate')
     return false
@@ -181,7 +204,7 @@ export function useProctorCapture(contestId: number, enabled: boolean, intervalS
     let image: string
     try {
       ctx.drawImage(video, 0, 0, width, height)
-      image = canvas.toDataURL('image/jpeg', 0.65)
+      image = canvas.toDataURL('image/jpeg', 0.8)
     } catch {
       setErrorCode('proctor_capture_failed')
       return
@@ -292,19 +315,47 @@ export function useProctorCapture(contestId: number, enabled: boolean, intervalS
         void video.play().catch(() => setErrorCode('proctor_capture_failed'))
 
         const activeStream = streamRef.current
-        track.onended = () => {
-          endStream('screen_stopped')
+        const stopSharing = (reason: string) => {
+          if (streamRef.current !== activeStream) return
+          endStream(reason)
           setStoppedWarning(true)
           setPhase('gate')
         }
+        track.onended = () => stopSharing('screen_stopped')
+        track.addEventListener('mute', () => stopSharing('screen_stopped'))
         track.addEventListener('configurationchange', () => {
           if (streamRef.current !== activeStream) return
-          if (!displaysWholeScreen(track)) {
-            endStream('wrong_surface')
-            setStoppedWarning(true)
-            setPhase('gate')
-          }
+          if (!displaysWholeScreen(track)) stopSharing('wrong_surface')
         })
+        if (!trackIsActive(track) || !displaysWholeScreen(track)) {
+          stopSharing(trackIsActive(track) ? 'wrong_surface' : 'screen_stopped')
+          return
+        }
+        // A live track can still stop delivering frames (for example a frozen
+        // capture). Watch both presented-frame callbacks and decoded counters.
+        let lastFrameAt = Date.now()
+        let lastFrameCount = videoFrameCount(video)
+        const onFrame = () => {
+          if (streamRef.current !== activeStream) return
+          lastFrameAt = Date.now()
+          if (typeof video.requestVideoFrameCallback === 'function') video.requestVideoFrameCallback(onFrame)
+        }
+        if (typeof video.requestVideoFrameCallback === 'function') video.requestVideoFrameCallback(onFrame)
+        frameWatchTimerRef.current = window.setInterval(() => {
+          if (streamRef.current !== activeStream) return
+          if (document.visibilityState !== 'visible') {
+            lastFrameAt = Date.now()
+            lastFrameCount = videoFrameCount(video)
+            return
+          }
+          const count = videoFrameCount(video)
+          if (count > lastFrameCount) {
+            lastFrameCount = count
+            lastFrameAt = Date.now()
+            return
+          }
+          if (Date.now() - lastFrameAt >= FRAME_STALL_MS) stopSharing('screen_stopped')
+        }, 1000)
         activated = true
         setPhase('active')
         void sendHeartbeat()
