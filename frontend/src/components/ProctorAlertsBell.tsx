@@ -32,13 +32,13 @@ export default function ProctorAlertsBell() {
     onError: fail,
   })
   const alerts = q.data ?? []
-  if (!isStaff || alerts.length === 0) return null
+  if (!isStaff) return null
 
   return (
     <>
-      <Tooltip title={t('proctor.alertsTitle')}>
-        <IconButton color="inherit" onClick={(e) => setAnchor(e.currentTarget)} aria-label={t('proctor.alertsTitle')}>
-          <Badge badgeContent={alerts.length} color="error">
+      <Tooltip title={t('proctor.alertsBell')}>
+        <IconButton color="inherit" onClick={(e) => setAnchor(e.currentTarget)} aria-label={t('proctor.alertsBell')}>
+          <Badge badgeContent={alerts.length} color="error" invisible={alerts.length === 0}>
             <WarningAmberIcon />
           </Badge>
         </IconButton>
@@ -50,12 +50,12 @@ export default function ProctorAlertsBell() {
         slotProps={{ paper: { sx: { width: 400, maxWidth: '92vw' } } }}
       >
         <Box sx={{ px: 2, py: 1 }}>
-          <Typography variant="subtitle2">{t('proctor.alertsTitle')}</Typography>
+          <Typography variant="subtitle2">{t('proctor.alertsBell')}</Typography>
           <Typography variant="caption" color="text.secondary">
-            {t('proctor.alertsHint')}
+            {alerts.length > 0 ? t('proctor.alertsHint') : t('proctor.alertsEmpty')}
           </Typography>
         </Box>
-        <Divider />
+        {alerts.length > 0 && <Divider />}
         {alerts.map((a) => (
           <MenuItem
             key={a.id}

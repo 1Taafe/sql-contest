@@ -175,16 +175,20 @@ function Header() {
             </>
           )}
           <ProctorAlertsBell />
-          <Box component="span" sx={{ display: { xs: 'none', sm: 'inline-flex' } }}>
-            <ThemeToggle />
-          </Box>
-          <Box component="span" sx={{ display: { xs: user ? 'none' : 'inline-flex', sm: 'inline-flex' } }}>
-            <Tooltip title={t('theme.settings')}>
-              <IconButton color="inherit" onClick={() => setAppearanceOpen(true)} aria-label={t('theme.settings')}>
-                <PaletteIcon />
-              </IconButton>
-            </Tooltip>
-          </Box>
+          {!user && (
+            <>
+              <Box component="span" sx={{ display: { xs: 'none', sm: 'inline-flex' } }}>
+                <ThemeToggle />
+              </Box>
+              <Box component="span" sx={{ display: 'inline-flex' }}>
+                <Tooltip title={t('theme.settings')}>
+                  <IconButton color="inherit" onClick={() => setAppearanceOpen(true)} aria-label={t('theme.settings')}>
+                    <PaletteIcon />
+                  </IconButton>
+                </Tooltip>
+              </Box>
+            </>
+          )}
           {user ? (
             <>
               <Button
