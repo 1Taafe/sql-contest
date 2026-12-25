@@ -44,9 +44,10 @@ type Server struct {
 	taskCache  sync.Map // task id -> *taskInfo
 	submitting busySet
 
-	defaultLimits limits                 // from the environment
-	lim           atomic.Pointer[limits] // in force: the defaults or the ones saved by an administrator
-	limitsSaved   atomic.Bool            // an administrator saved limits (settings table)
+	defaultLimits    limits                 // from the environment
+	lim              atomic.Pointer[limits] // in force: the defaults or the ones saved by an administrator
+	limitsSaved      atomic.Bool            // an administrator saved limits (settings table)
+	proctorRetention atomic.Int64           // saved retention days; 0 means the environment default
 }
 
 func New(cfg *config.Config, db *pgxpool.Pool, sb *sandbox.Manager, mailer mail.Mailer) *Server {
@@ -119,6 +120,9 @@ func (s *Server) Bootstrap(ctx context.Context) error {
 	}
 	if err := s.ensureProctorDir(); err != nil {
 		return fmt.Errorf("proctoring directory: %w", err)
+	}
+	if err := s.loadProctorRetention(ctx); err != nil {
+		return fmt.Errorf("proctoring retention: %w", err)
 	}
 	if err := s.purgeExpiredProctoring(ctx); err != nil {
 		slog.Warn("proctoring cleanup failed", "err", err)
@@ -217,6 +221,7 @@ func (s *Server) Handler() http.Handler {
 	api("GET /auth/google/link-user/{id}", accAdmin, s.handleGoogleLinkUserStart)
 	api("POST /auth/google/profile", accAuthed, s.handleGoogleProfile)
 	api("POST /auth/change-password", accAuthed, s.handleChangePassword)
+	api("POST /error-reports", accPublic, s.handleErrorReportCreate)
 
 	api("GET /contests", accPublic, s.handleContests)
 	api("GET /contests/{id}", accPublic, s.handleContest)
@@ -238,6 +243,8 @@ func (s *Server) Handler() http.Handler {
 	api("GET /admin/proctoring/storage", accAdmin, s.handleAdminProctorStorage)
 	api("DELETE /admin/proctoring/snapshots", accAdmin, s.handleAdminProctorClearAll)
 	api("DELETE /admin/contests/{id}/proctor/snapshots", accAdmin, s.handleAdminProctorClearContest)
+	api("PUT /admin/proctoring/retention", accAdmin, s.handleProctorRetentionSave)
+	api("DELETE /admin/proctoring/retention", accAdmin, s.handleProctorRetentionReset)
 
 	api("GET /contests/{id}/submissions", accStaff, s.handleSubmissions)
 	api("GET /submissions/{id}", accStaff, s.handleSubmission)
@@ -275,6 +282,10 @@ func (s *Server) Handler() http.Handler {
 	api("GET /admin/invites", accAdmin, s.handleInvites)
 	api("POST /admin/invites", accAdmin, s.handleInviteCreate)
 	api("DELETE /admin/invites/{id}", accAdmin, s.handleInviteDelete)
+	api("GET /admin/error-reports", accAdmin, s.handleAdminErrorReports)
+	api("GET /admin/error-reports/{id}/image", accAdmin, s.handleAdminErrorReportImage)
+	api("PATCH /admin/error-reports/{id}", accAdmin, s.handleAdminErrorReportUpdate)
+	api("DELETE /admin/error-reports/{id}", accAdmin, s.handleAdminErrorReportDelete)
 	api("GET /admin/status", accAdmin, s.handleStatus)
 	api("PUT /admin/limits", accAdmin, s.handleLimitsSave)
 	api("DELETE /admin/limits", accAdmin, s.handleLimitsReset)

@@ -10,6 +10,7 @@ import type { TFunction } from 'i18next'
 import { api, ApiError, get, type Dbms, type DbmsStatus, type Limits, type LimitsState, type SystemStatus } from '../api'
 import { errorText, useNotify } from '../util'
 import { Loading } from '../App'
+import ProctorRetentionControl from './ProctorRetention'
 import ProctorStoragePanel from './ProctorStorage'
 
 function Metric({ label, value }: { label: string; value: ReactNode }) {
@@ -278,6 +279,7 @@ export default function Status() {
           <Metric label={t('status.sessions')} value={app.sessions} />
         </Box>
       </Paper>
+      <ProctorRetentionControl state={q.data.proctorRetention} />
       <ProctorStoragePanel />
     </Stack>
   )

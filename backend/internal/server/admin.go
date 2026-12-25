@@ -1031,6 +1031,7 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request, _ *User) {
 	var users, sessions int
 	_ = s.db.QueryRow(r.Context(), "SELECT (SELECT count(*) FROM users), (SELECT count(*) FROM sessions WHERE expires_at > now())").Scan(&users, &sessions)
 	out := s.limitsState()
+	out["proctorRetention"] = s.proctorRetentionState()
 	out["dbms"] = s.sb.Status()
 	out["app"] = map[string]any{
 		"goroutines": runtime.NumGoroutine(), "memoryMb": float64(mem.Sys) / (1 << 20), "heapMb": float64(mem.HeapAlloc) / (1 << 20),

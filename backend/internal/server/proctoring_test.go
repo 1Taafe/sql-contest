@@ -558,6 +558,73 @@ func TestAdminProctorStorageAndClearIntegration(t *testing.T) {
 	}
 }
 
+func TestProctorRetentionSettingIntegration(t *testing.T) {
+	s, pool, prefix := newVariantTestServer(t)
+	s.cfg = &config.Config{ProctoringDir: t.TempDir(), ProctoringRetentionDays: 3}
+	ctx := context.Background()
+	adminID := insertVariantUser(t, ctx, pool, prefix+"-admin@example.test", RoleAdmin, "Админ")
+	admin := &User{ID: adminID, Role: RoleAdmin}
+	_, _ = pool.Exec(ctx, "DELETE FROM settings WHERE key = $1", proctorRetentionKey)
+	t.Cleanup(func() {
+		_, _ = pool.Exec(context.Background(), "DELETE FROM settings WHERE key = $1", proctorRetentionKey)
+	})
+
+	if got := s.proctorRetentionDays(); got != 3 {
+		t.Fatalf("default retention = %d, want 3", got)
+	}
+	rec := invokeHandler(s.handleProctorRetentionSave, admin, http.MethodPut,
+		"/api/admin/proctoring/retention", jsonBody(t, map[string]any{"days": 7}))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("save retention: status %d, body %s", rec.Code, rec.Body.String())
+	}
+	var state struct {
+		Days        int  `json:"days"`
+		DefaultDays int  `json:"defaultDays"`
+		Saved       bool `json:"saved"`
+		MinDays     int  `json:"minDays"`
+		MaxDays     int  `json:"maxDays"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &state); err != nil || state.Days != 7 || state.DefaultDays != 3 ||
+		!state.Saved || state.MinDays != 1 || state.MaxDays != 365 {
+		t.Fatalf("save retention response = %+v, err %v", state, err)
+	}
+	if got := s.proctorRetentionDays(); got != 7 {
+		t.Fatalf("retention in memory = %d, want 7", got)
+	}
+	// The value survives a restart: reset the in-memory value and load it from settings.
+	s.proctorRetention.Store(0)
+	if err := s.loadProctorRetention(ctx); err != nil || s.proctorRetentionDays() != 7 {
+		t.Fatalf("reload retention: days=%d err=%v", s.proctorRetentionDays(), err)
+	}
+	for _, body := range []string{`{"days":0}`, `{"days":366}`, `{"days":-1}`} {
+		rec = invokeHandler(s.handleProctorRetentionSave, admin, http.MethodPut, "/api/admin/proctoring/retention", body)
+		if rec.Code != http.StatusBadRequest || responseError(t, rec) != "invalid_proctor_retention" {
+			t.Errorf("invalid retention %s: status %d body %s", body, rec.Code, rec.Body.String())
+		}
+	}
+	rec = invokeHandler(s.handleProctorRetentionReset, admin, http.MethodDelete, "/api/admin/proctoring/retention", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("reset retention: status %d, body %s", rec.Code, rec.Body.String())
+	}
+	state = struct {
+		Days        int  `json:"days"`
+		DefaultDays int  `json:"defaultDays"`
+		Saved       bool `json:"saved"`
+		MinDays     int  `json:"minDays"`
+		MaxDays     int  `json:"maxDays"`
+	}{}
+	if err := json.Unmarshal(rec.Body.Bytes(), &state); err != nil || state.Days != 3 || state.Saved {
+		t.Fatalf("reset retention response = %+v, err %v", state, err)
+	}
+	if got := s.proctorRetentionDays(); got != 3 {
+		t.Fatalf("retention after reset = %d, want 3", got)
+	}
+	var saved bool
+	if err := pool.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM settings WHERE key = $1)", proctorRetentionKey).Scan(&saved); err != nil || saved {
+		t.Fatalf("retention setting still saved: exists=%v err=%v", saved, err)
+	}
+}
+
 func TestSchemaImageRequiresProctoringSessionIntegration(t *testing.T) {
 	pool := testDB(t)
 	ctx := context.Background()

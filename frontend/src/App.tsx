@@ -15,11 +15,13 @@ import SettingsIcon from '@mui/icons-material/Settings'
 import LogoutIcon from '@mui/icons-material/Logout'
 import LinkIcon from '@mui/icons-material/Link'
 import KeyIcon from '@mui/icons-material/Key'
+import BugReportIcon from '@mui/icons-material/BugReport'
 import { useTranslation } from 'react-i18next'
 import { api } from './api'
 import { useMe, useNotify, useRefreshMe, userName } from './util'
 import ChangePasswordDialog from './components/ChangePasswordDialog'
 import AppearanceDialog from './components/AppearanceDialog'
+import Footer from './components/Footer'
 import ProctorAlertsBell from './components/ProctorAlertsBell'
 import Home from './pages/Home'
 import { GoogleFinish, Invite, Login, Register, Verify } from './pages/Auth'
@@ -32,7 +34,9 @@ const AdminContestTasks = lazy(() => import('./admin/ContestTasks'))
 const AdminArchive = lazy(() => import('./admin/Archive'))
 const AdminUsers = lazy(() => import('./admin/Users'))
 const AdminInvites = lazy(() => import('./admin/Invites'))
+const AdminReports = lazy(() => import('./admin/Reports'))
 const AdminStatus = lazy(() => import('./admin/Status'))
+const ReportError = lazy(() => import('./pages/ReportError'))
 
 export const Loading = () => (
   <Box sx={{ display: 'flex', justifyContent: 'center', py: 8 }}>
@@ -102,6 +106,7 @@ const adminLinks = [
   ['/admin/schemas', 'nav.schemas'],
   ['/admin/users', 'nav.users'],
   ['/admin/invites', 'nav.invites'],
+  ['/admin/reports', 'nav.reports'],
   ['/admin/status', 'nav.status'],
 ] as const
 
@@ -110,7 +115,9 @@ function Header() {
   const { user, isAdmin, isStaff, googleEnabled, registrationMode } = useMe()
   const refresh = useRefreshMe()
   const navigate = useNavigate()
+  const location = useLocation()
   const { fail } = useNotify()
+  const reportPath = `/report?from=${encodeURIComponent(location.pathname + location.search)}`
   const [userMenu, setUserMenu] = useState<HTMLElement | null>(null)
   const [adminMenu, setAdminMenu] = useState<HTMLElement | null>(null)
   const [passwordOpen, setPasswordOpen] = useState(false)
@@ -227,6 +234,12 @@ function Header() {
                   </ListItemIcon>
                   <ListItemText>{t('theme.settings')}</ListItemText>
                 </MenuItem>
+                <MenuItem component={RouterLink} to={reportPath} onClick={() => setUserMenu(null)}>
+                  <ListItemIcon>
+                    <BugReportIcon fontSize="small" />
+                  </ListItemIcon>
+                  <ListItemText>{t('reports.reportError')}</ListItemText>
+                </MenuItem>
                 {isStaff && googleEnabled && !user.googleLinked && (
                   <MenuItem component="a" href="/api/auth/google/link" onClick={() => setUserMenu(null)}>
                     <ListItemIcon>
@@ -257,6 +270,11 @@ function Header() {
             </>
           ) : (
             <>
+              <Tooltip title={t('reports.reportError')}>
+                <IconButton color="inherit" component={RouterLink} to={reportPath} aria-label={t('reports.reportError')}>
+                  <BugReportIcon />
+                </IconButton>
+              </Tooltip>
               <Button color="inherit" component={RouterLink} to="/login">
                 {t('auth.login')}
               </Button>
@@ -329,6 +347,7 @@ function AppLayout() {
           </PageBoundary>
         </Suspense>
       </Container>
+      <Footer />
     </Box>
   )
 }
@@ -352,6 +371,7 @@ export default function App() {
         <Route path="/invite" element={<Invite />} />
         <Route path="/verify" element={<Verify />} />
         <Route path="/google" element={<GoogleFinish />} />
+        <Route path="/report" element={<ReportError />} />
         <Route path="/contests/:id" element={<ContestPage />} />
         <Route path="/contests/:id/:tab" element={<ContestPage />} />
         <Route path="/admin/schemas" element={<AdminOnly><AdminSchemas /></AdminOnly>} />
@@ -361,6 +381,7 @@ export default function App() {
         <Route path="/admin/archive" element={<AdminOnly><AdminArchive /></AdminOnly>} />
         <Route path="/admin/users" element={<AdminOnly><AdminUsers /></AdminOnly>} />
         <Route path="/admin/invites" element={<AdminOnly><AdminInvites /></AdminOnly>} />
+        <Route path="/admin/reports" element={<AdminOnly><AdminReports /></AdminOnly>} />
         <Route path="/admin/status" element={<AdminOnly><AdminStatus /></AdminOnly>} />
         <Route path="*" element={<NotFound />} />
       </Route>

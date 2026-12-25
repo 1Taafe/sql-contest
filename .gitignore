@@ -1,9 +1,19 @@
 node_modules/
 frontend/dist/
 .env
+.env.*
+!.env.example
 .DS_Store
+
 backend/internal/web/dist/*
 !backend/internal/web/dist/.gitkeep
+
+# Локальные артефакты сборки, тестов и резервные копии БД
+backend/backend/
+*.test
+coverage.out
+backup.sql
+*.dump
 
 # Материалы олимпиады: схемы БД, задания и ответы
 olympiad/

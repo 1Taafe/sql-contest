@@ -5,8 +5,10 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"image/jpeg"
+	"log/slog"
 	"net/http"
 	"os"
 	"path"
@@ -19,12 +21,15 @@ import (
 )
 
 const (
-	proctorStaleAfter     = 45 * time.Second
-	proctorMinIntervalSec = 5
-	proctorMaxIntervalSec = 300
-	proctorMaxImageBytes  = 2 << 20
-	proctorMaxDimension   = 1920
-	proctorJPEGQuality    = 55
+	proctorStaleAfter       = 45 * time.Second
+	proctorMinIntervalSec   = 5
+	proctorMaxIntervalSec   = 300
+	proctorMaxImageBytes    = 2 << 20
+	proctorMaxDimension     = 1920
+	proctorJPEGQuality      = 55
+	proctorRetentionMinDays = 1
+	proctorRetentionMaxDays = 365
+	proctorRetentionKey     = "proctor_retention_days"
 )
 
 func (s *Server) proctorRoot() string {
@@ -34,11 +39,48 @@ func (s *Server) proctorRoot() string {
 	return "data/proctoring"
 }
 
-func (s *Server) proctorRetentionDays() int {
+func (s *Server) proctorRetentionDefault() int {
 	if s.cfg != nil && s.cfg.ProctoringRetentionDays > 0 {
 		return s.cfg.ProctoringRetentionDays
 	}
 	return 3
+}
+
+func (s *Server) proctorRetentionDays() int {
+	if d := s.proctorRetention.Load(); d > 0 {
+		return int(d)
+	}
+	return s.proctorRetentionDefault()
+}
+
+func (s *Server) proctorRetentionState() map[string]any {
+	return map[string]any{
+		"days":        s.proctorRetentionDays(),
+		"defaultDays": s.proctorRetentionDefault(),
+		"saved":       s.proctorRetention.Load() > 0,
+		"minDays":     proctorRetentionMinDays,
+		"maxDays":     proctorRetentionMaxDays,
+	}
+}
+
+func (s *Server) loadProctorRetention(ctx context.Context) error {
+	var raw []byte
+	err := s.db.QueryRow(ctx, "SELECT value FROM settings WHERE key = $1", proctorRetentionKey).Scan(&raw)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		s.proctorRetention.Store(0)
+		return nil
+	case err != nil:
+		return err
+	}
+	var days int
+	if err := json.Unmarshal(raw, &days); err != nil || days < proctorRetentionMinDays || days > proctorRetentionMaxDays {
+		slog.Warn("ignoring saved proctor retention", "value", string(raw), "err", err)
+		s.proctorRetention.Store(0)
+		return nil
+	}
+	s.proctorRetention.Store(int64(days))
+	return nil
 }
 
 func (s *Server) ensureProctorDir() error {
@@ -786,6 +828,45 @@ func (s *Server) handleProctorSnapshotImage(w http.ResponseWriter, r *http.Reque
 	w.Header().Set("Cache-Control", "private, no-store")
 	w.Header().Set("Content-Disposition", "inline")
 	_, _ = w.Write(img)
+}
+
+func (s *Server) handleProctorRetentionSave(w http.ResponseWriter, r *http.Request, u *User) {
+	var q struct {
+		Days int `json:"days"`
+	}
+	if !decodeLimit(w, r, &q, 1024) {
+		return
+	}
+	if q.Days < proctorRetentionMinDays || q.Days > proctorRetentionMaxDays {
+		fail(w, http.StatusBadRequest, "invalid_proctor_retention")
+		return
+	}
+	body, _ := json.Marshal(q.Days)
+	if _, err := s.db.Exec(r.Context(),
+		`INSERT INTO settings (key, value, updated_by) VALUES ($1, $2::jsonb, $3)
+		 ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now(), updated_by = EXCLUDED.updated_by`,
+		proctorRetentionKey, string(body), u.ID); err != nil {
+		internal(w, r, err)
+		return
+	}
+	s.proctorRetention.Store(int64(q.Days))
+	if err := s.purgeExpiredProctoring(r.Context()); err != nil {
+		slog.Warn("proctoring cleanup after retention change failed", "err", err)
+	}
+	slog.Info("proctor retention changed", "days", q.Days, "by", u.ID)
+	writeJSON(w, http.StatusOK, s.proctorRetentionState())
+}
+
+func (s *Server) handleProctorRetentionReset(w http.ResponseWriter, r *http.Request, _ *User) {
+	if _, err := s.db.Exec(r.Context(), "DELETE FROM settings WHERE key = $1", proctorRetentionKey); err != nil {
+		internal(w, r, err)
+		return
+	}
+	s.proctorRetention.Store(0)
+	if err := s.purgeExpiredProctoring(r.Context()); err != nil {
+		slog.Warn("proctoring cleanup after retention reset failed", "err", err)
+	}
+	writeJSON(w, http.StatusOK, s.proctorRetentionState())
 }
 
 type proctorStorageUserDTO struct {

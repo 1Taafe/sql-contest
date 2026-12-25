@@ -270,6 +270,22 @@ export interface ProctorStorage {
   users: ProctorStorageUser[]
 }
 
+export interface ErrorReport {
+  id: number
+  userId?: number
+  userName?: string
+  userEmail?: string
+  userRole?: Role
+  message: string
+  comment?: string
+  pageUrl?: string
+  hasImage: boolean
+  imageUrl?: string
+  imageBytes?: number
+  createdAt: string
+  resolvedAt: string | null
+}
+
 /** A record of the archive of tasks: every task of every contest is kept there, to be added to another contest. */
 export interface ArchiveTask {
   id: number
@@ -556,8 +572,17 @@ export interface LimitsState {
   warnings?: LimitWarning[] | null
 }
 
+export interface ProctorRetention {
+  days: number
+  defaultDays: number
+  saved: boolean
+  minDays: number
+  maxDays: number
+}
+
 export interface SystemStatus extends LimitsState {
   dbms: DbmsStatus[]
+  proctorRetention: ProctorRetention
   app: {
     goroutines: number
     memoryMb: number
