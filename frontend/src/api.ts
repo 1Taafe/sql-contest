@@ -105,6 +105,10 @@ export interface Contest {
   proctoringIntervalSec: number
   /** The exam uses variants: each has its own set of tasks. */
   variantsEnabled: boolean
+  /** Correct auto-checked solutions are worth less after earlier solvers. */
+  dynamicScoring: boolean
+  /** Percentages for the 1st, 2nd, 3rd and later solvers. */
+  dynamicRates: number[]
   /** Number of variants of the exam. */
   variants: number
   taskCount: number
@@ -169,6 +173,8 @@ export interface Task {
   multiple?: boolean
   /** Submissions the user has made. */
   attempts: number
+  /** Dynamic scoring: the reward for a correct solution right now. */
+  currentPoints?: number
   my?: { score: number; pending: boolean; comment?: string }
 }
 

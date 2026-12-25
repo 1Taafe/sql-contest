@@ -205,6 +205,11 @@ function Solve({
         <Typography variant="h5" sx={{ flexGrow: 1 }}>
           {task.position}. {task.title}
         </Typography>
+        {contest.dynamicScoring && !task.manual && task.currentPoints !== undefined && (!task.my || task.my.score === 0) && (
+          <Tooltip title={t('task.dynamicPriceHint', { rates: contest.dynamicRates.map((r) => `${r}%`).join(' / ') })}>
+            <Chip size="small" color="info" variant="outlined" label={t('task.dynamicPrice', { current: task.currentPoints, max: task.points })} />
+          </Tooltip>
+        )}
         <ScoreChip task={task} />
         {schemaAction}
       </Stack>

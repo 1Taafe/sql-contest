@@ -431,25 +431,28 @@ export default function ContestTasks() {
   const { contest, schema, tasks = [] } = q.data
   const variants = variantsQ.data?.variants ?? []
   const total = tasks.reduce((sum, task) => sum + task.points, 0)
+  const showBadges = contest.kind === 'exam' || contest.variantsEnabled || contest.proctoringEnabled || !contest.isPublished
 
   return (
     <Stack spacing={2}>
       <PageHeader
         title={
-          <>
-            <Stack direction="row" spacing={1} useFlexGap sx={{ alignItems: 'center', flexWrap: 'wrap' }}>
-              <Typography variant="h4">{contest.title}</Typography>
-              {contest.kind === 'exam' && <Chip size="small" color="secondary" variant="outlined" label={t('contest.kind.exam')} />}
-              {contest.variantsEnabled && <Chip size="small" color="secondary" variant="outlined" label={t('admin.variantsBadge')} />}
-              {contest.proctoringEnabled && <Chip size="small" color="warning" variant="outlined" label={t('admin.proctoringBadge')} />}
-              {!contest.isPublished && <Chip size="small" label={t('contest.draft')} />}
-            </Stack>
-            <Typography color="text.secondary" sx={{ mt: 0.5 }}>
+          <Stack spacing={0.75} sx={{ alignItems: 'flex-start' }}>
+            <Typography variant="h4">{contest.title}</Typography>
+            {showBadges && (
+              <Stack direction="row" spacing={1} useFlexGap sx={{ alignItems: 'center', flexWrap: 'wrap' }}>
+                {contest.kind === 'exam' && <Chip size="small" color="secondary" variant="outlined" label={t('contest.kind.exam')} />}
+                {contest.variantsEnabled && <Chip size="small" color="secondary" variant="outlined" label={t('admin.variantsBadge')} />}
+                {contest.proctoringEnabled && <Chip size="small" color="warning" variant="outlined" label={t('admin.proctoringBadge')} />}
+                {!contest.isPublished && <Chip size="small" label={t('contest.draft')} />}
+              </Stack>
+            )}
+            <Typography color="text.secondary">
               {fmt.dateTime(contest.startsAt)} — {fmt.dateTime(contest.endsAt)}
               {schema ? ` · ${t('schema.title', { name: schema.name })}` : ` · ${t('admin.withoutSchema')}`}
               {contest.maxAttempts !== null && ` · ${t('contest.attemptsLimit', { count: contest.maxAttempts })}`}
             </Typography>
-          </>
+          </Stack>
         }
         actions={
           <>

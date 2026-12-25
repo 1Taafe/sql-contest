@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { Link as RouterLink, useNavigate } from 'react-router-dom'
 import {
-  Alert, Button, Chip, Dialog, DialogActions, DialogContent, DialogTitle, FormControlLabel, IconButton, Link, MenuItem, Paper, Stack,
+  Alert, Box, Button, Chip, Dialog, DialogActions, DialogContent, DialogTitle, FormControlLabel, IconButton, Link, MenuItem, Paper, Stack,
   Switch, Table, TableBody, TableCell, TableContainer, TableHead, TableRow, TextField, Tooltip, Typography,
 } from '@mui/material'
 import AddIcon from '@mui/icons-material/Add'
@@ -36,6 +36,10 @@ export function ContestDialog({ contest, kind: initialKind = 'olympiad', onClose
   const [variantsEnabled, setVariantsEnabled] = useState(contest?.variantsEnabled ?? false)
   const [proctoringEnabled, setProctoringEnabled] = useState(contest?.proctoringEnabled ?? false)
   const [proctorInterval, setProctorInterval] = useState(String(contest?.proctoringIntervalSec ?? 25))
+  const [dynamicScoring, setDynamicScoring] = useState(contest?.dynamicScoring ?? false)
+  const [dynamicRates, setDynamicRates] = useState<string[]>(() =>
+    contest?.dynamicRates?.length === 4 ? contest.dynamicRates.map(String) : ['100', '80', '60', '50'],
+  )
   const schemas = useQuery({ queryKey: ['schemas'], queryFn: () => get<DbSchema[]>('/admin/schemas') })
 
   const validDates = startsAt && endsAt && new Date(endsAt) > new Date(startsAt)
@@ -43,6 +47,12 @@ export function ContestDialog({ contest, kind: initialKind = 'olympiad', onClose
   const validAttempts = kind !== 'exam' || attempts.trim() === '' || (Number.isInteger(attemptsNum) && attemptsNum >= 1 && attemptsNum <= 1000)
   const intervalNum = Number(proctorInterval)
   const validProctorInterval = !proctoringEnabled || (proctorInterval.trim() !== '' && Number.isInteger(intervalNum) && intervalNum >= 5 && intervalNum <= 300)
+  const parsedRates = dynamicRates.map(Number)
+  const validRates =
+    parsedRates.length === 4 &&
+    dynamicRates.every((v) => v.trim() !== '') &&
+    parsedRates.every((r, i) => Number.isInteger(r) && r >= 50 && r <= 100 && (i === 0 || r <= parsedRates[i - 1]))
+  const ratesForSave = validRates ? parsedRates : [100, 80, 60, 50]
   const save = useMutation({
     mutationFn: () =>
       api<{ id: number; warnings?: string[] }>(contest ? 'PUT' : 'POST', contest ? `/admin/contests/${contest.id}` : '/admin/contests', {
@@ -51,6 +61,8 @@ export function ContestDialog({ contest, kind: initialKind = 'olympiad', onClose
         variantsEnabled: kind === 'exam' && variantsEnabled,
         proctoringEnabled,
         proctoringIntervalSec: Number.isInteger(intervalNum) && intervalNum >= 5 && intervalNum <= 300 ? intervalNum : 25,
+        dynamicScoring,
+        dynamicRates: dynamicScoring ? ratesForSave : contest?.dynamicRates?.length === 4 ? contest.dynamicRates : [100, 80, 60, 50],
         title,
         description,
         schemaId: schemaId ? Number(schemaId) : null,
@@ -162,6 +174,34 @@ export function ContestDialog({ contest, kind: initialKind = 'olympiad', onClose
           <Typography variant="body2" color="text.secondary">
             {t(proctoringEnabled ? 'admin.proctoringEnabledHint' : 'admin.proctoringDisabledHint')}
           </Typography>
+          <FormControlLabel
+            control={<Switch checked={dynamicScoring} onChange={(e) => setDynamicScoring(e.target.checked)} />}
+            label={t('admin.dynamicScoring')}
+          />
+          <Typography variant="body2" color="text.secondary">
+            {t(dynamicScoring ? 'admin.dynamicScoringEnabledHint' : 'admin.dynamicScoringDisabledHint')}
+          </Typography>
+          {dynamicScoring && (
+            <Box>
+              <Box sx={{ display: 'grid', gap: 1.5, gridTemplateColumns: { xs: 'repeat(2, minmax(0, 1fr))', sm: 'repeat(4, minmax(0, 1fr))' } }}>
+                {(['first', 'second', 'third', 'rest'] as const).map((key, i) => (
+                  <TextField
+                    key={key}
+                    size="small"
+                    label={t(`admin.dynamicRate.${key}`)}
+                    type="number"
+                    value={dynamicRates[i]}
+                    onChange={(e) => setDynamicRates((prev) => prev.map((v, j) => (j === i ? e.target.value : v)))}
+                    error={!validRates}
+                    slotProps={{ htmlInput: { min: 50, max: 100 }, inputLabel: { shrink: true } }}
+                  />
+                ))}
+              </Box>
+              <Typography variant="caption" color={validRates ? 'text.secondary' : 'error'}>
+                {t(validRates ? 'admin.dynamicRatesHint' : 'errors.invalid_dynamic_rates')}
+              </Typography>
+            </Box>
+          )}
           <FormControlLabel control={<Switch checked={isPublished} onChange={(e) => setPublished(e.target.checked)} />} label={t('admin.published')} />
           <Typography variant="body2" color="text.secondary">
             {t('admin.publishedHint', { context: kind })}
@@ -172,7 +212,7 @@ export function ContestDialog({ contest, kind: initialKind = 'olympiad', onClose
         <Button onClick={onClose}>{t('common.cancel')}</Button>
         <Button
           variant="contained"
-          disabled={save.isPending || !title.trim() || !validDates || !validAttempts || !validProctorInterval}
+          disabled={save.isPending || !title.trim() || !validDates || !validAttempts || !validProctorInterval || (dynamicScoring && !validRates)}
           onClick={() => save.mutate()}
         >
           {t('common.save')}
@@ -240,6 +280,7 @@ export default function Contests({ kind }: { kind: ContestKind }) {
                       <Chip size="small" label={t(`admin.states.${contestState(c, now)}`)} color={contestState(c, now) === 'running' ? 'success' : 'default'} />
                       {c.variantsEnabled && <Chip size="small" color="secondary" variant="outlined" label={t('admin.variantsBadge')} />}
                       {c.proctoringEnabled && <Chip size="small" color="warning" variant="outlined" label={t('admin.proctoringBadge')} />}
+                      {c.dynamicScoring && <Chip size="small" color="info" variant="outlined" label={t('admin.dynamicScoringBadge')} />}
                       {!c.isPublished && <Chip size="small" variant="outlined" label={t('contest.draft')} />}
                     </Stack>
                   </TableCell>

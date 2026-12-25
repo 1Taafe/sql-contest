@@ -75,27 +75,35 @@ export default function ContestPage() {
   ]
   const current = tabs.includes(tab) ? tab : 'overview'
   const canSubmit = isParticipant && !blocked && state === 'running' && (!contest.proctoringEnabled || proctor.active)
+  const showBadges =
+    contest.kind === 'exam' ||
+    !!q.data.variant ||
+    (!q.data.variant && contest.variantsEnabled && isStaff) ||
+    contest.proctoringEnabled ||
+    !contest.isPublished
 
   return (
     <Stack spacing={2}>
       <PageHeader
         title={
-          <>
-            <Stack direction="row" spacing={1} useFlexGap sx={{ alignItems: 'center', flexWrap: 'wrap' }}>
-              <Typography variant="h4">{contest.title}</Typography>
-              {contest.kind === 'exam' && <Chip size="small" color="secondary" variant="outlined" label={t('contest.kind.exam')} />}
-              {q.data.variant && <Chip size="small" color="secondary" variant="outlined" label={t('contest.variant', { name: q.data.variant.title })} />}
-              {!q.data.variant && contest.variantsEnabled && isStaff && (
-                <Chip size="small" color="secondary" variant="outlined" label={t('admin.variantsBadge')} />
-              )}
-              {contest.proctoringEnabled && <Chip size="small" color="warning" variant="outlined" label={t('proctor.badge')} />}
-              {!contest.isPublished && <Chip size="small" label={t('contest.draft')} />}
-            </Stack>
-            <Typography color="text.secondary" sx={{ mt: 0.5 }}>
+          <Stack spacing={0.75} sx={{ alignItems: 'flex-start' }}>
+            <Typography variant="h4">{contest.title}</Typography>
+            {showBadges && (
+              <Stack direction="row" spacing={1} useFlexGap sx={{ alignItems: 'center', flexWrap: 'wrap' }}>
+                {contest.kind === 'exam' && <Chip size="small" color="secondary" variant="outlined" label={t('contest.kind.exam')} />}
+                {q.data.variant && <Chip size="small" color="secondary" variant="outlined" label={t('contest.variant', { name: q.data.variant.title })} />}
+                {!q.data.variant && contest.variantsEnabled && isStaff && (
+                  <Chip size="small" color="secondary" variant="outlined" label={t('admin.variantsBadge')} />
+                )}
+                {contest.proctoringEnabled && <Chip size="small" color="warning" variant="outlined" label={t('proctor.badge')} />}
+                {!contest.isPublished && <Chip size="small" label={t('contest.draft')} />}
+              </Stack>
+            )}
+            <Typography color="text.secondary">
               {fmt.dateTime(contest.startsAt)} — {fmt.dateTime(contest.endsAt)}
               {contest.maxAttempts !== null && ` · ${t('contest.attemptsLimit', { count: contest.maxAttempts })}`}
             </Typography>
-          </>
+          </Stack>
         }
         actions={
           <>
@@ -154,6 +162,11 @@ export default function ContestPage() {
             <Paper variant="outlined" sx={{ p: 2 }}>
               <Typography sx={{ whiteSpace: 'pre-wrap' }}>{contest.description}</Typography>
             </Paper>
+          )}
+          {contest.dynamicScoring && (
+            <Alert severity="info" variant="outlined">
+              {t('contest.dynamicScoringHint', { rates: contest.dynamicRates.map((r) => `${r}%`).join(' / ') })}
+            </Alert>
           )}
           {contest.proctoringEnabled && state !== 'finished' && !(isParticipant && blocked) && (
             <Alert severity={isParticipant && state === 'running' ? 'warning' : 'info'}>

@@ -23,6 +23,56 @@ const (
 	KindExam     = "exam"
 )
 
+// Dynamic scoring defaults for the 1st, 2nd, 3rd and all later solvers of a
+// task. Contests keep their own percentages in dynamic_rates; the last one
+// applies to everyone after the listed places. dynamicPoints calculates the
+// awarded score.
+var defaultDynamicRates = []int{100, 80, 60, 50}
+
+func dynamicRatesValid(rates []int) bool {
+	if len(rates) != 4 {
+		return false
+	}
+	prev := 100
+	for _, r := range rates {
+		if r < 50 || r > 100 || r > prev {
+			return false
+		}
+		prev = r
+	}
+	return true
+}
+
+func normalizeDynamicRates(rates []int) []int {
+	if dynamicRatesValid(rates) {
+		return append([]int(nil), rates...)
+	}
+	return append([]int(nil), defaultDynamicRates...)
+}
+
+func parseDynamicRates(raw []byte) []int {
+	var rates []int
+	_ = json.Unmarshal(raw, &rates)
+	return normalizeDynamicRates(rates)
+}
+
+// dynamicPoints returns the score of a correct auto-checked solution when
+// earlier participants have already solved the task. Percentages are rounded
+// to the nearest whole point.
+func dynamicPoints(points int, rates []int, earlier int) int {
+	if points <= 0 {
+		return 0
+	}
+	rates = normalizeDynamicRates(rates)
+	if earlier < 0 {
+		earlier = 0
+	}
+	if earlier >= len(rates) {
+		earlier = len(rates) - 1
+	}
+	return (points*rates[earlier] + 50) / 100
+}
+
 type contestDTO struct {
 	ID                    int64     `json:"id"`
 	Kind                  string    `json:"kind"`
@@ -36,21 +86,29 @@ type contestDTO struct {
 	ProctoringEnabled     bool      `json:"proctoringEnabled"`
 	ProctoringIntervalSec int       `json:"proctoringIntervalSec"`
 	VariantsEnabled       bool      `json:"variantsEnabled"`
+	DynamicScoring        bool      `json:"dynamicScoring"`
+	DynamicRates          []int     `json:"dynamicRates"`
 	Variants              int       `json:"variants"`
 	TaskCount             int       `json:"taskCount"`
 	Participants          int       `json:"participants"`
 }
 
 const contestColumns = `c.id, c.kind, c.title, c.description, c.schema_id, c.starts_at, c.ends_at, c.is_published, c.max_attempts,
-	c.proctoring_enabled, c.proctoring_interval_sec, c.variants_enabled,
+	c.proctoring_enabled, c.proctoring_interval_sec, c.variants_enabled, c.dynamic_scoring, c.dynamic_rates,
 	(SELECT count(*) FROM exam_variants v WHERE v.contest_id = c.id),
 	(SELECT count(*) FROM tasks t WHERE t.contest_id = c.id),
 	(SELECT count(DISTINCT r.user_id) FROM results r JOIN users u ON u.id = r.user_id WHERE r.contest_id = c.id AND u.role = 'participant')`
 
 func scanContest(row pgx.Row) (*contestDTO, error) {
 	c := &contestDTO{}
-	return c, row.Scan(&c.ID, &c.Kind, &c.Title, &c.Description, &c.SchemaID, &c.StartsAt, &c.EndsAt, &c.IsPublished, &c.MaxAttempts,
-		&c.ProctoringEnabled, &c.ProctoringIntervalSec, &c.VariantsEnabled, &c.Variants, &c.TaskCount, &c.Participants)
+	var rates []byte
+	if err := row.Scan(&c.ID, &c.Kind, &c.Title, &c.Description, &c.SchemaID, &c.StartsAt, &c.EndsAt, &c.IsPublished, &c.MaxAttempts,
+		&c.ProctoringEnabled, &c.ProctoringIntervalSec, &c.VariantsEnabled, &c.DynamicScoring, &rates,
+		&c.Variants, &c.TaskCount, &c.Participants); err != nil {
+		return nil, err
+	}
+	c.DynamicRates = parseDynamicRates(rates)
+	return c, nil
 }
 
 func (s *Server) handleContests(w http.ResponseWriter, r *http.Request, u *User) {
@@ -73,23 +131,24 @@ func (s *Server) handleContests(w http.ResponseWriter, r *http.Request, u *User)
 }
 
 type taskDTO struct {
-	ID           int64             `json:"id"`
-	Position     int               `json:"position"`
-	VariantID    *int64            `json:"variantId,omitempty"`
-	VariantTitle string            `json:"variantTitle,omitempty"`
-	Title        string            `json:"title"`
-	Statement    string            `json:"statement"`
-	Points       int               `json:"points"`
-	Kind         string            `json:"kind"`
-	OrderMatters bool              `json:"orderMatters"`
-	Manual       bool              `json:"manual"`              // graded by the jury
-	DBMS         []string          `json:"dbms"`                // the DBMS the task may be solved in
-	Solutions    map[string]string `json:"solutions,omitempty"` // staff only
-	Checks       map[string]string `json:"checks,omitempty"`    // staff only: check scripts of a script task
-	Options      []choiceOption    `json:"options,omitempty"`   // choice tasks; Correct is staff only
-	Multiple     bool              `json:"multiple"`            // choice tasks: several answers may be correct
-	Attempts     int               `json:"attempts"`            // submissions made by the user
-	My           *myResult         `json:"my,omitempty"`
+	ID            int64             `json:"id"`
+	Position      int               `json:"position"`
+	VariantID     *int64            `json:"variantId,omitempty"`
+	VariantTitle  string            `json:"variantTitle,omitempty"`
+	Title         string            `json:"title"`
+	Statement     string            `json:"statement"`
+	Points        int               `json:"points"`
+	Kind          string            `json:"kind"`
+	OrderMatters  bool              `json:"orderMatters"`
+	Manual        bool              `json:"manual"`                  // graded by the jury
+	DBMS          []string          `json:"dbms"`                    // the DBMS the task may be solved in
+	Solutions     map[string]string `json:"solutions,omitempty"`     // staff only
+	Checks        map[string]string `json:"checks,omitempty"`        // staff only: check scripts of a script task
+	Options       []choiceOption    `json:"options,omitempty"`       // choice tasks; Correct is staff only
+	Multiple      bool              `json:"multiple"`                // choice tasks: several answers may be correct
+	Attempts      int               `json:"attempts"`                // submissions made by the user
+	CurrentPoints *int              `json:"currentPoints,omitempty"` // dynamic scoring: reward for solving now
+	My            *myResult         `json:"my,omitempty"`
 }
 
 type myResult struct {
@@ -211,7 +270,8 @@ func (s *Server) handleContest(w http.ResponseWriter, r *http.Request, u *User) 
 			`SELECT t.id, t.position, t.variant_id, COALESCE(v.title, ''), t.title, t.statement, t.points, t.kind, t.order_matters,
 			        t.solutions, t.checks, t.options, t.multiple,
 			        r.user_id IS NOT NULL, COALESCE(r.manual_score, r.auto_score, 0), r.manual_score IS NULL, COALESCE(r.comment, ''),
-			        (SELECT count(*) FROM submissions s WHERE s.task_id = t.id AND s.user_id = $2)
+			        (SELECT count(*) FROM submissions s WHERE s.task_id = t.id AND s.user_id = $2),
+			        (SELECT count(DISTINCT s.user_id) FROM submissions s WHERE s.task_id = t.id AND s.status = 'accepted')
 			 FROM tasks t LEFT JOIN exam_variants v ON v.id = t.variant_id
 			 LEFT JOIN results r ON r.task_id = t.id AND r.user_id = $2
 			 WHERE t.contest_id = $1 AND ($3::bigint IS NULL OR t.variant_id = $3)
@@ -226,10 +286,11 @@ func (s *Server) handleContest(w http.ResponseWriter, r *http.Request, u *User) 
 			t := &taskDTO{}
 			var solutions, checks, options []byte
 			var attempted, noManual bool
+			var accepted int
 			my := myResult{}
 			if err := rows.Scan(&t.ID, &t.Position, &t.VariantID, &t.VariantTitle, &t.Title, &t.Statement, &t.Points, &t.Kind,
 				&t.OrderMatters, &solutions, &checks, &options, &t.Multiple, &attempted, &my.Score, &noManual, &my.Comment,
-				&t.Attempts); err != nil {
+				&t.Attempts, &accepted); err != nil {
 				internal(w, r, err)
 				return
 			}
@@ -237,6 +298,10 @@ func (s *Server) handleContest(w http.ResponseWriter, r *http.Request, u *User) 
 			_ = json.Unmarshal(solutions, &sols)
 			_ = json.Unmarshal(checks, &chks)
 			t.Manual = t.Kind == "text" || (t.Kind == "script" && len(chks) == 0)
+			if c.DynamicScoring && !t.Manual && u != nil && !u.IsStaff() {
+				pts := dynamicPoints(t.Points, c.DynamicRates, accepted)
+				t.CurrentPoints = &pts
+			}
 			t.DBMS = []string{}
 			if t.Kind == "sql" || t.Kind == "script" {
 				t.DBMS = taskDBMS(t.Kind, deployed, sols, chks)
@@ -536,6 +601,8 @@ func (s *Server) handleContestSave(w http.ResponseWriter, r *http.Request, u *Us
 		ProctoringEnabled     bool      `json:"proctoringEnabled"`
 		ProctoringIntervalSec int       `json:"proctoringIntervalSec"`
 		VariantsEnabled       bool      `json:"variantsEnabled"`
+		DynamicScoring        bool      `json:"dynamicScoring"`
+		DynamicRates          []int     `json:"dynamicRates"`
 	}
 	if !decode(w, r, &q) {
 		return
@@ -546,6 +613,9 @@ func (s *Server) handleContestSave(w http.ResponseWriter, r *http.Request, u *Us
 	}
 	if q.ProctoringIntervalSec == 0 {
 		q.ProctoringIntervalSec = 25
+	}
+	if len(q.DynamicRates) == 0 {
+		q.DynamicRates = append([]int(nil), defaultDynamicRates...)
 	}
 	switch {
 	case q.Title == "":
@@ -560,6 +630,14 @@ func (s *Server) handleContestSave(w http.ResponseWriter, r *http.Request, u *Us
 	case q.ProctoringIntervalSec < proctorMinIntervalSec || q.ProctoringIntervalSec > proctorMaxIntervalSec:
 		fail(w, http.StatusBadRequest, "invalid_proctoring_interval")
 		return
+	case !dynamicRatesValid(q.DynamicRates):
+		fail(w, http.StatusBadRequest, "invalid_dynamic_rates")
+		return
+	}
+	ratesJSON, err := json.Marshal(q.DynamicRates)
+	if err != nil {
+		internal(w, r, err)
+		return
 	}
 	ctx := r.Context()
 	id := pathID(r, "id")
@@ -573,10 +651,10 @@ func (s *Server) handleContestSave(w http.ResponseWriter, r *http.Request, u *Us
 	if r.Method == http.MethodPost {
 		err = tx.QueryRow(ctx,
 			`INSERT INTO contests (kind, title, description, schema_id, starts_at, ends_at, is_published, max_attempts,
-			                      proctoring_enabled, proctoring_interval_sec, variants_enabled, created_by)
-			 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) RETURNING id`,
+			                      proctoring_enabled, proctoring_interval_sec, variants_enabled, dynamic_scoring, dynamic_rates, created_by)
+			 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13::jsonb, $14) RETURNING id`,
 			q.Kind, q.Title, q.Description, q.SchemaID, q.StartsAt, q.EndsAt, q.IsPublished, q.MaxAttempts,
-			q.ProctoringEnabled, q.ProctoringIntervalSec, q.VariantsEnabled, u.ID).Scan(&id)
+			q.ProctoringEnabled, q.ProctoringIntervalSec, q.VariantsEnabled, q.DynamicScoring, string(ratesJSON), u.ID).Scan(&id)
 		if err == nil && q.VariantsEnabled {
 			_, err = tx.Exec(ctx,
 				`INSERT INTO exam_variants (contest_id, title, position) VALUES ($1, 'Вариант 1', 1)`, id)
@@ -609,9 +687,9 @@ func (s *Server) handleContestSave(w http.ResponseWriter, r *http.Request, u *Us
 				_, err = tx.Exec(ctx,
 					`UPDATE contests SET kind = $2, title = $3, description = $4, schema_id = $5, starts_at = $6, ends_at = $7,
 					        is_published = $8, max_attempts = $9, proctoring_enabled = $10, proctoring_interval_sec = $11,
-					        variants_enabled = $12 WHERE id = $1`,
+					        variants_enabled = $12, dynamic_scoring = $13, dynamic_rates = $14::jsonb WHERE id = $1`,
 					id, q.Kind, q.Title, q.Description, q.SchemaID, q.StartsAt, q.EndsAt, q.IsPublished, q.MaxAttempts,
-					q.ProctoringEnabled, q.ProctoringIntervalSec, q.VariantsEnabled)
+					q.ProctoringEnabled, q.ProctoringIntervalSec, q.VariantsEnabled, q.DynamicScoring, string(ratesJSON))
 			}
 			if err == nil && q.VariantsEnabled && !oldVariants && variants == 0 {
 				// Turning variant mode on with existing tasks keeps them in the first variant.

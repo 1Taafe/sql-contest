@@ -46,6 +46,8 @@ type taskInfo struct {
 	Published       bool
 	MaxAttempts     *int
 	Proctoring      bool              // the contest requires an active screen capture session
+	DynamicScoring  bool              // correct solutions earn less after earlier solvers
+	DynamicRates    []int             // percentages for the 1st, 2nd, 3rd and later solvers
 	DBMS            []string          // where the schema is deployed
 	Hashes          map[string]string // MD5 of the deployed schema script by DBMS
 	until           time.Time
@@ -56,17 +58,19 @@ func (s *Server) loadTask(r *http.Request, id int64) (*taskInfo, error) {
 		return v.(*taskInfo), nil
 	}
 	t := &taskInfo{ID: id, until: time.Now().Add(taskCacheTTL)}
-	var solutions, checks, options, expected []byte
+	var solutions, checks, options, expected, dynamicRates []byte
 	err := s.db.QueryRow(r.Context(),
 		`SELECT t.contest_id, c.schema_id, t.kind, t.points, t.order_matters, t.solutions, t.checks, t.options, t.multiple,
 		        t.expected, c.starts_at, c.ends_at, c.is_published, c.max_attempts, t.variant_id, c.variants_enabled,
-		        c.proctoring_enabled
+		        c.proctoring_enabled, c.dynamic_scoring, c.dynamic_rates
 		 FROM tasks t JOIN contests c ON c.id = t.contest_id WHERE t.id = $1`, id).
 		Scan(&t.ContestID, &t.SchemaID, &t.Kind, &t.Points, &t.OrderMatters, &solutions, &checks, &options, &t.Multiple,
-			&expected, &t.StartsAt, &t.EndsAt, &t.Published, &t.MaxAttempts, &t.VariantID, &t.VariantsEnabled, &t.Proctoring)
+			&expected, &t.StartsAt, &t.EndsAt, &t.Published, &t.MaxAttempts, &t.VariantID, &t.VariantsEnabled, &t.Proctoring,
+			&t.DynamicScoring, &dynamicRates)
 	if err != nil {
 		return nil, err
 	}
+	t.DynamicRates = parseDynamicRates(dynamicRates)
 	if err := json.Unmarshal(solutions, &t.Solutions); err != nil {
 		return nil, err
 	}
@@ -554,6 +558,24 @@ func (s *Server) handleSubmit(w http.ResponseWriter, r *http.Request, u *User) {
 	if blocked {
 		fail(w, http.StatusForbidden, "participation_blocked")
 		return
+	}
+	if status == "accepted" && t.DynamicScoring && !t.manual() {
+		// Serialize correct answers of a task so two simultaneous submissions
+		// cannot both claim the same place in the scoring order.
+		if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+			fmt.Sprintf("score:%d", t.ID)); err != nil {
+			internal(w, r, err)
+			return
+		}
+		var earlier int
+		if err := tx.QueryRow(ctx,
+			`SELECT count(DISTINCT user_id) FROM submissions
+			 WHERE task_id = $1 AND status = 'accepted' AND user_id <> $2`,
+			t.ID, u.ID).Scan(&earlier); err != nil {
+			internal(w, r, err)
+			return
+		}
+		score = dynamicPoints(t.Points, t.DynamicRates, earlier)
 	}
 	if t.MaxAttempts != nil {
 		// Recount under a lock: the attempts must not be exceeded whatever happens.
