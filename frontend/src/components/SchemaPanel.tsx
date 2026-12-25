@@ -44,7 +44,7 @@ function ColumnRow({ column, onInsert }: { column: SchemaColumn; onInsert?: (tex
         '&:hover': { bgcolor: 'action.hover' },
       }}
     >
-      <Typography component="span" sx={{ fontFamily: 'monospace', fontWeight: 600, fontSize: 13 }}>
+      <Typography component="span" sx={{ fontFamily: 'monospace', fontWeight: 600, fontSize: 13, overflowWrap: 'anywhere', minWidth: 0 }}>
         {column.name}
       </Typography>
       {column.keys.map((key) => (
@@ -65,16 +65,16 @@ function ColumnRow({ column, onInsert }: { column: SchemaColumn; onInsert?: (tex
           sx={{ height: 18, '& .MuiChip-label': { px: 0.5, fontSize: 10, fontWeight: 700 } }}
         />
       )}
-      <Typography component="span" variant="caption" color="text.secondary" sx={{ fontFamily: 'monospace' }}>
+      <Typography component="span" variant="caption" color="text.secondary" sx={{ fontFamily: 'monospace', overflowWrap: 'anywhere' }}>
         {column.type}
       </Typography>
       {column.references && (
-        <Typography component="span" variant="caption" color="secondary.main" sx={{ fontFamily: 'monospace' }}>
+        <Typography component="span" variant="caption" color="secondary.main" sx={{ fontFamily: 'monospace', overflowWrap: 'anywhere' }}>
           → {column.references.table}.{column.references.column}
         </Typography>
       )}
       {column.comment && (
-        <Typography component="span" variant="caption" color="text.secondary">
+        <Typography component="span" variant="caption" color="text.secondary" sx={{ overflowWrap: 'anywhere' }}>
           · {column.comment}
         </Typography>
       )}
@@ -207,7 +207,7 @@ export default function SchemaPanel({
                 }}
               />
             </Box>
-            <Box sx={{ flex: 1, minHeight: 0, overflow: 'auto', px: 1.5, pb: 1.5 }}>
+            <Box sx={{ flex: 1, minHeight: 0, overflowY: 'auto', overflowX: 'hidden', minWidth: 0, px: 1.5, pb: 1.5 }}>
               {visibleTables.length === 0 ? (
                 <Typography variant="body2" color="text.secondary" sx={{ py: 2, textAlign: 'center' }}>
                   {t('schema.emptySearch')}
@@ -296,7 +296,7 @@ export default function SchemaPanel({
                                     variant="outlined"
                                     label={name}
                                     onClick={() => setSelectedTable(name)}
-                                    sx={{ height: 20, fontFamily: 'monospace', '& .MuiChip-label': { px: 0.75, fontSize: 11 } }}
+                                    sx={{ height: 20, maxWidth: '100%', fontFamily: 'monospace', '& .MuiChip-label': { px: 0.75, fontSize: 11, overflow: 'hidden', textOverflow: 'ellipsis' } }}
                                   />
                                 ))}
                               </Box>

@@ -195,10 +195,14 @@ export default function Plagiarism({ contestId }: { contestId: number }) {
           <DialogContent dividers>
             <Box sx={{ display: 'grid', gap: 2, gridTemplateColumns: { xs: 'minmax(0, 1fr)', md: '320px minmax(0, 1fr)' } }}>
               <Paper variant="outlined">
-                <List dense disablePadding sx={{ maxHeight: 480, overflow: 'auto' }}>
+                <List dense disablePadding sx={{ maxHeight: 480, overflowY: 'auto', overflowX: 'hidden' }}>
                   {group.members.map((m, i) => (
                     <ListItemButton key={m.submissionId} selected={i === member} divider onClick={() => setMember(i)}>
-                      <ListItemText primary={m.userName} secondary={`${m.group} · ${fmt.dateTimeSec(m.createdAt)}`} />
+                      <ListItemText
+                        sx={{ minWidth: 0, overflowWrap: 'anywhere' }}
+                        primary={m.userName}
+                        secondary={`${m.group} · ${fmt.dateTimeSec(m.createdAt)}`}
+                      />
                     </ListItemButton>
                   ))}
                 </List>

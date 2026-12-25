@@ -20,7 +20,12 @@ import SqlEditor from '../components/SqlEditor'
 const pageSize = 50
 const kinds: TaskKind[] = ['sql', 'script', 'text', 'choice']
 const dbmsList: Dbms[] = ['postgres', 'oracle']
-const excerpt = { maxWidth: 720, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' } as const
+const excerpt = {
+  maxWidth: { xs: 180, sm: 280, md: 360, lg: 480 },
+  whiteSpace: 'nowrap',
+  overflow: 'hidden',
+  textOverflow: 'ellipsis',
+} as const
 
 /** The record of the archive as the editor opens with it; saved, it becomes a new task of the contest. */
 export function archiveTemplate(a: ArchiveTask): Task {

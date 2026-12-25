@@ -128,7 +128,8 @@ function SchemaDialog({ id, onClose }: { id: number | null; onClose: () => void 
           // the fixed-height two-pane grid squashes grid rows there.
           display: { xs: 'block', md: 'grid' }, gap: 2, flex: 1, minHeight: 0, alignItems: 'stretch',
           gridTemplateColumns: { md: 'minmax(0, 1fr) minmax(0, 1fr)' },
-          overflow: { xs: 'auto', md: 'hidden' },
+          overflowY: { xs: 'auto', md: 'hidden' },
+          overflowX: 'hidden',
         }}
       >
         {q.isLoading ? (
@@ -138,7 +139,7 @@ function SchemaDialog({ id, onClose }: { id: number | null; onClose: () => void 
         ) : (
           <>
             {/* On wide screens the form scrolls on its own; the diagram preview always fills the height. */}
-            <Stack spacing={2} sx={{ minWidth: 0, minHeight: 0, mb: { xs: 2, md: 0 }, overflow: { xs: 'visible', md: 'auto' } }}>
+            <Stack spacing={2} sx={{ minWidth: 0, minHeight: 0, mb: { xs: 2, md: 0 }, overflowY: { xs: 'visible', md: 'auto' }, overflowX: 'hidden' }}>
               <TextField label={t('common.name')} value={name} onChange={(e) => setName(e.target.value)} required autoFocus />
               <TextField label={t('common.description')} value={description} onChange={(e) => setDescription(e.target.value)} multiline maxRows={4} />
 

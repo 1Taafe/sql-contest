@@ -108,7 +108,7 @@ function SessionDetail({ contestId, sessionId, live, onBack }: {
                 </Button>
               )}
             </Stack>
-            <Box sx={{ display: 'flex', gap: 1, overflowX: 'auto', pb: 1 }}>
+            <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap', pb: 0.5 }}>
               {snapshots.slice(0, visible).map((s) => (
                 <Box
                   key={s.id}

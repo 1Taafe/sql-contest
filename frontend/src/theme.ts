@@ -223,6 +223,30 @@ export function createAppTheme(id: ColorThemeId, locale: Localization): Theme {
             paper: { borderRadius: 16 },
           },
         },
+        MuiDialogContent: {
+          styleOverrides: {
+            // Dialogs scroll vertically; wide content has its own containers.
+            root: { overflowX: 'hidden' },
+          },
+        },
+        MuiTableCell: {
+          styleOverrides: {
+            root: {
+              // On desktop screens let long values wrap so tables do not need
+              // a horizontal scrollbar. Below that keep columns readable and
+              // let the table scroll sideways instead of squeezing words.
+              '@media (min-width:1200px)': { overflowWrap: 'anywhere' },
+              // Table headings stay on one line at every width; if they do not
+              // fit, the table scrolls instead of breaking words apart.
+              '&.MuiTableCell-head': {
+                whiteSpace: 'nowrap',
+                overflowWrap: 'normal',
+                wordBreak: 'normal',
+              },
+            },
+            sizeSmall: { paddingLeft: 8, paddingRight: 8 },
+          },
+        },
         MuiPopover: {
           styleOverrides: {
             paper: { borderRadius: 12 },
@@ -251,6 +275,10 @@ export function createAppTheme(id: ColorThemeId, locale: Localization): Theme {
         },
         MuiTabs: {
           styleOverrides: {
+            scroller: {
+              scrollbarWidth: 'none',
+              '&::-webkit-scrollbar': { display: 'none' },
+            },
             indicator: { height: 3, borderRadius: '3px 3px 0 0' },
           },
         },

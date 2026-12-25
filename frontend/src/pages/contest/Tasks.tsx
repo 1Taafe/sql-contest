@@ -498,7 +498,7 @@ export default function Tasks(props: { contest: Contest; tasks: Task[]; schema?:
     <>
       <Box sx={{ display: 'grid', gap: 2, gridTemplateColumns, alignItems: 'start' }}>
         <Paper variant="outlined" sx={{ position: { md: 'sticky' }, top: { md: 80 } }}>
-          <List disablePadding sx={{ maxHeight: { md: 'calc(100vh - 180px)' }, overflow: 'auto' }}>
+          <List disablePadding sx={{ maxHeight: { md: 'calc(100vh - 180px)' }, overflowY: 'auto', overflowX: 'hidden' }}>
             {tasks.map((task) => (
               <ListItemButton key={task.id} selected={task.id === selected.id} divider onClick={() => setParams({ task: String(task.id) }, { replace: true })}>
                 <ListItemText primary={`${task.position}. ${task.title}`} secondary={t(`task.kindShort.${task.kind}`)} />
@@ -581,7 +581,7 @@ export default function Tasks(props: { contest: Contest; tasks: Task[]; schema?:
           onClose={() => setMobileSchemaOpen(false)}
           slotProps={{
             paper: {
-              sx: { width: { xs: '100%', sm: 460 }, maxWidth: '100%', display: 'flex', flexDirection: 'column' },
+              sx: { width: { xs: '100%', sm: 460 }, maxWidth: '100%', display: 'flex', flexDirection: 'column', overflowX: 'hidden' },
             },
           }}
         >
