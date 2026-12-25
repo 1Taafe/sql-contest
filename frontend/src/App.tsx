@@ -338,9 +338,18 @@ function AppLayout() {
     navigate({ pathname: location.pathname, search: search ? `?${search}` : '', hash: location.hash }, { replace: true })
   }, [googleLinked, googleError, params, notify, navigate, t, location.pathname, location.hash])
   return (
-    <Box sx={{ minHeight: '100vh', display: 'flex', flexDirection: 'column' }}>
+    <Box sx={{ minHeight: '100dvh', display: 'flex', flexDirection: 'column' }}>
       <Header />
-      <Container maxWidth="xl" sx={{ py: 3, flexGrow: 1 }}>
+      <Container
+        maxWidth="xl"
+        sx={{
+          py: 3,
+          flexGrow: 1,
+          // Keep the footer below the first viewport: it appears only after
+          // scrolling down to it, even on pages with little content.
+          minHeight: { xs: 'calc(100dvh - 56px)', sm: 'calc(100dvh - 64px)' },
+        }}
+      >
         <Suspense fallback={<Loading />}>
           <PageBoundary resetKey={location.key}>
             <Outlet />
