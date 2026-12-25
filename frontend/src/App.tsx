@@ -349,6 +349,12 @@ function AppLayout() {
   const [params] = useSearchParams()
   const googleLinked = params.get('googleLinked')
   const googleError = params.get('googleError')
+  // A contest page keeps its component while switching its inner tabs: the
+  // proctoring capture must survive moving from "tasks" to other contest tabs.
+  // Other pages still get the short fade-in transition on navigation.
+  const pageKey = location.pathname.startsWith('/contests/')
+    ? location.pathname.split('/').slice(0, 3).join('/')
+    : location.pathname
   // A participant who signed in with Google for the first time completes the
   // profile before anything else.
   useEffect(() => {
@@ -384,7 +390,7 @@ function AppLayout() {
           minHeight: { xs: 'calc(100dvh - 56px)', sm: 'calc(100dvh - 64px)' },
         }}
       >
-        <Box key={location.pathname} sx={{ animation: 'pageIn 240ms cubic-bezier(0.2, 0.7, 0.2, 1) both' }}>
+        <Box key={pageKey} sx={{ animation: 'pageIn 240ms cubic-bezier(0.2, 0.7, 0.2, 1) both' }}>
           <Suspense fallback={<Loading />}>
             <PageBoundary resetKey={location.key}>
               <Outlet />
@@ -417,8 +423,7 @@ export default function App() {
         <Route path="/verify" element={<Verify />} />
         <Route path="/google" element={<GoogleFinish />} />
         <Route path="/report" element={<ReportError />} />
-        <Route path="/contests/:id" element={<ContestPage />} />
-        <Route path="/contests/:id/:tab" element={<ContestPage />} />
+        <Route path="/contests/:id/:tab?" element={<ContestPage />} />
         <Route path="/admin/schemas" element={<AdminOnly><AdminSchemas /></AdminOnly>} />
         <Route path="/admin/contests" element={<AdminOnly><AdminContests kind="olympiad" /></AdminOnly>} />
         <Route path="/admin/exams" element={<AdminOnly><AdminContests kind="exam" /></AdminOnly>} />

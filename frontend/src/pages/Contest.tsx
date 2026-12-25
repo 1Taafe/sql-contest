@@ -29,6 +29,11 @@ export default function ContestPage() {
   const q = useQuery({
     queryKey: ['contest', id, opensTasks ? 'tasks' : 'overview'],
     queryFn: () => get<ContestDetail>(`/contests/${id}${opensTasks ? '?tasks=1' : ''}`),
+    // Switching tabs of the same contest must not clear the contest data for a
+    // moment: the proctoring hook would see the contest as gone and stop the
+    // participant's screen capture (and alert the organizers).
+    placeholderData: (previousData, previousQuery) =>
+      previousQuery?.queryKey[0] === 'contest' && previousQuery.queryKey[1] === id ? previousData : undefined,
     refetchInterval: 60_000,
   })
   const contest = q.data?.contest
