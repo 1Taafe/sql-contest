@@ -145,6 +145,7 @@ function Header() {
           >
             {t('app.title')}
           </Typography>
+          <ProctorAlertsBell />
           {isAdmin && (
             <>
               <Button
@@ -174,7 +175,6 @@ function Header() {
               </Menu>
             </>
           )}
-          <ProctorAlertsBell />
           {!user && (
             <>
               <Box component="span" sx={{ display: { xs: 'none', sm: 'inline-flex' } }}>

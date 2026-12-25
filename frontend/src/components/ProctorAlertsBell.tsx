@@ -32,13 +32,13 @@ export default function ProctorAlertsBell() {
     onError: fail,
   })
   const alerts = q.data ?? []
-  if (!isStaff) return null
+  if (!isStaff || alerts.length === 0) return null
 
   return (
     <>
       <Tooltip title={t('proctor.alertsBell')}>
         <IconButton color="inherit" onClick={(e) => setAnchor(e.currentTarget)} aria-label={t('proctor.alertsBell')}>
-          <Badge badgeContent={alerts.length} color="error" invisible={alerts.length === 0}>
+          <Badge badgeContent={alerts.length} color="error">
             <WarningAmberIcon />
           </Badge>
         </IconButton>
@@ -52,10 +52,10 @@ export default function ProctorAlertsBell() {
         <Box sx={{ px: 2, py: 1 }}>
           <Typography variant="subtitle2">{t('proctor.alertsBell')}</Typography>
           <Typography variant="caption" color="text.secondary">
-            {alerts.length > 0 ? t('proctor.alertsHint') : t('proctor.alertsEmpty')}
+            {t('proctor.alertsHint')}
           </Typography>
         </Box>
-        {alerts.length > 0 && <Divider />}
+        <Divider />
         {alerts.map((a) => (
           <MenuItem
             key={a.id}
