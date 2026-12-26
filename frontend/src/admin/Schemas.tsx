@@ -18,6 +18,15 @@ import PageHeader from '../components/PageHeader'
 
 const allDbms: Dbms[] = ['postgres', 'oracle']
 
+type DiagramMode = 'single' | 'per-dbms'
+interface DiagramDraft {
+  type: DbSchema['diagramType']
+  mermaid: string
+  image: string | null // a newly chosen image as a data URL; null keeps the stored one
+  imageUrl?: string // an image already stored on the server
+}
+const emptyDiagram = (): DiagramDraft => ({ type: 'none', mermaid: '', image: null })
+
 function DeploymentChip({ dep }: { dep: Deployment }) {
   const { t } = useTranslation()
   return (
@@ -45,9 +54,10 @@ function SchemaDialog({ id, onClose }: { id: number | null; onClose: () => void 
   const [name, setName] = useState('')
   const [description, setDescription] = useState('')
   const [scripts, setScripts] = useState<Record<Dbms, string>>({ postgres: '', oracle: '' })
-  const [diagramType, setDiagramType] = useState<DbSchema['diagramType']>('none')
-  const [mermaid, setMermaid] = useState('')
-  const [image, setImage] = useState<string | null>(null) // a newly chosen image as a data URL
+  const [diagramMode, setDiagramMode] = useState<DiagramMode>('single')
+  const [singleDiagram, setSingleDiagram] = useState<DiagramDraft>(emptyDiagram)
+  const [diagrams, setDiagrams] = useState<Record<Dbms, DiagramDraft>>({ postgres: emptyDiagram(), oracle: emptyDiagram() })
+  const [diagramTab, setDiagramTab] = useState<Dbms>(() => configured[0] ?? 'postgres')
   const [tab, setTab] = useState<Dbms>('postgres')
   const [saved, setSaved] = useState<DbSchema | null>(null)
   const scriptInput = useRef<HTMLInputElement>(null)
@@ -56,9 +66,21 @@ function SchemaDialog({ id, onClose }: { id: number | null; onClose: () => void 
     setSaved(s)
     setName(s.name)
     setDescription(s.description)
-    setDiagramType(s.diagramType)
-    setMermaid(s.diagramMermaid)
-    setImage(null)
+    setDiagramMode(s.diagramMode ?? 'single')
+    setSingleDiagram({ type: s.diagramType, mermaid: s.diagramMermaid ?? '', image: null, imageUrl: s.imageUrl })
+    const nextDiagrams: Record<Dbms, DiagramDraft> = { postgres: emptyDiagram(), oracle: emptyDiagram() }
+    for (const d of allDbms) {
+      const src = s.diagrams?.[d]
+      if (src) {
+        nextDiagrams[d] = {
+          type: src.diagramType,
+          mermaid: src.diagramMermaid ?? '',
+          image: null,
+          imageUrl: src.imageUrl,
+        }
+      }
+    }
+    setDiagrams(nextDiagrams)
     const next: Record<Dbms, string> = { postgres: '', oracle: '' }
     for (const d of s.deployments) next[d.dbms] = d.script ?? ''
     setScripts(next)
@@ -77,15 +99,28 @@ function SchemaDialog({ id, onClose }: { id: number | null; onClose: () => void 
   })
 
   const save = useMutation({
-    mutationFn: () =>
-      api<DbSchema>(saved ? 'PUT' : 'POST', saved ? `/admin/schemas/${saved.id}` : '/admin/schemas', {
+    mutationFn: () => {
+      const diagramFields = diagramMode === 'single'
+        ? {
+            diagramType: singleDiagram.type,
+            diagramMermaid: singleDiagram.mermaid,
+            diagramImage: singleDiagram.image,
+          }
+        : {
+            diagrams: Object.fromEntries(allDbms.map((d) => [d, {
+              diagramType: diagrams[d].type,
+              diagramMermaid: diagrams[d].mermaid,
+              diagramImage: diagrams[d].image,
+            }])),
+          }
+      return api<DbSchema>(saved ? 'PUT' : 'POST', saved ? `/admin/schemas/${saved.id}` : '/admin/schemas', {
         name,
         description,
-        diagramType,
-        diagramMermaid: mermaid,
-        diagramImage: image,
+        diagramMode,
+        ...diagramFields,
         scripts,
-      }),
+      })
+    },
     onSuccess: (s) => {
       apply(s)
       void qc.invalidateQueries({ queryKey: ['schemas'] })
@@ -104,6 +139,27 @@ function SchemaDialog({ id, onClose }: { id: number | null; onClose: () => void 
     e.target.value = ''
     if (file) setScripts({ ...scripts, [tab]: await readFile(file, 'text') })
   }
+  const currentDiagram = diagramMode === 'single' ? singleDiagram : diagrams[diagramTab]
+  const updateCurrentDiagram = (patch: Partial<DiagramDraft>) => {
+    if (diagramMode === 'single') setSingleDiagram((prev) => ({ ...prev, ...patch }))
+    else setDiagrams((prev) => ({ ...prev, [diagramTab]: { ...prev[diagramTab], ...patch } }))
+  }
+  const changeDiagramMode = (mode: DiagramMode) => {
+    if (mode === diagramMode) return
+    if (mode === 'per-dbms' && (singleDiagram.type === 'mermaid' || (singleDiagram.type === 'image' && singleDiagram.image))) {
+      // Start per-DBMS drafts from the common diagram when their tabs are still empty.
+      const copy: DiagramDraft = { ...singleDiagram, imageUrl: undefined }
+      setDiagrams((prev) => {
+        const next = { ...prev }
+        for (const d of configured.length > 0 ? configured : allDbms) {
+          const cur = next[d]
+          if (cur.type === 'none' && !cur.mermaid.trim() && !cur.image && !cur.imageUrl) next[d] = { ...copy }
+        }
+        return next
+      })
+    }
+    setDiagramMode(mode)
+  }
   const onImageFile = async (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0]
     e.target.value = ''
@@ -112,11 +168,14 @@ function SchemaDialog({ id, onClose }: { id: number | null; onClose: () => void 
       notify(t('errors.invalid_image'), 'error')
       return
     }
-    setImage(await readFile(file, 'dataUrl'))
+    updateCurrentDiagram({ image: await readFile(file, 'dataUrl') })
   }
 
   const deployment = saved?.deployments.find((d) => d.dbms === tab)
   const hasScript = allDbms.some((d) => scripts[d].trim())
+  const diagramImageMissing = diagramMode === 'single'
+    ? singleDiagram.type === 'image' && !singleDiagram.image && !singleDiagram.imageUrl
+    : allDbms.some((d) => diagrams[d].type === 'image' && !diagrams[d].image && !diagrams[d].imageUrl)
 
   return (
     <Dialog open onClose={save.isPending ? undefined : onClose} maxWidth="lg" fullWidth slotProps={{ paper: { sx: { height: 'calc(100% - 64px)' } } }}>
@@ -189,12 +248,32 @@ function SchemaDialog({ id, onClose }: { id: number | null; onClose: () => void 
               ))}
 
               <Typography variant="subtitle1">{t('schema.diagram')}</Typography>
-              <RadioGroup row value={diagramType} onChange={(e) => setDiagramType(e.target.value as DbSchema['diagramType'])} sx={{ flexWrap: 'wrap' }}>
+              <RadioGroup row value={diagramMode} onChange={(e) => changeDiagramMode(e.target.value as DiagramMode)} sx={{ flexWrap: 'wrap' }}>
+                <FormControlLabel value="single" control={<Radio />} label={t('schema.diagramModeSingle')} />
+                <FormControlLabel value="per-dbms" control={<Radio />} label={t('schema.diagramModePerDbms')} />
+              </RadioGroup>
+              <Typography variant="body2" color="text.secondary">
+                {t(diagramMode === 'single' ? 'schema.diagramModeSingleHint' : 'schema.diagramModePerDbmsHint')}
+              </Typography>
+              {diagramMode === 'per-dbms' && (
+                <Tabs
+                  value={diagramTab}
+                  onChange={(_, v: Dbms) => setDiagramTab(v)}
+                  variant="scrollable"
+                  scrollButtons="auto"
+                  sx={{ minHeight: 36, borderBottom: 1, borderColor: 'divider' }}
+                >
+                  {allDbms.map((d) => (
+                    <Tab key={d} value={d} label={t(`dbms.${d}`)} sx={{ minHeight: 36, py: 0.5 }} />
+                  ))}
+                </Tabs>
+              )}
+              <RadioGroup row value={currentDiagram.type} onChange={(e) => updateCurrentDiagram({ type: e.target.value as DbSchema['diagramType'] })} sx={{ flexWrap: 'wrap' }}>
                 <FormControlLabel value="none" control={<Radio />} label={t('schema.diagramNone')} />
                 <FormControlLabel value="image" control={<Radio />} label={t('schema.diagramImage')} />
                 <FormControlLabel value="mermaid" control={<Radio />} label={t('schema.diagramMermaid')} />
               </RadioGroup>
-              {diagramType === 'image' && (
+              {currentDiagram.type === 'image' && (
                 <Box>
                   <Button component="label" variant="outlined" startIcon={<UploadFileIcon />}>
                     {t('schema.uploadImage')}
@@ -202,10 +281,10 @@ function SchemaDialog({ id, onClose }: { id: number | null; onClose: () => void 
                   </Button>
                 </Box>
               )}
-              {diagramType === 'mermaid' && (
+              {currentDiagram.type === 'mermaid' && (
                 <TextField
-                  value={mermaid}
-                  onChange={(e) => setMermaid(e.target.value)}
+                  value={currentDiagram.mermaid}
+                  onChange={(e) => updateCurrentDiagram({ mermaid: e.target.value })}
                   multiline
                   minRows={10}
                   maxRows={24}
@@ -216,15 +295,18 @@ function SchemaDialog({ id, onClose }: { id: number | null; onClose: () => void 
             </Stack>
             {/* On narrow screens the preview gets a fixed height (there is no pane to fill); on wide it fills the pane. */}
             <Box sx={{ minWidth: 0, minHeight: 0, height: { xs: 'clamp(300px, 60vh, 480px)', md: 'auto' }, display: 'flex', flexDirection: 'column' }}>
-              {diagramType === 'image' && (image || saved?.imageUrl) && (
-                <SchemaDiagram schema={{ diagramType: 'image', imageUrl: image ?? saved?.imageUrl }} height="fill" />
+              {currentDiagram.type === 'image' && (currentDiagram.image || currentDiagram.imageUrl) && (
+                <SchemaDiagram schema={{ diagramType: 'image', imageUrl: currentDiagram.image ?? currentDiagram.imageUrl }} height="fill" />
               )}
-              {diagramType === 'mermaid' && (
+              {currentDiagram.type === 'image' && !currentDiagram.image && !currentDiagram.imageUrl && (
+                <Typography color="text.secondary">{t('schema.noDiagram')}</Typography>
+              )}
+              {currentDiagram.type === 'mermaid' && (
                 <Paper variant="outlined" sx={{ p: 1, minHeight: 240, flex: 1, display: 'flex', flexDirection: 'column' }}>
-                  {mermaid.trim() ? <Mermaid code={mermaid} height="fill" /> : <Typography color="text.secondary">{t('schema.noDiagram')}</Typography>}
+                  {currentDiagram.mermaid.trim() ? <Mermaid code={currentDiagram.mermaid} height="fill" /> : <Typography color="text.secondary">{t('schema.noDiagram')}</Typography>}
                 </Paper>
               )}
-              {diagramType === 'none' && <Typography color="text.secondary">{t('schema.noDiagram')}</Typography>}
+              {currentDiagram.type === 'none' && <Typography color="text.secondary">{t('schema.noDiagram')}</Typography>}
             </Box>
           </>
         )}
@@ -238,7 +320,7 @@ function SchemaDialog({ id, onClose }: { id: number | null; onClose: () => void 
         </Button>
         <Button
           variant="contained"
-          disabled={save.isPending || !name.trim() || !hasScript || (diagramType === 'image' && !image && !saved?.imageUrl)}
+          disabled={save.isPending || !name.trim() || !hasScript || diagramImageMissing}
           onClick={() => save.mutate()}
         >
           {t('schema.saveAndDeploy')}

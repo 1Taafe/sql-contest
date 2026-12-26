@@ -18,7 +18,9 @@ import SqlEditor, { type SqlEditorHandle } from '../../components/SqlEditor'
 import ResultTable from '../../components/ResultTable'
 import ScriptOutput from '../../components/ScriptOutput'
 import SchemaPanel, { type SchemaPanelMode } from '../../components/SchemaPanel'
-import { buildSqlNamespace, parseMermaidEr } from '../../schema'
+import Pet from '../../components/Pet'
+import { petReact } from '../../pet'
+import { buildSqlNamespace, parseMermaidEr, withSchemaDiagram } from '../../schema'
 import { EditorTracker, ignoreNextVisibility } from '../../telemetry'
 import { StatusChip } from './Submissions'
 
@@ -88,6 +90,7 @@ function Solve({
   editorSchema,
   editorRef,
   schemaAction,
+  onDbmsChange,
 }: {
   contest: Contest
   task: Task
@@ -97,6 +100,7 @@ function Solve({
   editorSchema?: Record<string, string[]>
   editorRef?: Ref<SqlEditorHandle>
   schemaAction?: ReactNode
+  onDbmsChange?: (dbms: Dbms) => void
 }) {
   const { t } = useTranslation()
   const fmt = useFormat()
@@ -117,6 +121,9 @@ function Solve({
     const saved = readStored('dbms') as Dbms
     return available.includes(saved) ? saved : (available[0] ?? '')
   })
+  useEffect(() => {
+    if (dbms) onDbmsChange?.(dbms)
+  }, [dbms, onDbmsChange])
   const [out, setOut] = useState<RunOutcome | SubmitOutcome | ScriptOutcome | null>(null)
   // How the answer gets into the editor; one persisted tracker per task so
   // switching tasks or reloading the page does not drop the collected data.
@@ -164,9 +171,19 @@ function Solve({
 
   const run = useMutation({
     mutationFn: () => api<RunOutcome | ScriptOutcome>('POST', `/tasks/${task.id}/run`, { dbms, answer: text }),
-    onMutate: () => startPause('run', runIntervalMs),
-    onSuccess: setOut,
-    onError: fail,
+    onMutate: () => {
+      startPause('run', runIntervalMs)
+      petReact('run')
+    },
+    onSuccess: (res) => {
+      setOut(res)
+      const failed = ('errorCode' in res && !!res.errorCode) || ('dbError' in res && !!res.dbError)
+      if (failed) petReact('error')
+    },
+    onError: (err) => {
+      petReact('error')
+      fail(err)
+    },
   })
   const submit = useMutation({
     // Telemetry goes with the submission: the jury sees how the query was written
@@ -177,14 +194,22 @@ function Solve({
         answer,
         telemetry: tracker.snapshot(),
       }),
-    onMutate: () => startPause('submit', submitIntervalMs),
+    onMutate: () => {
+      startPause('submit', submitIntervalMs)
+      petReact('run')
+    },
     onSuccess: (res) => {
       setOut(res)
+      if (res.status === 'accepted') petReact('success')
+      else if (res.status === 'wrong' || res.status === 'error') petReact('wrong')
       void qc.invalidateQueries({ queryKey: ['contest', String(contest.id)] })
       void qc.invalidateQueries({ queryKey: ['mySubmissions', task.id] })
       void qc.invalidateQueries({ queryKey: ['leaderboard', contest.id] })
     },
-    onError: fail,
+    onError: (err) => {
+      petReact('error')
+      fail(err)
+    },
   })
   const busy = run.isPending || submit.isPending
   const ready = isChoice ? selected.length > 0 : text.trim() !== '' && (!isSql || dbms !== '')
@@ -240,7 +265,10 @@ function Solve({
             minHeight={isScript ? 240 : undefined}
             maxHeight={isScript ? 560 : undefined}
             onRun={() => canRun && ready && !busy && runPause === 0 && run.mutate()}
-            onInput={(chars, pasted) => tracker.record(chars, pasted)}
+            onInput={(chars, pasted) => {
+              tracker.record(chars, pasted)
+              petReact('type')
+            }}
             placeholder={t(isScript ? 'task.scriptPlaceholder' : 'task.sqlPlaceholder')}
           />
           <Stack direction="row" spacing={1} sx={{ alignItems: 'center', flexWrap: 'wrap', rowGap: 1 }}>
@@ -415,14 +443,23 @@ export default function Tasks(props: { contest: Contest; tasks: Task[]; schema?:
   })
   const [mobileSchemaOpen, setMobileSchemaOpen] = useState(false)
   const [resizing, setResizing] = useState(false)
+  const [activeDbms, setActiveDbms] = useState<Dbms>(() => {
+    const saved = readStored('dbms') as Dbms
+    return saved || schema?.dbms[0] || 'postgres'
+  })
   const dragRef = useRef<{ startX: number; startWidth: number } | null>(null)
   const editorRef = useRef<SqlEditorHandle>(null)
 
   const selected = tasks.find((x) => String(x.id) === params.get('task')) ?? tasks[0]
-  const hasSchema = !!schema && schema.diagramType !== 'none'
+  const effectiveDbms = schema && schema.dbms.length > 0 && !schema.dbms.includes(activeDbms) ? schema.dbms[0] : activeDbms
+  const resolvedSchema = useMemo(
+    () => (schema ? withSchemaDiagram(schema, effectiveDbms) : undefined),
+    [schema, effectiveDbms],
+  )
+  const hasSchema = !!resolvedSchema && resolvedSchema.diagramType !== 'none'
   const parsedSchema = useMemo(
-    () => parseMermaidEr(schema?.diagramType === 'mermaid' ? schema.diagramMermaid ?? '' : ''),
-    [schema],
+    () => parseMermaidEr(resolvedSchema?.diagramType === 'mermaid' ? resolvedSchema.diagramMermaid ?? '' : ''),
+    [resolvedSchema],
   )
   const editorSchema = useMemo(() => buildSqlNamespace(parsedSchema), [parsedSchema])
 
@@ -445,7 +482,7 @@ export default function Tasks(props: { contest: Contest; tasks: Task[]; schema?:
   // The hide of this tab that follows must not count as the participant leaving.
   const openSchemaInNewTab = () => {
     ignoreNextVisibility()
-    window.open(`/contests/${props.contest.id}/schema`, '_blank', 'noopener')
+    window.open(`/contests/${props.contest.id}/schema?dbms=${encodeURIComponent(effectiveDbms)}`, '_blank', 'noopener')
   }
 
   const hideSchemaPanel = () => {
@@ -521,13 +558,14 @@ export default function Tasks(props: { contest: Contest; tasks: Task[]; schema?:
             editorSchema={canInsert ? editorSchema : undefined}
             editorRef={canInsert ? editorRef : undefined}
             schemaAction={schemaAction}
+            onDbmsChange={setActiveDbms}
           />
         </Paper>
-        {showDesktopSchema && schema && (
+        {showDesktopSchema && resolvedSchema && (
           <Box sx={{ position: 'sticky', top: 80, height: 'calc(100dvh - 100px)', minWidth: 0, display: 'flex' }}>
             <Paper variant="outlined" sx={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
               <SchemaPanel
-                schema={schema}
+                schema={resolvedSchema}
                 parsed={parsedSchema}
                 mode={schemaMode}
                 onModeChange={changeSchemaMode}
@@ -579,7 +617,7 @@ export default function Tasks(props: { contest: Contest; tasks: Task[]; schema?:
           </Box>
         )}
       </Box>
-      {hasSchema && schema && (
+      {hasSchema && resolvedSchema && (
         <Drawer
           anchor="right"
           open={!wide && mobileSchemaOpen}
@@ -592,7 +630,7 @@ export default function Tasks(props: { contest: Contest; tasks: Task[]; schema?:
         >
           <Box sx={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
             <SchemaPanel
-              schema={schema}
+              schema={resolvedSchema}
               parsed={parsedSchema}
               mode={schemaMode}
               onModeChange={changeSchemaMode}
@@ -603,6 +641,7 @@ export default function Tasks(props: { contest: Contest; tasks: Task[]; schema?:
           </Box>
         </Drawer>
       )}
+      <Pet />
     </>
   )
 }

@@ -27,6 +27,19 @@ const (
 
 // --- database schemas ---
 
+type diagramInput struct {
+	DiagramType    string  `json:"diagramType"`
+	DiagramMermaid string  `json:"diagramMermaid"`
+	DiagramImage   *string `json:"diagramImage"` // data URL; null keeps the stored image
+}
+
+type parsedDiagram struct {
+	typ     string
+	mermaid string
+	img     []byte
+	mime    string
+}
+
 type deploymentDTO struct {
 	DBMS       string     `json:"dbms"`
 	Script     string     `json:"script,omitempty"`
@@ -35,22 +48,30 @@ type deploymentDTO struct {
 	DeployedAt *time.Time `json:"deployedAt"`
 }
 
+type diagramDTO struct {
+	DiagramType    string `json:"diagramType"`
+	DiagramMermaid string `json:"diagramMermaid,omitempty"`
+	ImageURL       string `json:"imageUrl,omitempty"`
+}
+
 type schemaDTO struct {
-	ID             int64           `json:"id"`
-	Name           string          `json:"name"`
-	Description    string          `json:"description"`
-	DiagramType    string          `json:"diagramType"`
-	DiagramMermaid string          `json:"diagramMermaid"`
-	ImageURL       string          `json:"imageUrl,omitempty"`
-	Deployments    []deploymentDTO `json:"deployments"`
-	Contests       int             `json:"contests"`
-	UpdatedAt      time.Time       `json:"updatedAt"`
-	Warnings       []string        `json:"warnings,omitempty"`
+	ID             int64                 `json:"id"`
+	Name           string                `json:"name"`
+	Description    string                `json:"description"`
+	DiagramMode    string                `json:"diagramMode"`
+	DiagramType    string                `json:"diagramType"`
+	DiagramMermaid string                `json:"diagramMermaid"`
+	ImageURL       string                `json:"imageUrl,omitempty"`
+	Diagrams       map[string]diagramDTO `json:"diagrams,omitempty"`
+	Deployments    []deploymentDTO       `json:"deployments"`
+	Contests       int                   `json:"contests"`
+	UpdatedAt      time.Time             `json:"updatedAt"`
+	Warnings       []string              `json:"warnings,omitempty"`
 }
 
 func (s *Server) loadSchemas(ctx context.Context, id int64, withScripts bool) ([]*schemaDTO, error) {
 	rows, err := s.db.Query(ctx,
-		`SELECT d.id, d.name, d.description, d.diagram_type, d.diagram_mermaid, d.diagram_image IS NOT NULL, d.updated_at,
+		`SELECT d.id, d.name, d.description, d.diagram_mode, d.diagram_type, d.diagram_mermaid, d.diagram_image IS NOT NULL, d.updated_at,
 		        (SELECT count(*) FROM contests c WHERE c.schema_id = d.id)
 		 FROM db_schemas d WHERE $1 = 0 OR d.id = $1 ORDER BY d.id DESC`, id)
 	if err != nil {
@@ -62,7 +83,7 @@ func (s *Server) loadSchemas(ctx context.Context, id int64, withScripts bool) ([
 	for rows.Next() {
 		d := &schemaDTO{Deployments: []deploymentDTO{}}
 		var hasImage bool
-		if err := rows.Scan(&d.ID, &d.Name, &d.Description, &d.DiagramType, &d.DiagramMermaid, &hasImage, &d.UpdatedAt, &d.Contests); err != nil {
+		if err := rows.Scan(&d.ID, &d.Name, &d.Description, &d.DiagramMode, &d.DiagramType, &d.DiagramMermaid, &hasImage, &d.UpdatedAt, &d.Contests); err != nil {
 			return nil, err
 		}
 		if hasImage {
@@ -72,6 +93,39 @@ func (s *Server) loadSchemas(ctx context.Context, id int64, withScripts bool) ([
 		byID[d.ID] = d
 	}
 	rows.Close()
+	if withScripts {
+		rows, err = s.db.Query(ctx,
+			`SELECT schema_id, dbms, diagram_type, diagram_mermaid, diagram_image IS NOT NULL, updated_at
+			 FROM db_schema_diagrams WHERE $1 = 0 OR schema_id = $1 ORDER BY dbms DESC`, id)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var sid int64
+			var dbms string
+			var d diagramDTO
+			var hasImage bool
+			var updated time.Time
+			if err := rows.Scan(&sid, &dbms, &d.DiagramType, &d.DiagramMermaid, &hasImage, &updated); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			if hasImage {
+				d.ImageURL = "/api/schemas/" + itoa(sid) + "/image?dbms=" + dbms + "&v=" + updated.Format("20060102150405")
+			}
+			if target := byID[sid]; target != nil {
+				if target.Diagrams == nil {
+					target.Diagrams = map[string]diagramDTO{}
+				}
+				target.Diagrams[dbms] = d
+			}
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		rows.Close()
+	}
 	rows, err = s.db.Query(ctx, `SELECT schema_id, dbms, script, status, error, deployed_at FROM db_schema_deployments WHERE $1 = 0 OR schema_id = $1 ORDER BY dbms DESC`, id)
 	if err != nil {
 		return nil, err
@@ -138,12 +192,14 @@ func parseDataURL(v string) ([]byte, string, bool) {
 
 func (s *Server) handleSchemaSave(w http.ResponseWriter, r *http.Request, _ *User) {
 	var q struct {
-		Name           string            `json:"name"`
-		Description    string            `json:"description"`
-		DiagramType    string            `json:"diagramType"`
-		DiagramMermaid string            `json:"diagramMermaid"`
-		DiagramImage   *string           `json:"diagramImage"` // data URL; null keeps the stored image
-		Scripts        map[string]string `json:"scripts"`
+		Name           string                  `json:"name"`
+		Description    string                  `json:"description"`
+		DiagramMode    string                  `json:"diagramMode"`
+		DiagramType    string                  `json:"diagramType"`
+		DiagramMermaid string                  `json:"diagramMermaid"`
+		DiagramImage   *string                 `json:"diagramImage"` // data URL; null keeps the stored image
+		Diagrams       map[string]diagramInput `json:"diagrams"`
+		Scripts        map[string]string       `json:"scripts"`
 	}
 	if !decode(w, r, &q) {
 		return
@@ -153,16 +209,42 @@ func (s *Server) handleSchemaSave(w http.ResponseWriter, r *http.Request, _ *Use
 		fail(w, http.StatusBadRequest, "title_required")
 		return
 	}
-	if q.DiagramType != "image" && q.DiagramType != "mermaid" {
-		q.DiagramType = "none"
+	if q.DiagramMode != "per-dbms" {
+		q.DiagramMode = "single"
 	}
 	var img []byte
 	var mime string
-	if q.DiagramImage != nil {
-		var ok bool
-		if img, mime, ok = parseDataURL(*q.DiagramImage); !ok {
-			fail(w, http.StatusBadRequest, "invalid_image")
-			return
+	perDBMS := map[string]parsedDiagram{}
+	if q.DiagramMode == "single" {
+		if q.DiagramType != "image" && q.DiagramType != "mermaid" {
+			q.DiagramType = "none"
+		}
+		if q.DiagramImage != nil {
+			var ok bool
+			if img, mime, ok = parseDataURL(*q.DiagramImage); !ok {
+				fail(w, http.StatusBadRequest, "invalid_image")
+				return
+			}
+		}
+	} else {
+		q.DiagramType, q.DiagramMermaid = "none", ""
+		for _, dbms := range []string{sandbox.Postgres, sandbox.Oracle} {
+			in, ok := q.Diagrams[dbms]
+			if !ok {
+				continue
+			}
+			d := parsedDiagram{typ: in.DiagramType, mermaid: in.DiagramMermaid}
+			if d.typ != "image" && d.typ != "mermaid" {
+				d.typ = "none"
+			}
+			if in.DiagramImage != nil {
+				var parsed bool
+				if d.img, d.mime, parsed = parseDataURL(*in.DiagramImage); !parsed {
+					fail(w, http.StatusBadRequest, "invalid_image")
+					return
+				}
+			}
+			perDBMS[dbms] = d
 		}
 	}
 	for _, script := range q.Scripts {
@@ -178,15 +260,25 @@ func (s *Server) handleSchemaSave(w http.ResponseWriter, r *http.Request, _ *Use
 	id := pathID(r, "id")
 	var err error
 	if r.Method == http.MethodPost {
+		if q.DiagramMode == "single" {
+			err = s.db.QueryRow(ctx,
+				`INSERT INTO db_schemas (name, description, diagram_mode, diagram_type, diagram_mermaid, diagram_image, diagram_mime)
+				 VALUES ($1, $2, 'single', $3, $4, $5, $6) RETURNING id`, q.Name, q.Description, q.DiagramType, q.DiagramMermaid, img, mime).Scan(&id)
+		} else {
+			err = s.db.QueryRow(ctx,
+				`INSERT INTO db_schemas (name, description, diagram_mode) VALUES ($1, $2, 'per-dbms') RETURNING id`,
+				q.Name, q.Description).Scan(&id)
+		}
+	} else if q.DiagramMode == "single" {
 		err = s.db.QueryRow(ctx,
-			`INSERT INTO db_schemas (name, description, diagram_type, diagram_mermaid, diagram_image, diagram_mime)
-			 VALUES ($1, $2, $3, $4, $5, $6) RETURNING id`, q.Name, q.Description, q.DiagramType, q.DiagramMermaid, img, mime).Scan(&id)
-	} else {
-		err = s.db.QueryRow(ctx,
-			`UPDATE db_schemas SET name = $2, description = $3, diagram_type = $4, diagram_mermaid = $5,
+			`UPDATE db_schemas SET name = $2, description = $3, diagram_mode = 'single', diagram_type = $4, diagram_mermaid = $5,
 			        diagram_image = COALESCE($6, diagram_image), diagram_mime = CASE WHEN $6::bytea IS NULL THEN diagram_mime ELSE $7 END,
 			        updated_at = now()
 			 WHERE id = $1 RETURNING id`, id, q.Name, q.Description, q.DiagramType, q.DiagramMermaid, img, mime).Scan(&id)
+	} else {
+		err = s.db.QueryRow(ctx,
+			`UPDATE db_schemas SET name = $2, description = $3, diagram_mode = 'per-dbms', updated_at = now()
+			 WHERE id = $1 RETURNING id`, id, q.Name, q.Description).Scan(&id)
 	}
 	if errors.Is(err, pgx.ErrNoRows) {
 		fail(w, http.StatusNotFound, "not_found")
@@ -195,6 +287,27 @@ func (s *Server) handleSchemaSave(w http.ResponseWriter, r *http.Request, _ *Use
 	if err != nil {
 		internal(w, r, err)
 		return
+	}
+	if q.DiagramMode == "per-dbms" {
+		for _, dbms := range []string{sandbox.Postgres, sandbox.Oracle} {
+			d, ok := perDBMS[dbms]
+			if !ok {
+				continue
+			}
+			if _, err := s.db.Exec(ctx,
+				`INSERT INTO db_schema_diagrams (schema_id, dbms, diagram_type, diagram_mermaid, diagram_image, diagram_mime, updated_at)
+				 VALUES ($1, $2, $3, $4, $5, $6, now())
+				 ON CONFLICT (schema_id, dbms) DO UPDATE SET
+				        diagram_type = EXCLUDED.diagram_type,
+				        diagram_mermaid = EXCLUDED.diagram_mermaid,
+				        diagram_image = COALESCE(EXCLUDED.diagram_image, db_schema_diagrams.diagram_image),
+				        diagram_mime = CASE WHEN EXCLUDED.diagram_image IS NULL THEN db_schema_diagrams.diagram_mime ELSE EXCLUDED.diagram_mime END,
+				        updated_at = now()`,
+				id, dbms, d.typ, d.mermaid, d.img, d.mime); err != nil {
+				internal(w, r, err)
+				return
+			}
+		}
 	}
 
 	// Deploy only what has changed: redeploying drops and recreates the tables.

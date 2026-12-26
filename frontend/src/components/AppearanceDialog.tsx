@@ -1,4 +1,4 @@
-import { Box, Button, Dialog, DialogActions, DialogContent, DialogTitle, IconButton, Paper, Stack, ToggleButton, Typography } from '@mui/material'
+import { Box, Button, Dialog, DialogActions, DialogContent, DialogTitle, FormControlLabel, IconButton, Paper, Stack, Switch, ToggleButton, Typography } from '@mui/material'
 import { useColorScheme } from '@mui/material/styles'
 import CloseIcon from '@mui/icons-material/Close'
 import CheckCircleIcon from '@mui/icons-material/CheckCircle'
@@ -7,12 +7,17 @@ import LightModeIcon from '@mui/icons-material/LightMode'
 import DarkModeIcon from '@mui/icons-material/DarkMode'
 import { useTranslation } from 'react-i18next'
 import { COLOR_THEMES, colorThemeSwatches, useColorTheme } from '../theme'
+import { usePet, type PetId } from '../pet'
+import { PetArt } from './Pet'
 
-/** Appearance settings: light/dark/system mode and the color palette. */
+const PETS: PetId[] = ['cat', 'bison']
+
+/** Appearance settings: light/dark/system mode, the color palette and the pet companion. */
 export default function AppearanceDialog({ onClose }: { onClose: () => void }) {
   const { t } = useTranslation()
   const { mode, systemMode, setMode } = useColorScheme()
   const { colorTheme, setColorTheme } = useColorTheme()
+  const { enabled: petEnabled, pet, setEnabled: setPetEnabled, setPet } = usePet()
   const currentMode = mode ?? 'system'
   const scheme: 'light' | 'dark' = currentMode === 'dark' || (currentMode === 'system' && systemMode === 'dark') ? 'dark' : 'light'
 
@@ -97,6 +102,65 @@ export default function AppearanceDialog({ onClose }: { onClose: () => void }) {
                       </Stack>
                       <Typography variant="caption" color="text.secondary" component="div">
                         {t(`theme.palettes.${item.id}Hint`)}
+                      </Typography>
+                    </Box>
+                  </Paper>
+                )
+              })}
+            </Box>
+          </Box>
+
+          <Box>
+            <Typography variant="subtitle2" sx={{ mb: 0.5 }}>
+              {t('theme.pet')}
+            </Typography>
+            <Typography variant="body2" color="text.secondary" sx={{ mb: 1.5 }}>
+              {t('theme.petHint')}
+            </Typography>
+            <FormControlLabel
+              control={<Switch checked={petEnabled} onChange={(e) => setPetEnabled(e.target.checked)} />}
+              label={t('theme.petEnabled')}
+              sx={{ mb: 1 }}
+            />
+            <Box sx={{ display: 'grid', gap: 1.5, gridTemplateColumns: { xs: '1fr', sm: '1fr 1fr' } }}>
+              {PETS.map((id) => {
+                const active = pet === id
+                return (
+                  <Paper
+                    key={id}
+                    component="button"
+                    type="button"
+                    variant="outlined"
+                    onClick={() => setPet(id)}
+                    aria-pressed={active}
+                    sx={{
+                      display: 'flex', alignItems: 'center', gap: 1.5, p: 1.5, textAlign: 'left',
+                      cursor: 'pointer', font: 'inherit', color: 'inherit',
+                      opacity: petEnabled ? 1 : 0.55,
+                      borderColor: active ? 'primary.main' : 'divider',
+                      borderWidth: active ? 2 : 1,
+                      bgcolor: active ? 'action.selected' : 'background.paper',
+                      '&:hover': { borderColor: 'primary.main', bgcolor: active ? 'action.selected' : 'action.hover' },
+                    }}
+                  >
+                    <Box
+                      aria-hidden
+                      sx={{
+                        display: 'grid', placeItems: 'center', width: 54, height: 54, flexShrink: 0,
+                        borderRadius: 2, bgcolor: 'action.hover', border: 1, borderColor: 'divider',
+                      }}
+                    >
+                      <Box sx={{ width: 44, height: 44 }}>
+                        <PetArt pet={id} reaction="idle" live={false} />
+                      </Box>
+                    </Box>
+                    <Box sx={{ flexGrow: 1, minWidth: 0 }}>
+                      <Stack direction="row" spacing={0.75} sx={{ alignItems: 'center' }}>
+                        <Typography variant="subtitle2">{t(`theme.pets.${id}.name`)}</Typography>
+                        {active && <CheckCircleIcon color="primary" sx={{ fontSize: 18 }} />}
+                      </Stack>
+                      <Typography variant="caption" color="text.secondary" component="div">
+                        {t(`theme.pets.${id}.hint`)}
                       </Typography>
                     </Box>
                   </Paper>

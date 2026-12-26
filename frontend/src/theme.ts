@@ -236,6 +236,9 @@ export function createAppTheme(id: ColorThemeId, locale: Localization): Theme {
               // a horizontal scrollbar. Below that keep columns readable and
               // let the table scroll sideways instead of squeezing words.
               '@media (min-width:1200px)': { overflowWrap: 'anywhere' },
+              // Keep the first and last columns clear of rounded table corners.
+              '&:first-child': { paddingLeft: 20 },
+              '&:last-child': { paddingRight: 20 },
               // Table headings stay on one line at every width; if they do not
               // fit, the table scrolls instead of breaking words apart.
               '&.MuiTableCell-head': {

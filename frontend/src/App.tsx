@@ -37,6 +37,7 @@ const AdminInvites = lazy(() => import('./admin/Invites'))
 const AdminReports = lazy(() => import('./admin/Reports'))
 const AdminStatus = lazy(() => import('./admin/Status'))
 const ReportError = lazy(() => import('./pages/ReportError'))
+const Privacy = lazy(() => import('./pages/Privacy'))
 
 export const Loading = () => (
   <Box sx={{ display: 'flex', justifyContent: 'center', py: 8 }}>
@@ -425,6 +426,7 @@ export default function App() {
         <Route path="/reset-password" element={<ResetPassword />} />
         <Route path="/google" element={<GoogleFinish />} />
         <Route path="/report" element={<ReportError />} />
+        <Route path="/privacy" element={<Privacy />} />
         <Route path="/contests/:id/:tab?" element={<ContestPage />} />
         <Route path="/admin/schemas" element={<AdminOnly><AdminSchemas /></AdminOnly>} />
         <Route path="/admin/contests" element={<AdminOnly><AdminContests kind="olympiad" /></AdminOnly>} />

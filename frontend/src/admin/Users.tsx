@@ -40,13 +40,15 @@ function ResetPasswordDialog({ user, password, onClose }: { user: User; password
       fullWidth
     >
       <DialogTitle>{t('users.resetPasswordTitle')}</DialogTitle>
-      <DialogContent dividers>
+      <DialogContent dividers sx={{ px: { xs: 2, sm: 3 }, overflowX: 'hidden' }}>
         <Stack spacing={2}>
-          <Typography variant="subtitle1">{t('users.resetPasswordFor', { name: userName(user) })}</Typography>
+          <Typography variant="subtitle1" sx={{ overflowWrap: 'anywhere' }}>
+            {t('users.resetPasswordFor', { name: userName(user) })}
+          </Typography>
           <Box
             sx={{
               p: 2, border: 1, borderColor: 'divider', borderRadius: 1, textAlign: 'center', userSelect: 'all',
-              fontFamily: 'monospace', fontSize: '1.4rem', letterSpacing: 1,
+              fontFamily: 'monospace', fontSize: { xs: '1.1rem', sm: '1.4rem' }, letterSpacing: 1, wordBreak: 'break-all',
             }}
           >
             {password}
@@ -54,7 +56,17 @@ function ResetPasswordDialog({ user, password, onClose }: { user: User; password
           <Alert severity="warning">{t('users.resetPasswordWarning')}</Alert>
         </Stack>
       </DialogContent>
-      <DialogActions>
+      <DialogActions
+        sx={{
+          px: { xs: 2, sm: 3 },
+          py: { xs: 1.5, sm: 2 },
+          flexDirection: { xs: 'column-reverse', sm: 'row' },
+          alignItems: 'stretch',
+          gap: 1,
+          '& > :not(style) ~ :not(style)': { ml: 0 },
+          '& .MuiButton-root': { m: 0, width: { xs: '100%', sm: 'auto' }, justifyContent: 'center' },
+        }}
+      >
         <Button onClick={copy}>{t('users.copyPassword')}</Button>
         <Button variant="contained" onClick={onClose}>
           {t('common.close')}
@@ -77,19 +89,54 @@ function ResetChoiceDialog({
   const { t } = useTranslation()
   const hasEmail = !!user.email
   return (
-    <Dialog open onClose={sending ? undefined : onClose} maxWidth="sm" fullWidth>
-      <DialogTitle>{t('users.resetChoiceTitle', { name: userName(user) })}</DialogTitle>
-      <DialogContent dividers>
+    <Dialog
+      open
+      onClose={sending ? undefined : onClose}
+      maxWidth="sm"
+      fullWidth
+      slotProps={{
+        paper: {
+          sx: {
+            m: { xs: 1.5, sm: 3 },
+            width: { xs: 'calc(100% - 24px)', sm: 'calc(100% - 48px)' },
+          },
+        },
+      }}
+    >
+      <DialogTitle sx={{ px: { xs: 2, sm: 3 }, py: { xs: 1.75, sm: 2 }, fontSize: { xs: '1.05rem', sm: '1.25rem' }, lineHeight: 1.3 }}>
+        {t('users.resetChoiceTitle', { name: userName(user) })}
+      </DialogTitle>
+      <DialogContent dividers sx={{ px: { xs: 2, sm: 3 }, py: { xs: 2, sm: 2.5 }, overflowX: 'hidden' }}>
         <Stack spacing={2}>
-          <Typography>{t('users.resetChoiceIntro')}</Typography>
+          <Typography sx={{ overflowWrap: 'anywhere' }}>{t('users.resetChoiceIntro')}</Typography>
           {hasEmail ? (
-            <Alert severity="info">{t('users.resetChoiceEmailHint', { email: user.email })}</Alert>
+            <Alert severity="info" sx={{ '& .MuiAlert-message': { overflowWrap: 'anywhere', minWidth: 0 } }}>
+              {t('users.resetChoiceEmailHint', { email: user.email })}
+            </Alert>
           ) : (
             <Alert severity="warning">{t('users.resetChoiceNoEmail')}</Alert>
           )}
         </Stack>
       </DialogContent>
-      <DialogActions>
+      <DialogActions
+        sx={{
+          px: { xs: 2, sm: 3 },
+          py: { xs: 2, sm: 2 },
+          flexDirection: 'column-reverse',
+          alignItems: 'stretch',
+          gap: 1,
+          '& > :not(style) ~ :not(style)': { ml: 0 },
+          '& .MuiButton-root': {
+            m: 0,
+            width: '100%',
+            justifyContent: 'center',
+            whiteSpace: 'normal',
+            lineHeight: 1.25,
+            py: 1,
+            textAlign: 'center',
+          },
+        }}
+      >
         <Button onClick={onClose} disabled={sending}>
           {t('common.cancel')}
         </Button>

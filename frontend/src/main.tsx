@@ -9,6 +9,7 @@ import { useTranslation } from 'react-i18next'
 import { muiLocale } from './i18n'
 import { ColorThemeContext, createAppTheme, readColorTheme, writeColorTheme, type ColorThemeId } from './theme'
 import { NotifyProvider } from './util'
+import { PetProvider } from './pet'
 import App from './App'
 
 const queryClient = new QueryClient({
@@ -28,11 +29,13 @@ function Root() {
     <ColorThemeContext.Provider value={colorSettings}>
       <ThemeProvider theme={theme} defaultMode="system">
         <CssBaseline />
-        <NotifyProvider>
-          <BrowserRouter>
-            <App />
-          </BrowserRouter>
-        </NotifyProvider>
+        <PetProvider>
+          <NotifyProvider>
+            <BrowserRouter>
+              <App />
+            </BrowserRouter>
+          </NotifyProvider>
+        </PetProvider>
       </ThemeProvider>
     </ColorThemeContext.Provider>
   )

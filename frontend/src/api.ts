@@ -180,12 +180,19 @@ export interface Task {
   my?: { score: number; pending: boolean; comment?: string }
 }
 
-export interface SchemaInfo {
-  id: number
-  name: string
+export interface SchemaDiagramInfo {
   diagramType: 'none' | 'image' | 'mermaid'
   diagramMermaid?: string
   imageUrl?: string
+}
+
+export type DiagramMode = 'single' | 'per-dbms'
+
+export interface SchemaInfo extends SchemaDiagramInfo {
+  id: number
+  name: string
+  diagramMode?: DiagramMode
+  diagrams?: Partial<Record<Dbms, SchemaDiagramInfo>>
   dbms: Dbms[]
 }
 
@@ -511,13 +518,12 @@ export interface Deployment {
   deployedAt: string | null
 }
 
-export interface DbSchema {
+export interface DbSchema extends SchemaDiagramInfo {
   id: number
   name: string
   description: string
-  diagramType: 'none' | 'image' | 'mermaid'
-  diagramMermaid: string
-  imageUrl?: string
+  diagramMode: DiagramMode
+  diagrams?: Partial<Record<Dbms, SchemaDiagramInfo>>
   deployments: Deployment[]
   contests: number
   updatedAt: string

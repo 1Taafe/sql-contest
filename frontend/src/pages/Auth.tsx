@@ -1,13 +1,14 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { Link as RouterLink, useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 import {
-  Alert, Box, Button, Checkbox, Dialog, DialogActions, DialogContent, DialogContentText, DialogTitle, Divider, FormControlLabel, Link,
+  Alert, Box, Button, Checkbox, Dialog, DialogActions, DialogContent, DialogTitle, Divider, FormControlLabel, Link,
   MenuItem, Paper, Stack, TextField, Typography,
 } from '@mui/material'
 import { useTranslation } from 'react-i18next'
 import { api, ApiError, type Role } from '../api'
 import { errorText, readStored, useMe, useNotify, useRefreshMe, writeStored } from '../util'
 import LogoBackdrop from '../components/LogoBackdrop'
+import PrivacyPolicy from '../components/PrivacyPolicy'
 
 function AuthCard({ title, children, onSubmit }: { title: string; children?: ReactNode; onSubmit?: (e: FormEvent) => void }) {
   return (
@@ -101,7 +102,7 @@ export function GoogleButton({ label, href = '/api/auth/google/start', disabled 
   )
 }
 
-/** Consent to personal data processing with a dialog explaining what is visible to whom. */
+/** Consent to personal data processing; the link shows the full policy right in the registration form. */
 function ConsentCheckbox({ checked, onChange }: { checked: boolean; onChange: (checked: boolean) => void }) {
   const { t } = useTranslation()
   const [open, setOpen] = useState(false)
@@ -128,14 +129,25 @@ function ConsentCheckbox({ checked, onChange }: { checked: boolean; onChange: (c
           </Typography>
         }
       />
-      <Dialog open={open} onClose={() => setOpen(false)} maxWidth="sm" fullWidth>
-        <DialogTitle>{t('auth.consentTitle')}</DialogTitle>
-        <DialogContent>
-          <DialogContentText>{t('auth.consentText')}</DialogContentText>
-          <DialogContentText sx={{ mt: 2 }}>{t('auth.consentDecline')}</DialogContentText>
+      <Dialog
+        open={open}
+        onClose={() => setOpen(false)}
+        maxWidth="md"
+        fullWidth
+        scroll="paper"
+        aria-labelledby="privacy-policy-dialog-title"
+      >
+        <DialogTitle id="privacy-policy-dialog-title">{t('privacy.title')}</DialogTitle>
+        <DialogContent dividers>
+          <PrivacyPolicy hideTitle />
         </DialogContent>
-        <DialogActions>
-          <Button onClick={() => setOpen(false)}>{t('common.close')}</Button>
+        <DialogActions sx={{ px: 3, py: 2, justifyContent: 'space-between', flexWrap: 'wrap', gap: 1 }}>
+          <Button component={RouterLink} to="/privacy" target="_blank" rel="noopener noreferrer">
+            {t('privacy.openPage')}
+          </Button>
+          <Button variant="contained" onClick={() => setOpen(false)}>
+            {t('common.close')}
+          </Button>
         </DialogActions>
       </Dialog>
     </>

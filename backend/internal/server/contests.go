@@ -163,12 +163,14 @@ type resetMessageDTO struct {
 }
 
 type schemaInfo struct {
-	ID       int64    `json:"id"`
-	Name     string   `json:"name"`
-	Type     string   `json:"diagramType"`
-	Mermaid  string   `json:"diagramMermaid,omitempty"`
-	ImageURL string   `json:"imageUrl,omitempty"`
-	DBMS     []string `json:"dbms"`
+	ID          int64                 `json:"id"`
+	Name        string                `json:"name"`
+	DiagramMode string                `json:"diagramMode"`
+	Type        string                `json:"diagramType"`
+	Mermaid     string                `json:"diagramMermaid,omitempty"`
+	ImageURL    string                `json:"imageUrl,omitempty"`
+	Diagrams    map[string]diagramDTO `json:"diagrams,omitempty"`
+	DBMS        []string              `json:"dbms"`
 }
 
 func (s *Server) handleContest(w http.ResponseWriter, r *http.Request, u *User) {
@@ -334,8 +336,8 @@ func (s *Server) handleContest(w http.ResponseWriter, r *http.Request, u *User) 
 		info := schemaInfo{ID: *c.SchemaID, DBMS: []string{}}
 		var hasImage bool
 		var updated time.Time
-		if err := s.db.QueryRow(ctx, `SELECT name, diagram_type, diagram_mermaid, diagram_image IS NOT NULL, updated_at FROM db_schemas WHERE id = $1`, *c.SchemaID).
-			Scan(&info.Name, &info.Type, &info.Mermaid, &hasImage, &updated); err != nil {
+		if err := s.db.QueryRow(ctx, `SELECT name, diagram_mode, diagram_type, diagram_mermaid, diagram_image IS NOT NULL, updated_at FROM db_schemas WHERE id = $1`, *c.SchemaID).
+			Scan(&info.Name, &info.DiagramMode, &info.Type, &info.Mermaid, &hasImage, &updated); err != nil {
 			internal(w, r, err)
 			return
 		}
@@ -344,6 +346,40 @@ func (s *Server) handleContest(w http.ResponseWriter, r *http.Request, u *User) 
 		}
 		if info.Type != "mermaid" {
 			info.Mermaid = ""
+		}
+		if info.DiagramMode == "per-dbms" {
+			rows, err := s.db.Query(ctx,
+				`SELECT dbms, diagram_type, diagram_mermaid, diagram_image IS NOT NULL, updated_at
+				 FROM db_schema_diagrams WHERE schema_id = $1`, *c.SchemaID)
+			if err != nil {
+				internal(w, r, err)
+				return
+			}
+			info.Diagrams = map[string]diagramDTO{}
+			for rows.Next() {
+				var dbms string
+				var d diagramDTO
+				var perImage bool
+				var perUpdated time.Time
+				if err := rows.Scan(&dbms, &d.DiagramType, &d.DiagramMermaid, &perImage, &perUpdated); err != nil {
+					rows.Close()
+					internal(w, r, err)
+					return
+				}
+				if d.DiagramType == "image" && perImage {
+					d.ImageURL = "/api/schemas/" + itoa(*c.SchemaID) + "/image?dbms=" + dbms + "&v=" + perUpdated.Format("20060102150405")
+				}
+				if d.DiagramType != "mermaid" {
+					d.DiagramMermaid = ""
+				}
+				info.Diagrams[dbms] = d
+			}
+			if err := rows.Err(); err != nil {
+				rows.Close()
+				internal(w, r, err)
+				return
+			}
+			rows.Close()
 		}
 		info.DBMS = deployed
 		resp["schema"] = info
@@ -396,14 +432,13 @@ func (s *Server) participationBlocked(ctx context.Context, contestID, userID int
 
 func (s *Server) handleSchemaImage(w http.ResponseWriter, r *http.Request, u *User) {
 	id := pathID(r, "id")
+	dbms := r.URL.Query().Get("dbms")
 	var img []byte
 	var mime string
 	// Participants may see the diagram only while a contest using it is
 	// running, they have not been removed from it, and they have an active
 	// screen capture session when that contest requires proctoring.
-	err := s.db.QueryRow(r.Context(),
-		`SELECT diagram_image, diagram_mime FROM db_schemas d WHERE d.id = $1 AND diagram_image IS NOT NULL
-		   AND ($2 OR EXISTS (
+	const access = `($2 OR EXISTS (
 		         SELECT 1 FROM contests c
 		          WHERE c.schema_id = d.id AND c.is_published
 		            AND c.starts_at <= now() AND c.ends_at >= now()
@@ -411,8 +446,19 @@ func (s *Server) handleSchemaImage(w http.ResponseWriter, r *http.Request, u *Us
 		            AND (NOT c.proctoring_enabled OR EXISTS (
 		                  SELECT 1 FROM proctor_sessions ps
 		                   WHERE ps.contest_id = c.id AND ps.user_id = $3 AND ps.ended_at IS NULL
-		                     AND ps.last_seen_at > now() - ($4 * interval '1 second')))))`,
-		id, u.IsStaff(), u.ID, int(proctorStaleAfter.Seconds())).Scan(&img, &mime)
+		                     AND ps.last_seen_at > now() - ($4 * interval '1 second')))))`
+	var err error
+	if dbms == "" {
+		err = s.db.QueryRow(r.Context(),
+			`SELECT diagram_image, diagram_mime FROM db_schemas d WHERE d.id = $1 AND diagram_image IS NOT NULL AND `+access,
+			id, u.IsStaff(), u.ID, int(proctorStaleAfter.Seconds())).Scan(&img, &mime)
+	} else {
+		err = s.db.QueryRow(r.Context(),
+			`SELECT sd.diagram_image, sd.diagram_mime
+			 FROM db_schema_diagrams sd JOIN db_schemas d ON d.id = sd.schema_id
+			 WHERE sd.schema_id = $1 AND sd.dbms = $5 AND sd.diagram_type = 'image' AND sd.diagram_image IS NOT NULL AND `+access,
+			id, u.IsStaff(), u.ID, int(proctorStaleAfter.Seconds()), dbms).Scan(&img, &mime)
+	}
 	if err != nil {
 		fail(w, http.StatusNotFound, "not_found")
 		return

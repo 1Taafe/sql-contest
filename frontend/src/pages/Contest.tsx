@@ -1,13 +1,14 @@
-import { useEffect } from 'react'
+import { useEffect, useState } from 'react'
 import { Link as RouterLink, useNavigate, useParams } from 'react-router-dom'
 import { Alert, AlertTitle, Button, Chip, Paper, Stack, Tab, Tabs, Typography } from '@mui/material'
 import EditIcon from '@mui/icons-material/Edit'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
-import { get, type ContestDetail } from '../api'
+import { get, type ContestDetail, type Dbms } from '../api'
 import { contestState, errorText, useFormat, useMe, useNow } from '../util'
 import { Loading } from '../App'
 import SchemaDiagram from '../components/SchemaDiagram'
+import { withSchemaDiagram } from '../schema'
 import ProctorGate from '../components/ProctorGate'
 import PageHeader from '../components/PageHeader'
 import { useProctorCapture } from '../proctor'
@@ -25,6 +26,7 @@ export default function ContestPage() {
   const qc = useQueryClient()
   const { user, isStaff, isAdmin } = useMe()
   const now = useNow()
+  const [schemaDbms, setSchemaDbms] = useState<Dbms>('postgres')
   const opensTasks = tab === 'tasks'
   const q = useQuery({
     queryKey: ['contest', id, opensTasks ? 'tasks' : 'overview'],
@@ -69,6 +71,8 @@ export default function ContestPage() {
   if (q.isLoading) return <Loading />
   if (q.error || !q.data || !contest) return <Alert severity="error">{errorText(t, q.error)}</Alert>
   const { tasks, schema } = q.data
+  const diagramDbms: Dbms = schema && schema.dbms.includes(schemaDbms) ? schemaDbms : (schema?.dbms[0] ?? 'postgres')
+  const shownSchema = schema ? withSchemaDiagram(schema, diagramDbms) : undefined
 
   // Finished contests hide the tasks from participants and guests.
   const tabs = [
@@ -180,17 +184,33 @@ export default function ContestPage() {
           )}
           {!user && <Alert severity="info">{t('contest.loginToSolve', { context: contest.kind })}</Alert>}
           {user && !isStaff && state === 'upcoming' && <Alert severity="info">{t('contest.notStarted', { context: contest.kind })}</Alert>}
-          {schema && (
+          {schema && shownSchema && (
             <Paper variant="outlined" sx={{ p: 2 }}>
               <Stack direction="row" spacing={1} sx={{ alignItems: 'center', mb: 2, flexWrap: 'wrap' }}>
                 <Typography variant="h6" sx={{ flexGrow: 1 }}>
                   {t('schema.title', { name: schema.name })}
                 </Typography>
-                {schema.dbms.map((d) => (
-                  <Chip key={d} size="small" variant="outlined" label={t(`dbms.${d}`)} />
-                ))}
+                {schema.diagramMode === 'per-dbms' ? (
+                  schema.dbms.length > 1 ? (
+                    <Tabs
+                      value={diagramDbms}
+                      onChange={(_, value: Dbms) => setSchemaDbms(value)}
+                      sx={{ minHeight: 36, flexGrow: 0 }}
+                    >
+                      {schema.dbms.map((d) => (
+                        <Tab key={d} value={d} label={t(`dbms.${d}`)} sx={{ minHeight: 36, py: 0.5 }} />
+                      ))}
+                    </Tabs>
+                  ) : schema.dbms[0] ? (
+                    <Chip size="small" variant="outlined" label={t(`dbms.${schema.dbms[0]}`)} />
+                  ) : null
+                ) : (
+                  schema.dbms.map((d) => (
+                    <Chip key={d} size="small" variant="outlined" label={t(`dbms.${d}`)} />
+                  ))
+                )}
               </Stack>
-              <SchemaDiagram schema={schema} height="max(480px, calc(100dvh - 320px))" />
+              <SchemaDiagram schema={shownSchema} height="max(480px, calc(100dvh - 320px))" />
             </Paper>
           )}
         </Stack>

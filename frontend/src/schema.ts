@@ -1,3 +1,5 @@
+import type { Dbms, SchemaDiagramInfo } from './api'
+
 export interface SchemaReference {
   table: string
   column: string
@@ -31,6 +33,30 @@ export interface SchemaTable {
 export interface ParsedSchema {
   tables: SchemaTable[]
   relations: SchemaRelation[]
+}
+
+export interface SchemaDiagramSource extends SchemaDiagramInfo {
+  diagramMode?: 'single' | 'per-dbms'
+  diagrams?: Partial<Record<Dbms, SchemaDiagramInfo>>
+}
+
+/** Picks the diagram of the selected DBMS in per-DBMS mode, or the common one. */
+export function schemaDiagramFor(schema: SchemaDiagramSource, dbms?: Dbms): SchemaDiagramInfo {
+  if (schema.diagramMode === 'per-dbms') {
+    if (dbms) return schema.diagrams?.[dbms] ?? { diagramType: 'none' }
+    const first = Object.values(schema.diagrams ?? {}).find((d): d is SchemaDiagramInfo => !!d && d.diagramType !== 'none')
+    return first ?? { diagramType: 'none' }
+  }
+  return {
+    diagramType: schema.diagramType,
+    diagramMermaid: schema.diagramMermaid,
+    imageUrl: schema.imageUrl,
+  }
+}
+
+/** Returns the schema object with its top-level diagram fields resolved for the DBMS. */
+export function withSchemaDiagram<T extends SchemaDiagramSource>(schema: T, dbms?: Dbms): T {
+  return { ...schema, ...schemaDiagramFor(schema, dbms) }
 }
 
 interface EntityName {
