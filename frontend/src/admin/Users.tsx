@@ -4,6 +4,7 @@ import {
   TableBody, TableCell, TableContainer, TableHead, TablePagination, TableRow, Tabs, TextField, Tooltip, Typography,
 } from '@mui/material'
 import EditIcon from '@mui/icons-material/Edit'
+import EmailIcon from '@mui/icons-material/Email'
 import KeyIcon from '@mui/icons-material/Key'
 import LinkIcon from '@mui/icons-material/Link'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -57,6 +58,46 @@ function ResetPasswordDialog({ user, password, onClose }: { user: User; password
         <Button onClick={copy}>{t('users.copyPassword')}</Button>
         <Button variant="contained" onClick={onClose}>
           {t('common.close')}
+        </Button>
+      </DialogActions>
+    </Dialog>
+  )
+}
+
+/** Offers to email a reset link or to generate and show a new password. */
+function ResetChoiceDialog({
+  user, sending, onSendEmail, onGenerate, onClose,
+}: {
+  user: User
+  sending: boolean
+  onSendEmail: () => void
+  onGenerate: () => void
+  onClose: () => void
+}) {
+  const { t } = useTranslation()
+  const hasEmail = !!user.email
+  return (
+    <Dialog open onClose={sending ? undefined : onClose} maxWidth="sm" fullWidth>
+      <DialogTitle>{t('users.resetChoiceTitle', { name: userName(user) })}</DialogTitle>
+      <DialogContent dividers>
+        <Stack spacing={2}>
+          <Typography>{t('users.resetChoiceIntro')}</Typography>
+          {hasEmail ? (
+            <Alert severity="info">{t('users.resetChoiceEmailHint', { email: user.email })}</Alert>
+          ) : (
+            <Alert severity="warning">{t('users.resetChoiceNoEmail')}</Alert>
+          )}
+        </Stack>
+      </DialogContent>
+      <DialogActions>
+        <Button onClick={onClose} disabled={sending}>
+          {t('common.cancel')}
+        </Button>
+        <Button variant="outlined" color="warning" startIcon={<KeyIcon />} onClick={onGenerate} disabled={sending}>
+          {t('users.resetChoiceGenerate')}
+        </Button>
+        <Button variant="contained" startIcon={<EmailIcon />} onClick={onSendEmail} disabled={sending || !hasEmail}>
+          {sending ? t('auth.sending') : t('users.resetChoiceSendEmail')}
         </Button>
       </DialogActions>
     </Dialog>
@@ -215,13 +256,14 @@ export default function Users() {
   const { t } = useTranslation()
   const fmt = useFormat()
   const qc = useQueryClient()
-  const { user: me, googleEnabled } = useMe()
-  const { fail } = useNotify()
+  const { user: me, googleEnabled, mailEnabled } = useMe()
+  const { notify, fail } = useNotify()
   const [search, setSearch] = useState('')
   const [role, setRole] = useState('')
   const [page, setPage] = useState(0)
   const [tab, setTab] = useState<'users' | 'changes'>('users')
   const [editing, setEditing] = useState<User | null>(null)
+  const [resetChoice, setResetChoice] = useState<User | null>(null)
   const [resetResult, setResetResult] = useState<{ user: User; password: string } | null>(null)
   const q = useQuery({
     queryKey: ['users'],
@@ -247,6 +289,23 @@ export default function Users() {
     },
     onError: fail,
   })
+  const sendResetEmail = useMutation({
+    mutationFn: (u: User) => api<{ ok: boolean }>('POST', `/admin/users/${u.id}/reset-password/email`),
+    onSuccess: (_res, u) => {
+      setResetChoice(null)
+      setEditing(null)
+      notify(t('users.resetChoiceEmailSent', { email: u.email }))
+    },
+    onError: fail,
+  })
+  const requestResetPassword = (u: User) => {
+    if (mailEnabled) setResetChoice(u)
+    else resetPassword.mutate(u)
+  }
+  const generatePassword = (u: User) => {
+    setResetChoice(null)
+    resetPassword.mutate(u)
+  }
 
   const filtered = useMemo(() => {
     const needle = search.trim().toLowerCase()
@@ -397,8 +456,8 @@ export default function Users() {
                             <span>
                               <IconButton
                                 size="small"
-                                disabled={resetPassword.isPending}
-                                onClick={() => resetPassword.mutate(u)}
+                                disabled={resetPassword.isPending || sendResetEmail.isPending}
+                                onClick={() => requestResetPassword(u)}
                                 aria-label={t('users.resetPassword')}
                               >
                                 <KeyIcon fontSize="small" />
@@ -436,8 +495,17 @@ export default function Users() {
           key={editing.id}
           user={editing}
           onClose={() => setEditing(null)}
-          onResetPassword={(u) => resetPassword.mutate(u)}
-          resetting={resetPassword.isPending}
+          onResetPassword={requestResetPassword}
+          resetting={resetPassword.isPending || sendResetEmail.isPending}
+        />
+      )}
+      {resetChoice && (
+        <ResetChoiceDialog
+          user={resetChoice}
+          sending={sendResetEmail.isPending}
+          onSendEmail={() => sendResetEmail.mutate(resetChoice)}
+          onGenerate={() => generatePassword(resetChoice)}
+          onClose={() => setResetChoice(null)}
         />
       )}
       {resetResult && (

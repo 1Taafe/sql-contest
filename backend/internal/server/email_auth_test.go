@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"regexp"
+	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -43,6 +45,56 @@ func tokenFromMail(t *testing.T, m sentMail) string {
 		t.Fatalf("no token in mail body: %q", m.Body)
 	}
 	return match[1]
+}
+
+func TestAdminPasswordResetEmailIntegration(t *testing.T) {
+	s, pool, prefix := newVariantTestServer(t)
+	ctx := context.Background()
+	mailer := &captureMailer{}
+	s.cfg = &config.Config{SMTPHost: "mail.example.test", PublicURL: "https://contest.test", SessionTTL: time.Hour}
+	s.mailer = mailer
+	s.bcryptSem = make(chan struct{}, 1)
+
+	adminID := insertVariantUser(t, ctx, pool, prefix+"-admin@example.test", RoleAdmin, "Админ")
+	targetID := insertVariantUser(t, ctx, pool, prefix+"-target@example.test", RoleParticipant, "Цель")
+	email := prefix + "-target@example.test"
+	admin := &User{ID: adminID, Role: RoleAdmin}
+	targetURL := strconv.FormatInt(targetID, 10)
+
+	rec := invokeHandler(s.handleAdminSendPasswordReset, admin, http.MethodPost, "/api/admin/users/x/reset-password/email", "",
+		"id", targetURL)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("admin send reset link: status %d, body %s", rec.Code, rec.Body.String())
+	}
+	msgs := mailer.messages()
+	if len(msgs) != 1 || msgs[0].To != email || msgs[0].Subject != "Сброс пароля" {
+		t.Fatalf("admin reset mail = %+v", msgs)
+	}
+	token := tokenFromMail(t, msgs[0])
+	var purpose string
+	if err := pool.QueryRow(ctx,
+		`SELECT purpose FROM email_tokens WHERE user_id = $1 ORDER BY expires_at DESC LIMIT 1`, targetID).Scan(&purpose); err != nil || purpose != "reset" {
+		t.Fatalf("reset token purpose=%q err=%v", purpose, err)
+	}
+	// The same address is rate-limited by the shared 2-minute mail cooldown.
+	rec = invokeHandler(s.handleAdminSendPasswordReset, admin, http.MethodPost, "/api/admin/users/x/reset-password/email", "",
+		"id", targetURL)
+	if rec.Code != http.StatusTooManyRequests || responseError(t, rec) != "rate_limited" {
+		t.Fatalf("second admin reset link: status %d, body %s", rec.Code, rec.Body.String())
+	}
+	// The emailed token actually sets a new password.
+	rec = invokeHandler(s.handlePasswordReset, nil, http.MethodPost, "/api/auth/password/reset",
+		jsonBody(t, map[string]any{"token": token, "newPassword": "newpassword2"}))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("reset via admin link: status %d, body %s", rec.Code, rec.Body.String())
+	}
+	// No mail configured: refuse instead of pretending the link was sent.
+	s.cfg.SMTPHost = ""
+	rec = invokeHandler(s.handleAdminSendPasswordReset, admin, http.MethodPost, "/api/admin/users/x/reset-password/email", "",
+		"id", targetURL)
+	if rec.Code != http.StatusBadRequest || responseError(t, rec) != "mail_disabled" {
+		t.Fatalf("mail disabled: status %d, body %s", rec.Code, rec.Body.String())
+	}
 }
 
 func TestEmailVerificationAndPasswordResetIntegration(t *testing.T) {
@@ -128,6 +180,9 @@ func TestEmailVerificationAndPasswordResetIntegration(t *testing.T) {
 	rec = invokeHandler(s.handleVerifyEmail, nil, http.MethodPost, "/api/auth/verify", jsonBody(t, map[string]any{"token": newToken}))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("verify: status %d, body %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Header().Get("Set-Cookie"), sessionCookie+"=") {
+		t.Fatalf("verify did not sign the user in: %q", rec.Header().Get("Set-Cookie"))
 	}
 	if err := pool.QueryRow(ctx, "SELECT email_verified_at IS NOT NULL FROM users WHERE id = $1", userID).Scan(&verified); err != nil || !verified {
 		t.Fatalf("user does not become verified: %v err %v", verified, err)

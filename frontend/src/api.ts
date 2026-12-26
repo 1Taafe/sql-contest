@@ -75,6 +75,8 @@ export interface Me {
   user: User | null
   dbms: Dbms[]
   googleEnabled: boolean
+  /** Outgoing mail is configured: password-reset links can be sent. */
+  mailEnabled: boolean
   /** How new participant accounts may be registered. */
   registrationMode: RegistrationMode
   /** E-mail domains allowed in domain registration mode. */

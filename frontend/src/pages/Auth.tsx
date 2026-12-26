@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
+import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { Link as RouterLink, useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 import {
   Alert, Box, Button, Checkbox, Dialog, DialogActions, DialogContent, DialogContentText, DialogTitle, Divider, FormControlLabel, Link,
@@ -6,7 +6,7 @@ import {
 } from '@mui/material'
 import { useTranslation } from 'react-i18next'
 import { api, ApiError, type Role } from '../api'
-import { errorText, useMe, useNotify, useRefreshMe } from '../util'
+import { errorText, readStored, useMe, useNotify, useRefreshMe, writeStored } from '../util'
 import LogoBackdrop from '../components/LogoBackdrop'
 
 function AuthCard({ title, children, onSubmit }: { title: string; children?: ReactNode; onSubmit?: (e: FormEvent) => void }) {
@@ -169,18 +169,70 @@ function useEmailError() {
   }
 }
 
+const MAIL_COOLDOWN_SEC = 120
+const mailCooldownKey = (email: string) => `mail-cooldown:${email.trim().toLowerCase()}`
+
+function formatCooldown(seconds: number) {
+  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`
+}
+
+/** Two-minute button countdown kept across pages and reloads for one address. */
+function useMailCooldown(email: string, initialStart = false) {
+  const key = mailCooldownKey(email)
+  const readDeadline = () => {
+    const saved = Number(readStored(key))
+    return Number.isFinite(saved) && saved > Date.now() ? saved : 0
+  }
+  const [deadline, setDeadline] = useState(() => {
+    const saved = readDeadline()
+    if (saved) return saved
+    if (initialStart && email.trim()) {
+      const next = Date.now() + MAIL_COOLDOWN_SEC * 1000
+      writeStored(key, String(next))
+      return next
+    }
+    return 0
+  })
+  const [now, setNow] = useState(Date.now())
+  useEffect(() => {
+    setDeadline(readDeadline())
+    setNow(Date.now())
+  }, [key])
+  useEffect(() => {
+    if (deadline <= Date.now()) return
+    const timer = window.setInterval(() => {
+      const current = Date.now()
+      setNow(current)
+      if (current >= deadline) window.clearInterval(timer)
+    }, 1000)
+    return () => window.clearInterval(timer)
+  }, [deadline])
+  const remaining = deadline > now ? Math.ceil((deadline - now) / 1000) : 0
+  const start = useCallback(() => {
+    const next = Date.now() + MAIL_COOLDOWN_SEC * 1000
+    setNow(Date.now())
+    setDeadline(next)
+    if (key) writeStored(key, String(next))
+  }, [key])
+  return { remaining, start }
+}
+
+
+
 /** Shown after registration when the address still has to be confirmed by a link. */
 function VerificationSentCard({ title, email }: { title: string; email: string }) {
   const { t } = useTranslation()
   const { notify } = useNotify()
   const [sending, setSending] = useState(false)
   const [resent, setResent] = useState(false)
+  const cooldown = useMailCooldown(email, true)
   const resend = async () => {
-    if (sending || !emailValid(email)) return
+    if (sending || cooldown.remaining > 0 || !emailValid(email)) return
     setSending(true)
     try {
       await api('POST', '/auth/verification/resend', { email })
       setResent(true)
+      cooldown.start()
       notify(t('auth.verificationResent', { email }))
     } catch (err) {
       notify(errorText(t, err), 'error')
@@ -195,8 +247,12 @@ function VerificationSentCard({ title, email }: { title: string; email: string }
         {t('auth.verificationHint')}
       </Typography>
       {resent && <Alert severity="info">{t('auth.verificationResent', { email })}</Alert>}
-      <Button variant="outlined" size="large" disabled={sending || resent} onClick={resend}>
-        {sending ? t('auth.sending') : resent ? t('auth.emailResent') : t('auth.resendEmail')}
+      <Button variant="outlined" size="large" disabled={sending || cooldown.remaining > 0} onClick={resend}>
+        {sending
+          ? t('auth.sending')
+          : cooldown.remaining > 0
+            ? t('auth.retryIn', { time: formatCooldown(cooldown.remaining) })
+            : t('auth.resendEmail')}
       </Button>
       <Typography variant="body2">
         {t('auth.haveAccount')}{' '}
@@ -219,15 +275,17 @@ export function Login() {
   const [resending, setResending] = useState(false)
   const [resent, setResent] = useState(false)
   const { notify } = useNotify()
+  const cooldown = useMailCooldown(email)
   const badEmail = email.trim() !== '' && !emailValid(email)
   const { emailProps, showEmailError } = useEmailError()
   const { error, errorCode, busy, submit } = useAuthSubmit((location.state as { from?: string } | null)?.from ?? '/')
   const resendVerification = async () => {
-    if (!emailValid(email) || resending) return
+    if (!emailValid(email) || resending || cooldown.remaining > 0) return
     setResending(true)
     try {
       await api('POST', '/auth/verification/resend', { email })
       setResent(true)
+      cooldown.start()
       notify(t('auth.verificationResent', { email }))
     } catch (err) {
       notify(errorText(t, err), 'error')
@@ -243,8 +301,12 @@ export function Login() {
         <Alert
           severity="warning"
           action={
-            <Button color="inherit" size="small" onClick={resendVerification} disabled={resending || !emailValid(email) || resent}>
-              {resent ? t('auth.emailResent') : resending ? t('auth.sending') : t('auth.resendEmail')}
+            <Button color="inherit" size="small" onClick={resendVerification} disabled={resending || !emailValid(email) || cooldown.remaining > 0}>
+              {resending
+                ? t('auth.sending')
+                : cooldown.remaining > 0
+                  ? t('auth.retryIn', { time: formatCooldown(cooldown.remaining) })
+                  : t('auth.resendEmail')}
             </Button>
           }
         >
@@ -652,15 +714,16 @@ export function ForgotPassword() {
   const [sent, setSent] = useState(false)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
+  const cooldown = useMailCooldown(email)
   const badEmail = email.trim() !== '' && !emailValid(email)
   const { emailProps, showEmailError } = useEmailError()
-  const save = async (e: FormEvent) => {
-    e.preventDefault()
-    if (!emailValid(email) || busy) return
+  const send = async () => {
+    if (!emailValid(email) || busy || cooldown.remaining > 0) return
     setBusy(true)
     setError('')
     try {
       await api('POST', '/auth/password/forgot', { email })
+      cooldown.start()
       setSent(true)
     } catch (err) {
       setError(errorText(t, err))
@@ -668,10 +731,21 @@ export function ForgotPassword() {
       setBusy(false)
     }
   }
+  const save = (e: FormEvent) => {
+    e.preventDefault()
+    void send()
+  }
   if (sent) {
     return (
       <AuthCard title={t('auth.forgotTitle')}>
         <Alert severity="success">{t('auth.forgotSent')}</Alert>
+        <Button variant="outlined" size="large" disabled={busy || cooldown.remaining > 0} onClick={() => void send()}>
+          {busy
+            ? t('auth.sending')
+            : cooldown.remaining > 0
+              ? t('auth.retryIn', { time: formatCooldown(cooldown.remaining) })
+              : t('auth.resendEmail')}
+        </Button>
         <Button component={RouterLink} to="/login" variant="contained" size="large">
           {t('auth.login')}
         </Button>
@@ -696,8 +770,12 @@ export function ForgotPassword() {
         autoFocus
         {...emailProps}
       />
-      <Button type="submit" variant="contained" size="large" disabled={busy || !emailValid(email)}>
-        {busy ? t('auth.sending') : t('auth.sendResetLink')}
+      <Button type="submit" variant="contained" size="large" disabled={busy || !emailValid(email) || cooldown.remaining > 0}>
+        {busy
+          ? t('auth.sending')
+          : cooldown.remaining > 0
+            ? t('auth.retryIn', { time: formatCooldown(cooldown.remaining) })
+            : t('auth.sendResetLink')}
       </Button>
       <Typography variant="body2">
         <Link component={RouterLink} to="/login">
@@ -791,15 +869,22 @@ export function ResetPassword() {
 export function Verify() {
   const { t } = useTranslation()
   const [params] = useSearchParams()
+  const refresh = useRefreshMe()
+  const navigate = useNavigate()
   const [state, setState] = useState<'pending' | 'ok' | string>('pending')
   const started = useRef(false)
   useEffect(() => {
     if (started.current) return // the token is single-use: do not send it twice
     started.current = true
     api('POST', '/auth/verify', { token: params.get('token') ?? '' })
-      .then(() => setState('ok'))
+      .then(async () => {
+        // The server opens the session together with confirming the address.
+        await refresh()
+        setState('ok')
+        navigate('/', { replace: true })
+      })
       .catch((e) => setState(errorText(t, e)))
-  }, [params, t])
+  }, [params, t, refresh, navigate])
   return (
     <AuthCard title={t('auth.verifyTitle')}>
       {state === 'pending' ? (

@@ -929,6 +929,46 @@ func (s *Server) handleAdminResetPassword(w http.ResponseWriter, r *http.Request
 	writeJSON(w, http.StatusOK, map[string]string{"password": password})
 }
 
+// handleAdminSendPasswordReset emails a one-time password-reset link to the
+// user. The password itself is not changed until the user follows the link.
+func (s *Server) handleAdminSendPasswordReset(w http.ResponseWriter, r *http.Request, u *User) {
+	if s.cfg.SMTPHost == "" {
+		fail(w, http.StatusBadRequest, "mail_disabled")
+		return
+	}
+	id := pathID(r, "id")
+	var email string
+	var active bool
+	err := s.db.QueryRow(r.Context(), "SELECT COALESCE(email, ''), is_active FROM users WHERE id = $1", id).Scan(&email, &active)
+	if errors.Is(err, pgx.ErrNoRows) {
+		fail(w, http.StatusNotFound, "not_found")
+		return
+	}
+	if err != nil {
+		internal(w, r, err)
+		return
+	}
+	if email == "" {
+		fail(w, http.StatusBadRequest, "email_not_set")
+		return
+	}
+	if !active {
+		fail(w, http.StatusBadRequest, "account_blocked")
+		return
+	}
+	if !s.limiter.allow("mail:"+strings.ToLower(email), 2*time.Minute) {
+		fail(w, http.StatusTooManyRequests, "rate_limited")
+		return
+	}
+	if err := s.sendPasswordReset(r.Context(), id, email); err != nil {
+		slog.Error("admin password reset email failed", "err", err)
+		fail(w, http.StatusBadGateway, "email_send_failed")
+		return
+	}
+	slog.Info("password reset email sent by admin", "user", id, "by", u.ID)
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
 type userChangeDTO struct {
 	ID        int64           `json:"id"`
 	UserID    int64           `json:"userId"`

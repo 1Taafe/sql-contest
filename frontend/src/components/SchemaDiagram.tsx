@@ -242,6 +242,82 @@ function Zoomable({
   )
 }
 
+/** Neutral grayscale Mermaid theme: minimal cards and lines in both color schemes. */
+function mermaidTheme(dark: boolean) {
+  const mono = 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace'
+  const common = {
+    darkMode: dark ? 'true' : 'false',
+    strokeWidth: 1,
+    radius: 8,
+    fontSize: 13,
+    fontFamily: mono,
+  }
+  if (dark) {
+    return {
+      ...common,
+      background: '#101418',
+      primaryColor: '#23262a',
+      secondaryColor: '#1b1e22',
+      tertiaryColor: '#1b1e22',
+      primaryTextColor: '#eef0f2',
+      primaryBorderColor: '#4b5058',
+      lineColor: '#d6d9de',
+      textColor: '#eef0f2',
+      nodeTextColor: '#eef0f2',
+      mainBkg: '#23262a',
+      nodeBorder: '#4b5058',
+      rowOdd: '#2a2e33',
+      rowEven: '#25282d',
+      erRowOddTextColor: '#eef0f2',
+      erRowEvenTextColor: '#eef0f2',
+      edgeLabelBackground: '#181b1f',
+      erEdgeLabelBackground: '#181b1f',
+      erEdgeLabelColor: '#eef0f2',
+      erMarkerFill: '#101418',
+      clusterBkg: '#181b1f',
+      clusterBorder: '#4b5058',
+      titleColor: '#eef0f2',
+    }
+  }
+  return {
+    ...common,
+    background: '#ffffff',
+    primaryColor: '#f4f4f5',
+    secondaryColor: '#fafafa',
+    tertiaryColor: '#fafafa',
+    primaryTextColor: '#18181b',
+    primaryBorderColor: '#d4d4d8',
+    lineColor: '#52525b',
+    textColor: '#18181b',
+    nodeTextColor: '#18181b',
+    mainBkg: '#f4f4f5',
+    nodeBorder: '#a1a1aa',
+    rowOdd: '#ffffff',
+    rowEven: '#f7f7f8',
+    erRowOddTextColor: '#18181b',
+    erRowEvenTextColor: '#18181b',
+    edgeLabelBackground: '#ffffff',
+    erEdgeLabelBackground: '#ffffff',
+    erEdgeLabelColor: '#18181b',
+    erMarkerFill: '#ffffff',
+    clusterBkg: '#fafafa',
+    clusterBorder: '#d4d4d8',
+    titleColor: '#18181b',
+  }
+}
+
+/** Post-styling for the SVG Mermaid emits: rounded cards, bold titles, muted column kinds. */
+function mermaidCss(id: string, dark: boolean) {
+  const muted = dark ? '#8d949e' : '#71717a'
+  return `
+#${id} g.node { clip-path: inset(0 round 8px); }
+#${id} g.node rect.outer-path { rx: 8px; ry: 8px; }
+#${id} g.node text.name { font-weight: 700; }
+#${id} text.attribute-type, #${id} text.attribute-keys, #${id} text.attribute-comment { fill: ${muted}; }
+#${id} .marker circle { fill: transparent; }
+`
+}
+
 /** Renders a Mermaid diagram. The library is large, so it is loaded on demand. */
 export function Mermaid({
   code,
@@ -263,7 +339,12 @@ export function Mermaid({
     const timer = setTimeout(async () => {
       try {
         const { default: mermaid } = await import('mermaid')
-        mermaid.initialize({ startOnLoad: false, securityLevel: 'strict', theme: dark ? 'dark' : 'default' })
+        mermaid.initialize({
+          startOnLoad: false,
+          securityLevel: 'strict',
+          theme: 'base',
+          themeVariables: mermaidTheme(dark),
+        })
         await mermaid.parse(code)
         const out = await mermaid.render(id, code)
         if (!cancelled) {
@@ -293,6 +374,7 @@ export function Mermaid({
   if (!svg) return <Skeleton variant="rectangular" height={240} />
   return (
     <Zoomable height={height} initialFit={initialFit}>
+      <style>{mermaidCss(id, dark)}</style>
       <Box sx={{ textAlign: 'center', '& svg': { maxWidth: '100%', height: 'auto' } }} dangerouslySetInnerHTML={{ __html: svg }} />
     </Zoomable>
   )

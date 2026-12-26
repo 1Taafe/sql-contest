@@ -472,7 +472,7 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request, _ *User) {
 func (s *Server) handleMe(w http.ResponseWriter, _ *http.Request, u *User) {
 	lim := s.curLimits()
 	writeJSON(w, http.StatusOK, map[string]any{
-		"user": u, "dbms": s.sb.Names(), "googleEnabled": s.googleEnabled(), "now": time.Now(),
+		"user": u, "dbms": s.sb.Names(), "googleEnabled": s.googleEnabled(), "mailEnabled": s.cfg.SMTPHost != "", "now": time.Now(),
 		"registrationMode": s.cfg.RegistrationMode, "registrationDomains": s.cfg.RegistrationDomains,
 		// The interface pauses the run and submit buttons for as long as the server would refuse them.
 		"runIntervalMs": lim.RunIntervalMs, "submitIntervalMs": lim.SubmitIntervalMs,
@@ -691,16 +691,25 @@ func (s *Server) handleVerifyEmail(w http.ResponseWriter, r *http.Request, _ *Us
 		return
 	}
 	key := sha256.Sum256([]byte(q.Token))
-	tag, err := s.db.Exec(r.Context(),
+	var userID int64
+	err := s.db.QueryRow(r.Context(),
 		`WITH t AS (UPDATE email_tokens SET used_at = now()
-		            WHERE token_hash = $1 AND purpose = 'verify' AND used_at IS NULL AND expires_at > now() RETURNING user_id)
-		 UPDATE users SET email_verified_at = now() FROM t WHERE users.id = t.user_id`, key[:])
+		            WHERE token_hash = $1 AND purpose = 'verify' AND used_at IS NULL AND expires_at > now() RETURNING user_id),
+		      u AS (UPDATE users SET email_verified_at = COALESCE(email_verified_at, now())
+		            FROM t WHERE users.id = t.user_id AND users.is_active RETURNING users.id)
+		 SELECT id FROM u`, key[:]).Scan(&userID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		fail(w, http.StatusBadRequest, "invalid_token")
+		return
+	}
 	if err != nil {
 		internal(w, r, err)
 		return
 	}
-	if tag.RowsAffected() == 0 {
-		fail(w, http.StatusBadRequest, "invalid_token")
+	// Following the link proves control of the address, so sign the account in
+	// right away instead of asking for the password again.
+	if err := s.startSession(r.Context(), w, userID); err != nil {
+		internal(w, r, err)
 		return
 	}
 	s.sessions.clear()

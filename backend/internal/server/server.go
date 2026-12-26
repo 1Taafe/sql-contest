@@ -282,6 +282,7 @@ func (s *Server) Handler() http.Handler {
 	api("GET /admin/users", accAdmin, s.handleUsers)
 	api("PATCH /admin/users/{id}", accAdmin, s.handleUserUpdate)
 	api("POST /admin/users/{id}/reset-password", accAdmin, s.handleAdminResetPassword)
+	api("POST /admin/users/{id}/reset-password/email", accAdmin, s.handleAdminSendPasswordReset)
 	api("GET /admin/user-changes", accAdmin, s.handleUserChanges)
 	api("GET /admin/invites", accAdmin, s.handleInvites)
 	api("POST /admin/invites", accAdmin, s.handleInviteCreate)
