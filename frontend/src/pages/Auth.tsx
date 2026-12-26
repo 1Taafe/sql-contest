@@ -5,8 +5,8 @@ import {
   MenuItem, Paper, Stack, TextField, Typography,
 } from '@mui/material'
 import { useTranslation } from 'react-i18next'
-import { api, type Role } from '../api'
-import { errorText, useMe, useRefreshMe } from '../util'
+import { api, ApiError, type Role } from '../api'
+import { errorText, useMe, useNotify, useRefreshMe } from '../util'
 import LogoBackdrop from '../components/LogoBackdrop'
 
 function AuthCard({ title, children, onSubmit }: { title: string; children?: ReactNode; onSubmit?: (e: FormEvent) => void }) {
@@ -31,12 +31,14 @@ function useAuthSubmit(target: string) {
   const refresh = useRefreshMe()
   const navigate = useNavigate()
   const [error, setError] = useState('')
+  const [errorCode, setErrorCode] = useState('')
   const [busy, setBusy] = useState(false)
   const [sent, setSent] = useState(false) // a confirmation e-mail was sent instead of signing in
   const submit = (request: () => Promise<{ verificationRequired?: boolean } | unknown>) => async (e: FormEvent) => {
     e.preventDefault()
     setBusy(true)
     setError('')
+    setErrorCode('')
     try {
       const res = (await request()) as { verificationRequired?: boolean }
       if (res?.verificationRequired) {
@@ -47,11 +49,12 @@ function useAuthSubmit(target: string) {
       navigate(target, { replace: true })
     } catch (err) {
       setError(errorText(t, err))
+      setErrorCode(err instanceof ApiError ? err.code : '')
     } finally {
       setBusy(false)
     }
   }
-  return { error, busy, sent, submit }
+  return { error, errorCode, busy, sent, submit }
 }
 
 /** The "G" logo Google requires on sign-in buttons. */
@@ -150,6 +153,10 @@ function emailValid(v: string) {
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v.trim())
 }
 
+function validPassword(v: string) {
+  return v.length >= 8 && new TextEncoder().encode(v).length <= 72
+}
+
 /** The e-mail error shows after the field is left, not on every keystroke. */
 function useEmailError() {
   const [touched, setTouched] = useState(false)
@@ -162,6 +169,45 @@ function useEmailError() {
   }
 }
 
+/** Shown after registration when the address still has to be confirmed by a link. */
+function VerificationSentCard({ title, email }: { title: string; email: string }) {
+  const { t } = useTranslation()
+  const { notify } = useNotify()
+  const [sending, setSending] = useState(false)
+  const [resent, setResent] = useState(false)
+  const resend = async () => {
+    if (sending || !emailValid(email)) return
+    setSending(true)
+    try {
+      await api('POST', '/auth/verification/resend', { email })
+      setResent(true)
+      notify(t('auth.verificationResent', { email }))
+    } catch (err) {
+      notify(errorText(t, err), 'error')
+    } finally {
+      setSending(false)
+    }
+  }
+  return (
+    <AuthCard title={title}>
+      <Alert severity="success">{t('auth.verificationSent', { email })}</Alert>
+      <Typography variant="body2" color="text.secondary">
+        {t('auth.verificationHint')}
+      </Typography>
+      {resent && <Alert severity="info">{t('auth.verificationResent', { email })}</Alert>}
+      <Button variant="outlined" size="large" disabled={sending || resent} onClick={resend}>
+        {sending ? t('auth.sending') : resent ? t('auth.emailResent') : t('auth.resendEmail')}
+      </Button>
+      <Typography variant="body2">
+        {t('auth.haveAccount')}{' '}
+        <Link component={RouterLink} to="/login">
+          {t('auth.login')}
+        </Link>
+      </Typography>
+    </AuthCard>
+  )
+}
+
 export function Login() {
   const { t } = useTranslation()
   const location = useLocation()
@@ -170,19 +216,50 @@ export function Login() {
   const googleError = params.get('googleError')
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
+  const [resending, setResending] = useState(false)
+  const [resent, setResent] = useState(false)
+  const { notify } = useNotify()
   const badEmail = email.trim() !== '' && !emailValid(email)
   const { emailProps, showEmailError } = useEmailError()
-  const { error, busy, submit } = useAuthSubmit((location.state as { from?: string } | null)?.from ?? '/')
+  const { error, errorCode, busy, submit } = useAuthSubmit((location.state as { from?: string } | null)?.from ?? '/')
+  const resendVerification = async () => {
+    if (!emailValid(email) || resending) return
+    setResending(true)
+    try {
+      await api('POST', '/auth/verification/resend', { email })
+      setResent(true)
+      notify(t('auth.verificationResent', { email }))
+    } catch (err) {
+      notify(errorText(t, err), 'error')
+    } finally {
+      setResending(false)
+    }
+  }
   return (
     <AuthCard title={t('auth.loginTitle')} onSubmit={submit(() => api('POST', '/auth/login', { email, password }))}>
       {googleError && <Alert severity="error">{t(`errors.${googleError}`, { defaultValue: googleError })}</Alert>}
-      {error && <Alert severity="error">{error}</Alert>}
+      {error && errorCode !== 'email_not_verified' && <Alert severity="error">{error}</Alert>}
+      {errorCode === 'email_not_verified' && (
+        <Alert
+          severity="warning"
+          action={
+            <Button color="inherit" size="small" onClick={resendVerification} disabled={resending || !emailValid(email) || resent}>
+              {resent ? t('auth.emailResent') : resending ? t('auth.sending') : t('auth.resendEmail')}
+            </Button>
+          }
+        >
+          {resent ? t('auth.verificationResent', { email }) : t('auth.emailNotVerifiedHint', { email })}
+        </Alert>
+      )}
       <TextField
         label={t('auth.email')}
         type="email"
         autoComplete="email"
         value={email}
-        onChange={(e) => setEmail(e.target.value)}
+        onChange={(e) => {
+          setEmail(e.target.value)
+          setResent(false)
+        }}
         error={showEmailError(badEmail)}
         helperText={showEmailError(badEmail) ? t('auth.invalidEmail') : undefined}
         required
@@ -190,6 +267,11 @@ export function Login() {
         {...emailProps}
       />
       <TextField label={t('auth.password')} type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} required />
+      <Typography variant="body2" sx={{ textAlign: 'right', mt: -1 }}>
+        <Link component={RouterLink} to="/forgot">
+          {t('auth.forgotPassword')}
+        </Link>
+      </Typography>
       <Button type="submit" variant="contained" size="large" disabled={busy || !email || !password || badEmail}>
         {t('auth.login')}
       </Button>
@@ -273,11 +355,7 @@ export function Register() {
     )
   }
   if (sent) {
-    return (
-      <AuthCard title={t('auth.registerTitle')}>
-        <Alert severity="success">{t('auth.verificationSent', { email: profile.email })}</Alert>
-      </AuthCard>
-    )
+    return <VerificationSentCard title={t('auth.registerTitle')} email={profile.email} />
   }
   // The rest of the form appears only after a valid e-mail and a password are in.
   const badEmail = profile.email.trim() !== '' && !emailValid(profile.email)
@@ -490,11 +568,7 @@ export function Invite() {
   }
 
   if (sent) {
-    return (
-      <AuthCard title={t('auth.inviteTitle')}>
-        <Alert severity="success">{t('auth.verificationSent', { email: profile.email })}</Alert>
-      </AuthCard>
-    )
+    return <VerificationSentCard title={t('auth.inviteTitle')} email={profile.email} />
   }
   if (!role) {
     return (
@@ -566,6 +640,148 @@ export function Invite() {
       )}
       <Button type="submit" variant="contained" size="large" disabled={busy || !complete || !consent}>
         {t('auth.createAccount')}
+      </Button>
+    </AuthCard>
+  )
+}
+
+/** Request a password-reset link by e-mail. */
+export function ForgotPassword() {
+  const { t } = useTranslation()
+  const [email, setEmail] = useState('')
+  const [sent, setSent] = useState(false)
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
+  const badEmail = email.trim() !== '' && !emailValid(email)
+  const { emailProps, showEmailError } = useEmailError()
+  const save = async (e: FormEvent) => {
+    e.preventDefault()
+    if (!emailValid(email) || busy) return
+    setBusy(true)
+    setError('')
+    try {
+      await api('POST', '/auth/password/forgot', { email })
+      setSent(true)
+    } catch (err) {
+      setError(errorText(t, err))
+    } finally {
+      setBusy(false)
+    }
+  }
+  if (sent) {
+    return (
+      <AuthCard title={t('auth.forgotTitle')}>
+        <Alert severity="success">{t('auth.forgotSent')}</Alert>
+        <Button component={RouterLink} to="/login" variant="contained" size="large">
+          {t('auth.login')}
+        </Button>
+      </AuthCard>
+    )
+  }
+  return (
+    <AuthCard title={t('auth.forgotTitle')} onSubmit={save}>
+      {error && <Alert severity="error">{error}</Alert>}
+      <Typography variant="body2" color="text.secondary">
+        {t('auth.forgotHint')}
+      </Typography>
+      <TextField
+        label={t('auth.email')}
+        type="email"
+        autoComplete="email"
+        value={email}
+        onChange={(e) => setEmail(e.target.value)}
+        error={showEmailError(badEmail)}
+        helperText={showEmailError(badEmail) ? t('auth.invalidEmail') : undefined}
+        required
+        autoFocus
+        {...emailProps}
+      />
+      <Button type="submit" variant="contained" size="large" disabled={busy || !emailValid(email)}>
+        {busy ? t('auth.sending') : t('auth.sendResetLink')}
+      </Button>
+      <Typography variant="body2">
+        <Link component={RouterLink} to="/login">
+          {t('auth.login')}
+        </Link>
+      </Typography>
+    </AuthCard>
+  )
+}
+
+/** Target of the password-reset link: set a new password. */
+export function ResetPassword() {
+  const { t } = useTranslation()
+  const [params] = useSearchParams()
+  const token = params.get('token') ?? ''
+  const [password, setPassword] = useState('')
+  const [confirm, setConfirm] = useState('')
+  const [done, setDone] = useState(false)
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
+  const mismatch = confirm !== '' && confirm !== password
+  const valid = validPassword(password) && confirm === password
+  const save = async (e: FormEvent) => {
+    e.preventDefault()
+    if (!valid || busy) return
+    setBusy(true)
+    setError('')
+    try {
+      await api('POST', '/auth/password/reset', { token, newPassword: password })
+      setDone(true)
+    } catch (err) {
+      setError(errorText(t, err))
+    } finally {
+      setBusy(false)
+    }
+  }
+  if (!token) {
+    return (
+      <AuthCard title={t('auth.resetTitle')}>
+        <Alert severity="error">{t('errors.invalid_token')}</Alert>
+        <Button component={RouterLink} to="/forgot" variant="contained">
+          {t('auth.forgotPassword')}
+        </Button>
+      </AuthCard>
+    )
+  }
+  if (done) {
+    return (
+      <AuthCard title={t('auth.resetTitle')}>
+        <Alert severity="success">{t('auth.resetDone')}</Alert>
+        <Button component={RouterLink} to="/login" variant="contained" size="large">
+          {t('auth.login')}
+        </Button>
+      </AuthCard>
+    )
+  }
+  return (
+    <AuthCard title={t('auth.resetTitle')} onSubmit={save}>
+      {error && <Alert severity="error">{error}</Alert>}
+      <Typography variant="body2" color="text.secondary">
+        {t('auth.resetHint')}
+      </Typography>
+      <TextField
+        label={t('auth.newPassword')}
+        type="password"
+        autoComplete="new-password"
+        value={password}
+        onChange={(e) => setPassword(e.target.value)}
+        helperText={t('auth.passwordHint')}
+        required
+        autoFocus
+      />
+      <TextField
+        label={t('auth.confirmPassword')}
+        type="password"
+        autoComplete="new-password"
+        value={confirm}
+        onChange={(e) => setConfirm(e.target.value)}
+        error={mismatch}
+        helperText={mismatch ? t('auth.passwordMismatch') : undefined}
+        required
+      />
+      <Button type="submit" variant="contained" size="large" disabled={busy || !valid}>
+        {busy ? t('auth.sending') : t('auth.changePassword')}
       </Button>
     </AuthCard>
   )

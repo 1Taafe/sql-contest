@@ -37,6 +37,13 @@ type Config struct {
 	EmailVerification bool
 	PublicURL         string
 
+	// Outgoing e-mail over SMTP. Empty SMTPHost keeps the log-only mailer.
+	SMTPHost     string
+	SMTPPort     int
+	SMTPUser     string
+	SMTPPassword string
+	SMTPFrom     string
+
 	// Participant self-registration. RegistrationMode is open, domain or invite.
 	// In domain mode only e-mails of RegistrationDomains may register; in invite
 	// mode self-registration is disabled and accounts are created by invite codes.
@@ -77,6 +84,11 @@ func Load() *Config {
 		TrustProxy:              boolean("TRUST_PROXY", false),
 		EmailVerification:       boolean("EMAIL_VERIFICATION", false),
 		PublicURL:               str("PUBLIC_URL", "http://localhost:8080"),
+		SMTPHost:                str("SMTP_HOST", ""),
+		SMTPPort:                num("SMTP_PORT", 587),
+		SMTPUser:                str("SMTP_USER", ""),
+		SMTPPassword:            str("SMTP_PASS", ""),
+		SMTPFrom:                str("SMTP_FROM", ""),
 		RegistrationMode:        registrationMode("REGISTRATION_MODE", "invite"),
 		RegistrationDomains:     emailDomains("REGISTRATION_EMAIL_DOMAINS", ""),
 		GoogleClientID:          str("GOOGLE_CLIENT_ID", ""),

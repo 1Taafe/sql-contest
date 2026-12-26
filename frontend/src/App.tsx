@@ -24,7 +24,7 @@ import AppearanceDialog from './components/AppearanceDialog'
 import Footer from './components/Footer'
 import ProctorAlertsBell from './components/ProctorAlertsBell'
 import Home from './pages/Home'
-import { GoogleFinish, Invite, Login, Register, Verify } from './pages/Auth'
+import { GoogleFinish, ForgotPassword, Invite, Login, Register, ResetPassword, Verify } from './pages/Auth'
 
 const ContestPage = lazy(() => import('./pages/Contest'))
 const SchemaPage = lazy(() => import('./pages/Schema'))
@@ -421,6 +421,8 @@ export default function App() {
         <Route path="/register" element={<Register />} />
         <Route path="/invite" element={<Invite />} />
         <Route path="/verify" element={<Verify />} />
+        <Route path="/forgot" element={<ForgotPassword />} />
+        <Route path="/reset-password" element={<ResetPassword />} />
         <Route path="/google" element={<GoogleFinish />} />
         <Route path="/report" element={<ReportError />} />
         <Route path="/contests/:id/:tab?" element={<ContestPage />} />

@@ -74,7 +74,15 @@ func run() error {
 		ScriptSlots: cfg.ScriptSlots, ScriptTimeout: cfg.ScriptTimeout,
 	})
 
-	srv := server.New(cfg, db, sb, mail.LogMailer{})
+	var mailer mail.Mailer = mail.LogMailer{}
+	if cfg.SMTPHost != "" {
+		mailer = mail.NewSMTPMailer(cfg.SMTPHost, cfg.SMTPPort, cfg.SMTPUser, cfg.SMTPPassword, cfg.SMTPFrom)
+		slog.Info("outgoing email uses SMTP", "host", cfg.SMTPHost, "port", cfg.SMTPPort, "from", cfg.SMTPFrom)
+	} else if cfg.EmailVerification {
+		slog.Warn("EMAIL_VERIFICATION is enabled, but SMTP_HOST is empty: letters are only written to the log")
+	}
+
+	srv := server.New(cfg, db, sb, mailer)
 	// Bootstrap applies the limits saved by administrators, so the sandbox
 	// connects to the DBMS after it, with the limits in force.
 	if err := srv.Bootstrap(ctx); err != nil {

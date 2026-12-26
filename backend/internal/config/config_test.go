@@ -45,3 +45,17 @@ func TestRegistrationDomains(t *testing.T) {
 		t.Fatalf("domains %q, want %q", got, want)
 	}
 }
+
+func TestSMTPConfig(t *testing.T) {
+	t.Setenv("SMTP_HOST", "mail.example.test")
+	t.Setenv("SMTP_PORT", "587")
+	t.Setenv("SMTP_USER", "sender@example.test")
+	t.Setenv("SMTP_PASS", "secret")
+	t.Setenv("SMTP_FROM", "noreply@example.test")
+	t.Setenv("EMAIL_VERIFICATION", "true")
+	cfg := Load()
+	if cfg.SMTPHost != "mail.example.test" || cfg.SMTPPort != 587 || cfg.SMTPUser != "sender@example.test" ||
+		cfg.SMTPPassword != "secret" || cfg.SMTPFrom != "noreply@example.test" || !cfg.EmailVerification {
+		t.Fatalf("unexpected SMTP config: %+v", cfg)
+	}
+}

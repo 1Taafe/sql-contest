@@ -266,14 +266,23 @@ type registerReq struct {
 	Group      string `json:"group"`
 }
 
+func normalizeEmail(v string) (string, bool) {
+	email := strings.ToLower(strings.TrimSpace(v))
+	at := strings.IndexByte(email, '@')
+	if len(email) > 254 || at < 1 || !strings.Contains(email[at+1:], ".") || strings.ContainsAny(email, " \t\r\n<>") {
+		return email, false
+	}
+	return email, true
+}
+
 func (q *registerReq) normalize() string {
-	q.Email = strings.ToLower(strings.TrimSpace(q.Email))
+	var ok bool
+	if q.Email, ok = normalizeEmail(q.Email); !ok {
+		return "invalid_email"
+	}
 	q.LastName, q.FirstName, q.MiddleName = strings.TrimSpace(q.LastName), strings.TrimSpace(q.FirstName), strings.TrimSpace(q.MiddleName)
 	q.Group = strings.TrimSpace(q.Group)
-	at := strings.IndexByte(q.Email, '@')
 	switch {
-	case len(q.Email) > 254 || at < 1 || !strings.Contains(q.Email[at+1:], ".") || strings.ContainsAny(q.Email, " \t\r\n<>"):
-		return "invalid_email"
 	case !validPassword(q.Password):
 		return "weak_password"
 	case q.LastName == "" || q.FirstName == "" || len(q.LastName) > 100 || len(q.FirstName) > 100 || len(q.MiddleName) > 100:
@@ -320,7 +329,8 @@ func validGroup(g string) bool { return g != "" && len(g) <= 50 }
 func (s *Server) afterRegister(w http.ResponseWriter, r *http.Request, userID int64, email string) {
 	if s.cfg.EmailVerification {
 		if err := s.sendVerification(r.Context(), userID, email); err != nil {
-			internal(w, r, err)
+			slog.Error("send verification email failed", "err", err)
+			fail(w, http.StatusBadGateway, "email_send_failed")
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"verificationRequired": true})
@@ -387,8 +397,8 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request, _ *User) {
 	if !decodeLimit(w, r, &q, maxAuthBody) {
 		return
 	}
-	email := strings.ToLower(strings.TrimSpace(q.Email))
-	if len(email) > 254 || len(q.Password) > 1024 {
+	email, ok := normalizeEmail(q.Email)
+	if !ok || len(q.Password) > 1024 {
 		fail(w, http.StatusUnauthorized, "invalid_credentials")
 		return
 	}
@@ -472,6 +482,10 @@ func (s *Server) handleMe(w http.ResponseWriter, _ *http.Request, u *User) {
 // --- e-mail confirmation (off unless EMAIL_VERIFICATION=true) ---
 
 func (s *Server) sendVerification(ctx context.Context, userID int64, email string) error {
+	if _, err := s.db.Exec(ctx,
+		"DELETE FROM email_tokens WHERE user_id = $1 AND purpose = 'verify' AND used_at IS NULL", userID); err != nil {
+		return err
+	}
 	token := randomToken()
 	key := sha256.Sum256([]byte(token))
 	if _, err := s.db.Exec(ctx, `INSERT INTO email_tokens (token_hash, user_id, purpose, expires_at) VALUES ($1, $2, 'verify', now() + interval '2 days')`,
@@ -479,8 +493,196 @@ func (s *Server) sendVerification(ctx context.Context, userID int64, email strin
 		return err
 	}
 	link := strings.TrimRight(s.cfg.PublicURL, "/") + "/verify?token=" + token
-	return s.mailer.Send(ctx, email, "Подтверждение адреса электронной почты",
-		"Для подтверждения адреса перейдите по ссылке: "+link)
+	body := "Здравствуйте!\n\n" +
+		"Для подтверждения адреса электронной почты перейдите по ссылке:\n" + link + "\n\n" +
+		"Ссылка действует 2 дня. Если вы не регистрировались на сайте, просто проигнорируйте это письмо."
+	return s.mailer.Send(ctx, email, "Подтверждение адреса электронной почты", body)
+}
+
+func (s *Server) handleResendVerification(w http.ResponseWriter, r *http.Request, _ *User) {
+	var q struct{ Email string }
+	if !decodeLimit(w, r, &q, maxAuthBody) {
+		return
+	}
+	email, ok := normalizeEmail(q.Email)
+	if !ok {
+		fail(w, http.StatusBadRequest, "invalid_email")
+		return
+	}
+	ip := s.clientIP(r)
+	if !s.limiter.allow("verify-resend:"+ip, time.Second) {
+		fail(w, http.StatusTooManyRequests, "rate_limited")
+		return
+	}
+	if ok, wait := s.authWindows.allow("verify-resend:"+ip, 20, 10*time.Minute); !ok {
+		failTooMany(w, wait)
+		return
+	}
+	// The same cooldown protects one address across verification resent and
+	// password-reset requests, so alternating endpoints cannot spam it.
+	if !s.limiter.allow("mail:"+email, 2*time.Minute) {
+		fail(w, http.StatusTooManyRequests, "rate_limited")
+		return
+	}
+	var userID int64
+	err := s.db.QueryRow(r.Context(),
+		`SELECT id FROM users WHERE email = $1 AND is_active AND email_verified_at IS NULL`, email).Scan(&userID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+		return
+	}
+	if err != nil {
+		internal(w, r, err)
+		return
+	}
+	if err := s.sendVerification(r.Context(), userID, email); err != nil {
+		slog.Error("resend verification email failed", "err", err)
+		fail(w, http.StatusBadGateway, "email_send_failed")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (s *Server) sendPasswordReset(ctx context.Context, userID int64, email string) error {
+	if _, err := s.db.Exec(ctx,
+		"DELETE FROM email_tokens WHERE user_id = $1 AND purpose = 'reset' AND used_at IS NULL", userID); err != nil {
+		return err
+	}
+	token := randomToken()
+	key := sha256.Sum256([]byte(token))
+	if _, err := s.db.Exec(ctx, `INSERT INTO email_tokens (token_hash, user_id, purpose, expires_at) VALUES ($1, $2, 'reset', now() + interval '1 hour')`,
+		key[:], userID); err != nil {
+		return err
+	}
+	link := strings.TrimRight(s.cfg.PublicURL, "/") + "/reset-password?token=" + token
+	body := "Здравствуйте!\n\n" +
+		"Для смены пароля перейдите по ссылке:\n" + link + "\n\n" +
+		"Ссылка действует 1 час. Если вы не запрашивали сброс пароля, просто проигнорируйте это письмо."
+	return s.mailer.Send(ctx, email, "Сброс пароля", body)
+}
+
+func (s *Server) handleForgotPassword(w http.ResponseWriter, r *http.Request, _ *User) {
+	var q struct{ Email string }
+	if !decodeLimit(w, r, &q, maxAuthBody) {
+		return
+	}
+	email, ok := normalizeEmail(q.Email)
+	if !ok {
+		fail(w, http.StatusBadRequest, "invalid_email")
+		return
+	}
+	ip := s.clientIP(r)
+	if !s.limiter.allow("forgot-password:"+ip, time.Second) {
+		fail(w, http.StatusTooManyRequests, "rate_limited")
+		return
+	}
+	if ok, wait := s.authWindows.allow("forgot-password:"+ip, 20, 10*time.Minute); !ok {
+		failTooMany(w, wait)
+		return
+	}
+	// Keep the response identical for existing and unknown addresses; a repeat
+	// request for the same address within the cooldown is accepted but not sent.
+	if !s.limiter.allow("mail:"+email, 2*time.Minute) {
+		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+		return
+	}
+	var userID int64
+	err := s.db.QueryRow(r.Context(),
+		"SELECT id FROM users WHERE email = $1 AND is_active", email).Scan(&userID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+		return
+	}
+	if err != nil {
+		internal(w, r, err)
+		return
+	}
+	if err := s.sendPasswordReset(r.Context(), userID, email); err != nil {
+		slog.Error("send password reset email failed", "err", err)
+		fail(w, http.StatusBadGateway, "email_send_failed")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (s *Server) handlePasswordReset(w http.ResponseWriter, r *http.Request, _ *User) {
+	var q struct {
+		Token       string `json:"token"`
+		NewPassword string `json:"newPassword"`
+	}
+	if !decodeLimit(w, r, &q, maxAuthBody) {
+		return
+	}
+	if q.Token == "" {
+		fail(w, http.StatusBadRequest, "invalid_token")
+		return
+	}
+	if !validPassword(q.NewPassword) {
+		fail(w, http.StatusBadRequest, "weak_password")
+		return
+	}
+	ip := s.clientIP(r)
+	if !s.limiter.allow("password-reset:"+ip, time.Second) {
+		fail(w, http.StatusTooManyRequests, "rate_limited")
+		return
+	}
+	if ok, wait := s.authWindows.allow("password-reset:"+ip, 30, 10*time.Minute); !ok {
+		failTooMany(w, wait)
+		return
+	}
+	key := sha256.Sum256([]byte(q.Token))
+	ctx := r.Context()
+	tx, err := s.db.Begin(ctx)
+	if err != nil {
+		internal(w, r, err)
+		return
+	}
+	defer tx.Rollback(ctx)
+	var userID int64
+	var email string
+	err = tx.QueryRow(ctx,
+		`SELECT t.user_id, COALESCE(u.email, '')
+		 FROM email_tokens t JOIN users u ON u.id = t.user_id
+		 WHERE t.token_hash = $1 AND t.purpose = 'reset' AND t.used_at IS NULL
+		   AND t.expires_at > now() AND u.is_active
+		 FOR UPDATE OF t`, key[:]).Scan(&userID, &email)
+	if errors.Is(err, pgx.ErrNoRows) {
+		fail(w, http.StatusBadRequest, "invalid_token")
+		return
+	}
+	if err != nil {
+		internal(w, r, err)
+		return
+	}
+	newHash, err := s.hashPassword(q.NewPassword)
+	if err != nil {
+		internal(w, r, err)
+		return
+	}
+	if _, err := tx.Exec(ctx,
+		`UPDATE users SET password_hash = $2, email_verified_at = COALESCE(email_verified_at, now()) WHERE id = $1`,
+		userID, newHash); err != nil {
+		internal(w, r, err)
+		return
+	}
+	if _, err := tx.Exec(ctx,
+		"UPDATE email_tokens SET used_at = now() WHERE user_id = $1 AND purpose = 'reset' AND used_at IS NULL", userID); err != nil {
+		internal(w, r, err)
+		return
+	}
+	if _, err := tx.Exec(ctx, "DELETE FROM sessions WHERE user_id = $1", userID); err != nil {
+		internal(w, r, err)
+		return
+	}
+	if err := tx.Commit(ctx); err != nil {
+		internal(w, r, err)
+		return
+	}
+	s.sessions.clear()
+	if email != "" {
+		s.loginFails.reset("account:" + email)
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
 func (s *Server) handleVerifyEmail(w http.ResponseWriter, r *http.Request, _ *User) {
