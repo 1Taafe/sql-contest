@@ -32,7 +32,7 @@ export default function ProctorStoragePanel() {
       <Typography variant="h5">{t('status.proctorStorage')}</Typography>
       <Paper variant="outlined" sx={{ p: 2, mt: 1 }}>
         {q.isLoading && !q.data ? (
-          <Loading />
+          <Loading inline />
         ) : q.error || !q.data ? (
           <Alert severity="error">{errorText(t, q.error)}</Alert>
         ) : (
@@ -51,14 +51,14 @@ export default function ProctorStoragePanel() {
                   {formatBytes(q.data.bytes)}
                 </Typography>
                 <Typography variant="body2" color="text.secondary">
-                  {t('proctor.snapshots')}: {q.data.snapshots}
+                  {t('proctor.snapshots')}: {q.data.snapshots} · {t('proctor.videos')}: {q.data.videos}
                 </Typography>
               </Box>
               <Button
                 color="error"
                 variant="outlined"
                 startIcon={<DeleteSweepIcon />}
-                disabled={q.data.snapshots === 0 || clear.isPending}
+                disabled={q.data.snapshots + q.data.videos === 0 || clear.isPending}
                 onClick={() => window.confirm(t('proctor.clearAllGlobalConfirm')) && clear.mutate()}
               >
                 {t('proctor.clearAll')}
@@ -76,6 +76,7 @@ export default function ProctorStoragePanel() {
                       <TableCell>{t('proctor.participant')}</TableCell>
                       <TableCell>{t('proctor.group')}</TableCell>
                       <TableCell align="right">{t('proctor.snapshots')}</TableCell>
+                      <TableCell align="right">{t('proctor.videos')}</TableCell>
                       <TableCell align="right">{t('proctor.size')}</TableCell>
                     </TableRow>
                   </TableHead>
@@ -85,6 +86,7 @@ export default function ProctorStoragePanel() {
                         <TableCell>{u.userName}</TableCell>
                         <TableCell>{u.group}</TableCell>
                         <TableCell align="right">{u.snapshots}</TableCell>
+                        <TableCell align="right">{u.videos}</TableCell>
                         <TableCell align="right" sx={{ whiteSpace: 'nowrap' }}>
                           {formatBytes(u.bytes)}
                         </TableCell>

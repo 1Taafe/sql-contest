@@ -46,6 +46,7 @@ export default function ContestPage() {
     Number(id) || 0,
     isParticipant && !!contest && !blocked && contest.proctoringEnabled && state === 'running',
     contest?.proctoringIntervalSec ?? 25,
+    contest?.proctoringMode ?? 'snapshots',
   )
 
   // Load the tasks the moment the contest starts.
@@ -218,14 +219,18 @@ export default function ContestPage() {
 
       {current === 'tasks' &&
         (isParticipant && contest.proctoringEnabled && state === 'running' && !proctor.active ? (
-          <ProctorGate proctor={proctor} consentKey={`proctor-consent:${user?.id}:${contest.id}`} />
+          <ProctorGate
+            proctor={proctor}
+            consentKey={`proctor-consent:${user?.id}:${contest.id}:${contest.proctoringMode}`}
+            mode={contest.proctoringMode}
+          />
         ) : tasks ? (
           <Stack spacing={2}>
             {isParticipant && contest.proctoringEnabled && state === 'running' && proctor.active && (
               <Alert severity={proctor.errorCode ? 'warning' : 'info'} variant="outlined">
                 {proctor.errorCode
                   ? t(`errors.${proctor.errorCode}`, { defaultValue: t('errors.unknown', { code: proctor.errorCode }) })
-                  : t('proctor.activeNotice')}
+                  : t(contest.proctoringMode === 'video' ? 'proctor.activeNoticeVideo' : 'proctor.activeNotice')}
               </Alert>
             )}
             <Tasks contest={contest} tasks={tasks} schema={schema} canSubmit={canSubmit} state={state} />

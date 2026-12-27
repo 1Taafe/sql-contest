@@ -135,7 +135,7 @@ export default function VariantsDialog({ contest, onClose }: { contest: Contest;
         {q.error ? (
           <Alert severity="error">{errorText(t, q.error)}</Alert>
         ) : q.isLoading || !q.data ? (
-          <Loading />
+          <Loading inline />
         ) : (
           <Stack spacing={3}>
             <Alert severity="info">{t('variants.hint')}</Alert>

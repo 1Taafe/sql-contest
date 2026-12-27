@@ -10,7 +10,7 @@ import DeleteIcon from '@mui/icons-material/Delete'
 import ListAltIcon from '@mui/icons-material/ListAlt'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
-import { api, get, type Contest, type ContestKind, type DbSchema } from '../api'
+import { api, get, type Contest, type ContestKind, type DbSchema, type ProctorMode } from '../api'
 import { contestState, errorText, toLocalInput, useFormat, useNotify, useNow } from '../util'
 import { Loading } from '../App'
 import PageHeader from '../components/PageHeader'
@@ -35,6 +35,7 @@ export function ContestDialog({ contest, kind: initialKind = 'olympiad', onClose
   const [attempts, setAttempts] = useState(contest?.maxAttempts ? String(contest.maxAttempts) : '')
   const [variantsEnabled, setVariantsEnabled] = useState(contest?.variantsEnabled ?? false)
   const [proctoringEnabled, setProctoringEnabled] = useState(contest?.proctoringEnabled ?? false)
+  const [proctorMode, setProctorMode] = useState<ProctorMode>(contest?.proctoringMode ?? 'snapshots')
   const [proctorInterval, setProctorInterval] = useState(String(contest?.proctoringIntervalSec ?? 25))
   const [dynamicScoring, setDynamicScoring] = useState(contest?.dynamicScoring ?? false)
   const [dynamicRates, setDynamicRates] = useState<string[]>(() =>
@@ -46,7 +47,8 @@ export function ContestDialog({ contest, kind: initialKind = 'olympiad', onClose
   const attemptsNum = Number(attempts)
   const validAttempts = kind !== 'exam' || attempts.trim() === '' || (Number.isInteger(attemptsNum) && attemptsNum >= 1 && attemptsNum <= 1000)
   const intervalNum = Number(proctorInterval)
-  const validProctorInterval = !proctoringEnabled || (proctorInterval.trim() !== '' && Number.isInteger(intervalNum) && intervalNum >= 5 && intervalNum <= 300)
+  const validProctorInterval = !proctoringEnabled || proctorMode === 'video' ||
+    (proctorInterval.trim() !== '' && Number.isInteger(intervalNum) && intervalNum >= 5 && intervalNum <= 300)
   const parsedRates = dynamicRates.map(Number)
   const validRates =
     parsedRates.length === 4 &&
@@ -60,6 +62,7 @@ export function ContestDialog({ contest, kind: initialKind = 'olympiad', onClose
         maxAttempts: kind === 'exam' && attempts.trim() ? attemptsNum : null,
         variantsEnabled: kind === 'exam' && variantsEnabled,
         proctoringEnabled,
+        proctoringMode: proctoringEnabled ? proctorMode : 'snapshots',
         proctoringIntervalSec: Number.isInteger(intervalNum) && intervalNum >= 5 && intervalNum <= 300 ? intervalNum : 25,
         dynamicScoring,
         dynamicRates: dynamicScoring ? ratesForSave : contest?.dynamicRates?.length === 4 ? contest.dynamicRates : [100, 80, 60, 50],
@@ -160,6 +163,18 @@ export function ContestDialog({ contest, kind: initialKind = 'olympiad', onClose
             label={t('admin.proctoringEnabled')}
           />
           {proctoringEnabled && (
+            <TextField
+              select
+              label={t('admin.proctoringMode')}
+              value={proctorMode}
+              onChange={(e) => setProctorMode(e.target.value as ProctorMode)}
+              helperText={t(`admin.proctoringModeHint.${proctorMode}`)}
+            >
+              <MenuItem value="snapshots">{t('admin.proctoringModeSnapshots')}</MenuItem>
+              <MenuItem value="video">{t('admin.proctoringModeVideo')}</MenuItem>
+            </TextField>
+          )}
+          {proctoringEnabled && proctorMode === 'snapshots' && (
             <TextField
               label={t('admin.proctoringInterval')}
               type="number"
@@ -279,7 +294,14 @@ export default function Contests({ kind }: { kind: ContestKind }) {
                     <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap' }}>
                       <Chip size="small" label={t(`admin.states.${contestState(c, now)}`)} color={contestState(c, now) === 'running' ? 'success' : 'default'} />
                       {c.variantsEnabled && <Chip size="small" color="secondary" variant="outlined" label={t('admin.variantsBadge')} />}
-                      {c.proctoringEnabled && <Chip size="small" color="warning" variant="outlined" label={t('admin.proctoringBadge')} />}
+                      {c.proctoringEnabled && (
+                        <Chip
+                          size="small"
+                          color="warning"
+                          variant="outlined"
+                          label={t(c.proctoringMode === 'video' ? 'admin.proctoringBadgeVideo' : 'admin.proctoringBadge')}
+                        />
+                      )}
                       {c.dynamicScoring && <Chip size="small" color="info" variant="outlined" label={t('admin.dynamicScoringBadge')} />}
                       {!c.isPublished && <Chip size="small" variant="outlined" label={t('contest.draft')} />}
                     </Stack>

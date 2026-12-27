@@ -1,7 +1,7 @@
 import { Component, lazy, Suspense, useEffect, useState, type ReactNode } from 'react'
 import { Link as RouterLink, Navigate, Outlet, Route, Routes, useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 import {
-  Alert, AppBar, Box, Button, CircularProgress, Container, Divider, IconButton, ListItemIcon, ListItemText, Menu, MenuItem, Toolbar, Tooltip,
+  Alert, AppBar, Box, Button, Container, Divider, IconButton, ListItemIcon, ListItemText, Menu, MenuItem, Toolbar, Tooltip,
   Typography,
 } from '@mui/material'
 import { useColorScheme } from '@mui/material/styles'
@@ -22,6 +22,7 @@ import { useMe, useNotify, useRefreshMe, userName } from './util'
 import ChangePasswordDialog from './components/ChangePasswordDialog'
 import AppearanceDialog from './components/AppearanceDialog'
 import Footer from './components/Footer'
+import SchemaLoader from './components/SchemaLoader'
 import ProctorAlertsBell from './components/ProctorAlertsBell'
 import Home from './pages/Home'
 import { GoogleFinish, ForgotPassword, Invite, Login, Register, ResetPassword, Verify } from './pages/Auth'
@@ -38,10 +39,19 @@ const AdminReports = lazy(() => import('./admin/Reports'))
 const AdminStatus = lazy(() => import('./admin/Status'))
 const ReportError = lazy(() => import('./pages/ReportError'))
 const Privacy = lazy(() => import('./pages/Privacy'))
+const Changelog = lazy(() => import('./pages/Changelog'))
 
-export const Loading = () => (
-  <Box sx={{ display: 'flex', justifyContent: 'center', py: 8 }}>
-    <CircularProgress />
+export const Loading = ({ inline = false }: { inline?: boolean }) => (
+  <Box
+    sx={{
+      display: 'flex',
+      alignItems: 'center',
+      justifyContent: 'center',
+      py: inline ? 3 : 4,
+      ...(inline ? {} : { minHeight: { xs: 'calc(100dvh - 170px)', sm: 'calc(100dvh - 180px)' } }),
+    }}
+  >
+    <SchemaLoader />
   </Box>
 )
 
@@ -427,6 +437,7 @@ export default function App() {
         <Route path="/google" element={<GoogleFinish />} />
         <Route path="/report" element={<ReportError />} />
         <Route path="/privacy" element={<Privacy />} />
+        <Route path="/changelog" element={<Changelog />} />
         <Route path="/contests/:id/:tab?" element={<ContestPage />} />
         <Route path="/admin/schemas" element={<AdminOnly><AdminSchemas /></AdminOnly>} />
         <Route path="/admin/contests" element={<AdminOnly><AdminContests kind="olympiad" /></AdminOnly>} />

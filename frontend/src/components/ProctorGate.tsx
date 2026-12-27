@@ -3,16 +3,21 @@ import { Alert, AlertTitle, Box, Button, Checkbox, FormControlLabel, Stack, Typo
 import ScreenShareIcon from '@mui/icons-material/ScreenShare'
 import { useTranslation } from 'react-i18next'
 import type { ProctorController } from '../proctor'
+import type { ProctorMode } from '../api'
 import { readStored, writeStored } from '../util'
 
 /** Mandatory consent screen shown before a proctored contest opens its tasks. */
-export default function ProctorGate({ proctor, consentKey }: {
+export default function ProctorGate({ proctor, consentKey, mode = 'snapshots' }: {
   proctor: ProctorController
   consentKey: string
+  mode?: ProctorMode
 }) {
   const { t } = useTranslation()
   const [consent, setConsent] = useState(false)
-  const supported = typeof navigator !== 'undefined' && !!navigator.mediaDevices?.getDisplayMedia
+  const videoUnsupported = mode === 'video' && (
+    typeof MediaRecorder === 'undefined' || typeof HTMLCanvasElement.prototype.captureStream !== 'function'
+  )
+  const supported = typeof navigator !== 'undefined' && !!navigator.mediaDevices?.getDisplayMedia && !videoUnsupported
   const requesting = proctor.phase === 'requesting'
 
   useEffect(() => {
@@ -40,7 +45,7 @@ export default function ProctorGate({ proctor, consentKey }: {
       <Alert severity="warning">
         <AlertTitle>{t('proctor.consentTitle')}</AlertTitle>
         <Typography variant="body2" sx={{ mb: 1 }}>
-          {t('proctor.consentIntro')}
+          {t(mode === 'video' ? 'proctor.consentIntroVideo' : 'proctor.consentIntro')}
         </Typography>
         <Box component="ul" sx={{ pl: 2.5, my: 1 }}>
           <Typography component="li" variant="body2" sx={{ mb: 0.5 }}>

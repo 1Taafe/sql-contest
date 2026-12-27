@@ -228,7 +228,7 @@ export function ArchivePicker({ contest, contests, selected = [], onClose, onFix
                 {list.error ? (
                   <Alert severity="error">{errorText(t, list.error)}</Alert>
                 ) : list.isLoading ? (
-                  <Loading />
+                  <Loading inline />
                 ) : (
                   <TableContainer sx={{ maxHeight: '50vh' }}>
                     <Table size="small" stickyHeader>
@@ -316,7 +316,7 @@ function ArchiveViewDialog({ id, onAdd, onClose }: { id: number; onAdd: () => vo
         {q.error ? (
           <Alert severity="error">{errorText(t, q.error)}</Alert>
         ) : !a ? (
-          <Loading />
+          <Loading inline />
         ) : (
           <Stack spacing={2}>
             <Stack direction="row" spacing={1} sx={{ alignItems: 'center', flexWrap: 'wrap' }}>

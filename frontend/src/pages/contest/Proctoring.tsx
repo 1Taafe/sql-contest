@@ -7,7 +7,7 @@ import DeleteSweepIcon from '@mui/icons-material/DeleteSweep'
 import VisibilityIcon from '@mui/icons-material/Visibility'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
-import { api, get, type ProctorOverview, type ProctorSession, type ProctorSessionDetail } from '../../api'
+import { api, get, type ProctorMode, type ProctorOverview, type ProctorSession, type ProctorSessionDetail } from '../../api'
 import { errorText, formatBytes, useFormat, useMe, useNotify } from '../../util'
 import { Loading } from '../../App'
 
@@ -18,10 +18,16 @@ function StatusChip({ status }: { status: ProctorSession['status'] }) {
   return <Chip size="small" color={color} label={label} />
 }
 
-function SessionDetail({ contestId, sessionId, live, onBack }: {
+function formatDuration(ms: number) {
+  const total = Math.max(0, Math.round(ms / 1000))
+  return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, '0')}`
+}
+
+function SessionDetail({ contestId, sessionId, live, mode, onBack }: {
   contestId: number
   sessionId: number
   live: boolean
+  mode: ProctorMode
   onBack: () => void
 }) {
   const { t } = useTranslation()
@@ -36,7 +42,7 @@ function SessionDetail({ contestId, sessionId, live, onBack }: {
   if (q.isLoading && !q.data) return <Loading />
   if (q.error && !q.data) return <Alert severity="error">{errorText(t, q.error)}</Alert>
   if (!q.data) return null
-  const { session, events, snapshots } = q.data
+  const { session, events, snapshots, videos } = q.data
   const selected = snapshots.find((s) => s.id === pickedId) ?? snapshots[0]
 
   return (
@@ -64,8 +70,13 @@ function SessionDetail({ contestId, sessionId, live, onBack }: {
           <Typography variant="body2">
             {t('proctor.snapshots')}: <strong>{session.snapshotCount}</strong>
           </Typography>
+          {videos.length > 0 && (
+            <Typography variant="body2">
+              {t('proctor.videos')}: <strong>{session.videoCount}</strong>
+            </Typography>
+          )}
           <Typography variant="body2">
-            {t('proctor.takenSpace')}: <strong>{formatBytes(session.snapshotBytes)}</strong>
+            {t('proctor.takenSpace')}: <strong>{formatBytes(session.snapshotBytes + session.videoBytes)}</strong>
           </Typography>
           <Typography variant="body2" color={session.stopCount > 0 ? 'error.main' : undefined}>
             {t('proctor.stops')}: <strong>{session.stopCount}</strong>
@@ -78,69 +89,124 @@ function SessionDetail({ contestId, sessionId, live, onBack }: {
         </Stack>
       </Paper>
 
-      <Box>
-        <Typography variant="h6" sx={{ mb: 1 }}>
-          {t('proctor.snapshotsTitle')}
-        </Typography>
-        {snapshots.length === 0 || !selected ? (
-          <Alert severity="info">{t('proctor.noSnapshots')}</Alert>
-        ) : (
-          <Stack spacing={1}>
-            <Paper variant="outlined" sx={{ p: 1, bgcolor: 'grey.900', display: 'flex', justifyContent: 'center' }}>
-              <Box
-                component="img"
-                src={selected.url}
-                alt={fmt.dateTimeSec(selected.createdAt)}
-                sx={{ maxWidth: '100%', maxHeight: 520, objectFit: 'contain', borderRadius: 1, display: 'block' }}
-              />
-            </Paper>
-            <Stack direction="row" spacing={1} sx={{ alignItems: 'center', flexWrap: 'wrap' }}>
-              <Typography variant="body2" color="text.secondary">
-                {fmt.dateTimeSec(selected.createdAt)} · {t('proctor.snapshotMeta', {
-                  width: selected.width,
-                  height: selected.height,
-                  kb: Math.max(1, Math.round(selected.bytes / 1024)),
-                })}
-              </Typography>
-              {snapshots[0] && selected.id !== snapshots[0].id && (
-                <Button size="small" onClick={() => setPickedId(null)}>
-                  {t('proctor.showLatest')}
-                </Button>
+      {mode === 'video' ? (
+        <>
+          <Box>
+            <Typography variant="h6" sx={{ mb: 1 }}>
+              {t('proctor.liveFrameTitle')}
+            </Typography>
+            {session.thumbnailUrl ? (
+              <Paper variant="outlined" sx={{ p: 1, bgcolor: 'grey.900', display: 'flex', justifyContent: 'center' }}>
+                <Box
+                  component="img"
+                  src={session.thumbnailUrl}
+                  alt={t('proctor.liveFrameTitle')}
+                  sx={{ maxWidth: '100%', maxHeight: 520, objectFit: 'contain', borderRadius: 1, display: 'block' }}
+                />
+              </Paper>
+            ) : (
+              <Alert severity="info">{t('proctor.noLiveFrame')}</Alert>
+            )}
+          </Box>
+          <Box>
+            <Typography variant="h6" sx={{ mb: 1 }}>
+              {t('proctor.videosTitle')}
+            </Typography>
+            {videos.length === 0 ? (
+              <Alert severity="info">{t('proctor.noVideos')}</Alert>
+            ) : (
+              <Stack spacing={2}>
+                {videos.map((video) => (
+                  <Paper key={video.id} variant="outlined" sx={{ p: 1 }}>
+                    <Box
+                      component="video"
+                      key={`${video.id}-${video.processed ? 'done' : video.endedAt ?? 'live'}`}
+                      src={video.url}
+                      controls
+                      preload="metadata"
+                      sx={{ width: '100%', maxHeight: 520, bgcolor: 'grey.900', borderRadius: 1, display: 'block' }}
+                    />
+                    <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>
+                      {fmt.dateTimeSec(video.startedAt)}
+                      {' · '}
+                      {formatDuration(video.durationMs)}
+                      {' · '}
+                      {formatBytes(video.bytes)}
+                      {video.width > 0 && video.height > 0 && ` · ${video.width}×${video.height}`}
+                      {!video.endedAt && ` · ${t('proctor.recordingNow')}`}
+                      {video.endedAt && !video.processed && ` · ${t('proctor.processing')}`}
+                    </Typography>
+                  </Paper>
+                ))}
+              </Stack>
+            )}
+          </Box>
+        </>
+      ) : (
+        <Box>
+          <Typography variant="h6" sx={{ mb: 1 }}>
+            {t('proctor.snapshotsTitle')}
+          </Typography>
+          {snapshots.length === 0 || !selected ? (
+            <Alert severity="info">{t('proctor.noSnapshots')}</Alert>
+          ) : (
+            <Stack spacing={1}>
+              <Paper variant="outlined" sx={{ p: 1, bgcolor: 'grey.900', display: 'flex', justifyContent: 'center' }}>
+                <Box
+                  component="img"
+                  src={selected.url}
+                  alt={fmt.dateTimeSec(selected.createdAt)}
+                  sx={{ maxWidth: '100%', maxHeight: 520, objectFit: 'contain', borderRadius: 1, display: 'block' }}
+                />
+              </Paper>
+              <Stack direction="row" spacing={1} sx={{ alignItems: 'center', flexWrap: 'wrap' }}>
+                <Typography variant="body2" color="text.secondary">
+                  {fmt.dateTimeSec(selected.createdAt)} · {t('proctor.snapshotMeta', {
+                    width: selected.width,
+                    height: selected.height,
+                    kb: Math.max(1, Math.round(selected.bytes / 1024)),
+                  })}
+                </Typography>
+                {snapshots[0] && selected.id !== snapshots[0].id && (
+                  <Button size="small" onClick={() => setPickedId(null)}>
+                    {t('proctor.showLatest')}
+                  </Button>
+                )}
+              </Stack>
+              <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap', pb: 0.5 }}>
+                {snapshots.slice(0, visible).map((s) => (
+                  <Box
+                    key={s.id}
+                    component="button"
+                    type="button"
+                    onClick={() => setPickedId(s.id)}
+                    title={fmt.dateTimeSec(s.createdAt)}
+                    sx={{
+                      p: 0, flex: '0 0 auto', cursor: 'pointer', bgcolor: 'transparent', overflow: 'hidden', borderRadius: 1,
+                      border: 2, borderColor: s.id === selected.id ? 'primary.main' : 'divider',
+                    }}
+                  >
+                    <Box
+                      component="img"
+                      src={s.url}
+                      alt={fmt.dateTimeSec(s.createdAt)}
+                      loading="lazy"
+                      sx={{ width: 120, height: 72, objectFit: 'cover', display: 'block' }}
+                    />
+                  </Box>
+                ))}
+              </Box>
+              {snapshots.length > visible && (
+                <Box>
+                  <Button size="small" onClick={() => setVisible((v) => v + 120)}>
+                    {t('proctor.showMore')}
+                  </Button>
+                </Box>
               )}
             </Stack>
-            <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap', pb: 0.5 }}>
-              {snapshots.slice(0, visible).map((s) => (
-                <Box
-                  key={s.id}
-                  component="button"
-                  type="button"
-                  onClick={() => setPickedId(s.id)}
-                  title={fmt.dateTimeSec(s.createdAt)}
-                  sx={{
-                    p: 0, flex: '0 0 auto', cursor: 'pointer', bgcolor: 'transparent', overflow: 'hidden', borderRadius: 1,
-                    border: 2, borderColor: s.id === selected.id ? 'primary.main' : 'divider',
-                  }}
-                >
-                  <Box
-                    component="img"
-                    src={s.url}
-                    alt={fmt.dateTimeSec(s.createdAt)}
-                    loading="lazy"
-                    sx={{ width: 120, height: 72, objectFit: 'cover', display: 'block' }}
-                  />
-                </Box>
-              ))}
-            </Box>
-            {snapshots.length > visible && (
-              <Box>
-                <Button size="small" onClick={() => setVisible((v) => v + 120)}>
-                  {t('proctor.showMore')}
-                </Button>
-              </Box>
-            )}
-          </Stack>
-        )}
-      </Box>
+          )}
+        </Box>
+      )}
 
       <Box>
         <Typography variant="h6" sx={{ mb: 1 }}>
@@ -208,7 +274,15 @@ export default function Proctoring({ contestId, live }: { contestId: number; liv
   })
 
   if (selected !== null) {
-    return <SessionDetail contestId={contestId} sessionId={selected} live={live} onBack={() => setSelected(null)} />
+    return (
+      <SessionDetail
+        contestId={contestId}
+        sessionId={selected}
+        live={live}
+        mode={q.data?.contest.proctoringMode ?? 'snapshots'}
+        onBack={() => setSelected(null)}
+      />
+    )
   }
   if (q.isLoading) return <Loading />
   if (q.error || !q.data) return <Alert severity="error">{errorText(t, q.error)}</Alert>
@@ -235,7 +309,9 @@ export default function Proctoring({ contestId, live }: { contestId: number; liv
         </Typography>
         {live && <Chip size="small" color="success" label={t('proctor.live')} />}
         <Typography variant="body2" color="text.secondary">
-          {t('proctor.intervalNote', { seconds: contest.proctoringIntervalSec })}
+          {contest.proctoringMode === 'video'
+            ? t('proctor.videoModeNote')
+            : t('proctor.intervalNote', { seconds: contest.proctoringIntervalSec })}
         </Typography>
       </Stack>
       <Paper variant="outlined" sx={{ p: 2 }}>
@@ -247,6 +323,9 @@ export default function Proctoring({ contestId, live }: { contestId: number; liv
             {t('proctor.snapshots')}: <strong>{storage.snapshots}</strong>
           </Typography>
           <Typography variant="body2">
+            {t('proctor.videos')}: <strong>{storage.videos}</strong>
+          </Typography>
+          <Typography variant="body2">
             {t('proctor.totalSize')}: <strong>{formatBytes(storage.bytes)}</strong>
           </Typography>
           {isAdmin && (
@@ -255,7 +334,7 @@ export default function Proctoring({ contestId, live }: { contestId: number; liv
               color="error"
               variant="outlined"
               startIcon={<DeleteSweepIcon />}
-              disabled={storage.snapshots === 0 || clearAll.isPending}
+              disabled={storage.snapshots + storage.videos === 0 || clearAll.isPending}
               onClick={() => window.confirm(t('proctor.clearAllConfirm')) && clearAll.mutate()}
             >
               {t('proctor.clearAll')}
@@ -271,7 +350,7 @@ export default function Proctoring({ contestId, live }: { contestId: number; liv
               <TableCell>{t('proctor.group')}</TableCell>
               <TableCell>{t('proctor.status')}</TableCell>
               <TableCell>{t('proctor.lastSeen')}</TableCell>
-              <TableCell align="right">{t('proctor.snapshots')}</TableCell>
+              <TableCell align="right">{t(contest.proctoringMode === 'video' ? 'proctor.videos' : 'proctor.snapshots')}</TableCell>
               <TableCell align="right">{t('proctor.size')}</TableCell>
               <TableCell align="right">{t('proctor.stops')}</TableCell>
               <TableCell align="right">{t('proctor.alerts')}</TableCell>
@@ -287,8 +366,8 @@ export default function Proctoring({ contestId, live }: { contestId: number; liv
                   <StatusChip status={s.status} />
                 </TableCell>
                 <TableCell>{fmt.dateTimeSec(s.lastSeenAt)}</TableCell>
-                <TableCell align="right">{s.snapshotCount}</TableCell>
-                <TableCell align="right" sx={{ whiteSpace: 'nowrap' }}>{formatBytes(s.snapshotBytes)}</TableCell>
+                <TableCell align="right">{contest.proctoringMode === 'video' ? s.videoCount : s.snapshotCount}</TableCell>
+                <TableCell align="right" sx={{ whiteSpace: 'nowrap' }}>{formatBytes(s.snapshotBytes + s.videoBytes)}</TableCell>
                 <TableCell align="right">
                   {s.stopCount > 0 ? <Chip size="small" color="warning" label={s.stopCount} /> : 0}
                 </TableCell>

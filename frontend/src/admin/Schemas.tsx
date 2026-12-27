@@ -192,7 +192,7 @@ function SchemaDialog({ id, onClose }: { id: number | null; onClose: () => void 
         }}
       >
         {q.isLoading ? (
-          <Loading />
+          <Loading inline />
         ) : q.error ? (
           <Alert severity="error">{errorText(t, q.error)}</Alert>
         ) : (

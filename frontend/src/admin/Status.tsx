@@ -11,6 +11,7 @@ import { api, ApiError, get, type Dbms, type DbmsStatus, type Limits, type Limit
 import { errorText, useNotify } from '../util'
 import { Loading } from '../App'
 import ProctorRetentionControl from './ProctorRetention'
+import ProctorVideoQualityControl from './ProctorVideoQuality'
 import ProctorStoragePanel from './ProctorStorage'
 
 function Metric({ label, value }: { label: string; value: ReactNode }) {
@@ -280,6 +281,7 @@ export default function Status() {
         </Box>
       </Paper>
       <ProctorRetentionControl state={q.data.proctorRetention} />
+      <ProctorVideoQualityControl state={q.data.proctorVideoQuality} />
       <ProctorStoragePanel />
     </Stack>
   )

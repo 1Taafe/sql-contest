@@ -44,10 +44,12 @@ type Server struct {
 	taskCache  sync.Map // task id -> *taskInfo
 	submitting busySet
 
-	defaultLimits    limits                 // from the environment
-	lim              atomic.Pointer[limits] // in force: the defaults or the ones saved by an administrator
-	limitsSaved      atomic.Bool            // an administrator saved limits (settings table)
-	proctorRetention atomic.Int64           // saved retention days; 0 means the environment default
+	defaultLimits            limits                 // from the environment
+	lim                      atomic.Pointer[limits] // in force: the defaults or the ones saved by an administrator
+	limitsSaved              atomic.Bool            // an administrator saved limits (settings table)
+	proctorRetention         atomic.Int64           // saved retention days; 0 means the environment default
+	proctorVideoQuality      atomic.Value           // saved video quality preset key
+	proctorVideoQualitySaved atomic.Bool            // an administrator saved the video quality
 }
 
 func New(cfg *config.Config, db *pgxpool.Pool, sb *sandbox.Manager, mailer mail.Mailer) *Server {
@@ -61,6 +63,7 @@ func New(cfg *config.Config, db *pgxpool.Pool, sb *sandbox.Manager, mailer mail.
 	}
 	l := s.defaultLimits.clone()
 	s.lim.Store(&l)
+	s.proctorVideoQuality.Store(defaultProctorVideoQuality)
 	return s
 }
 
@@ -124,6 +127,9 @@ func (s *Server) Bootstrap(ctx context.Context) error {
 	if err := s.loadProctorRetention(ctx); err != nil {
 		return fmt.Errorf("proctoring retention: %w", err)
 	}
+	if err := s.loadProctorVideoQuality(ctx); err != nil {
+		return fmt.Errorf("proctoring video quality: %w", err)
+	}
 	if err := s.purgeExpiredProctoring(ctx); err != nil {
 		slog.Warn("proctoring cleanup failed", "err", err)
 	}
@@ -180,9 +186,10 @@ type handler func(w http.ResponseWriter, r *http.Request, u *User)
 func (s *Server) h(access int, fn handler) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPost || r.Method == http.MethodPut || r.Method == http.MethodPatch {
-			// Browsers cannot send JSON cross-site without a CORS preflight,
-			// which together with SameSite cookies rules out CSRF.
-			if !strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") {
+			// Browsers cannot send JSON (or a binary chunk) cross-site without a
+			// CORS preflight, which together with SameSite cookies rules out CSRF.
+			ct := r.Header.Get("Content-Type")
+			if !strings.HasPrefix(ct, "application/json") && !strings.HasPrefix(ct, "application/octet-stream") {
 				fail(w, http.StatusUnsupportedMediaType, "bad_request")
 				return
 			}
@@ -238,16 +245,24 @@ func (s *Server) Handler() http.Handler {
 	api("POST /contests/{id}/proctor/stop", accAuthed, s.handleProctorStop)
 	api("POST /contests/{id}/proctor/heartbeat", accAuthed, s.handleProctorHeartbeat)
 	api("POST /contests/{id}/proctor/snapshots", accAuthed, s.handleProctorSnapshot)
+	api("POST /contests/{id}/proctor/frame", accAuthed, s.handleProctorFrame)
+	api("POST /contests/{id}/proctor/videos", accAuthed, s.handleProctorVideoCreate)
+	api("POST /contests/{id}/proctor/videos/{videoId}/chunk", accAuthed, s.handleProctorVideoChunk)
+	api("POST /contests/{id}/proctor/videos/{videoId}/finish", accAuthed, s.handleProctorVideoFinish)
 	api("GET /contests/{id}/proctor", accStaff, s.handleProctorOverview)
 	api("GET /contests/{id}/proctor/{sessionId}", accStaff, s.handleProctorSession)
+	api("GET /contests/{id}/proctor/{sessionId}/thumbnail", accStaff, s.handleProctorThumbnail)
 	api("POST /contests/{id}/proctor/ack", accStaff, s.handleProctorAck)
 	api("GET /proctor/snapshots/{id}", accStaff, s.handleProctorSnapshotImage)
+	api("GET /proctor/videos/{id}", accStaff, s.handleProctorVideo)
 	api("GET /proctor/alerts", accStaff, s.handleProctorAlerts)
 	api("GET /admin/proctoring/storage", accAdmin, s.handleAdminProctorStorage)
 	api("DELETE /admin/proctoring/snapshots", accAdmin, s.handleAdminProctorClearAll)
 	api("DELETE /admin/contests/{id}/proctor/snapshots", accAdmin, s.handleAdminProctorClearContest)
 	api("PUT /admin/proctoring/retention", accAdmin, s.handleProctorRetentionSave)
 	api("DELETE /admin/proctoring/retention", accAdmin, s.handleProctorRetentionReset)
+	api("PUT /admin/proctoring/video-quality", accAdmin, s.handleProctorVideoQualitySave)
+	api("DELETE /admin/proctoring/video-quality", accAdmin, s.handleProctorVideoQualityReset)
 
 	api("GET /contests/{id}/submissions", accStaff, s.handleSubmissions)
 	api("GET /submissions/{id}", accStaff, s.handleSubmission)

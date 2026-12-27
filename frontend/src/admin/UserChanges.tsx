@@ -72,7 +72,7 @@ export default function UserChanges({ userId }: { userId?: number }) {
     )
   }, [q.data, search])
 
-  if (q.isLoading) return <Loading />
+  if (q.isLoading) return <Loading inline />
   if (q.error) return <Alert severity="error">{errorText(t, q.error)}</Alert>
   if (userId && filtered.length === 0) return <Typography color="text.secondary">{t('users.noChanges')}</Typography>
   const visible = userId ? filtered : filtered.slice(page * pageSize, (page + 1) * pageSize)

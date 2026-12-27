@@ -41,6 +41,7 @@ export const get = <T>(path: string) => api<T>('GET', path)
 
 export type Role = 'participant' | 'observer' | 'admin'
 export type Dbms = 'postgres' | 'oracle'
+export type ProctorMode = 'snapshots' | 'video'
 
 export interface User {
   id: number
@@ -103,6 +104,8 @@ export interface Contest {
   maxAttempts: number | null
   /** Screen capture proctoring is required during the contest. */
   proctoringEnabled: boolean
+  /** Snapshots or low-fps screen video. */
+  proctoringMode: ProctorMode
   /** How often a compressed screen snapshot is taken, seconds. */
   proctoringIntervalSec: number
   /** The exam uses variants: each has its own set of tasks. */
@@ -224,17 +227,20 @@ export interface ProctorSession {
   online: boolean
   snapshotCount: number
   snapshotBytes: number
+  videoCount: number
+  videoBytes: number
   lastSnapshotId?: number
   lastSnapshotAt: string | null
+  thumbnailUrl?: string
   unackAlerts: number
   flags: string[]
 }
 
 export interface ProctorOverview {
-  contest: { id: number; title: string; proctoringEnabled: boolean; proctoringIntervalSec: number }
+  contest: { id: number; title: string; proctoringEnabled: boolean; proctoringMode: ProctorMode; proctoringIntervalSec: number }
   sessions: ProctorSession[]
   unackAlerts: number
-  storage: { snapshots: number; bytes: number }
+  storage: { snapshots: number; snapshotBytes?: number; videos: number; videoBytes?: number; bytes: number }
   staleAfterSec: number
   now: string
 }
@@ -256,10 +262,24 @@ export interface ProctorSnapshot {
   url: string
 }
 
+export interface ProctorVideo {
+  id: number
+  startedAt: string
+  endedAt: string | null
+  durationMs: number
+  bytes: number
+  width: number
+  height: number
+  mime: string
+  processed: boolean
+  url: string
+}
+
 export interface ProctorSessionDetail {
   session: ProctorSession
   events: ProctorEvent[]
   snapshots: ProctorSnapshot[]
+  videos: ProctorVideo[]
   now: string
 }
 
@@ -280,11 +300,13 @@ export interface ProctorStorageUser {
   userName: string
   group: string
   snapshots: number
+  videos: number
   bytes: number
 }
 
 export interface ProctorStorage {
   snapshots: number
+  videos: number
   bytes: number
   users: ProctorStorageUser[]
 }
@@ -598,9 +620,25 @@ export interface ProctorRetention {
   maxDays: number
 }
 
+export interface ProctorVideoPreset {
+  key: string
+  width: number
+  height: number
+  fps: number
+  bitrate: number
+}
+
+export interface ProctorVideoQuality {
+  quality: string
+  defaultQuality: string
+  saved: boolean
+  presets: ProctorVideoPreset[]
+}
+
 export interface SystemStatus extends LimitsState {
   dbms: DbmsStatus[]
   proctorRetention: ProctorRetention
+  proctorVideoQuality: ProctorVideoQuality
   app: {
     goroutines: number
     memoryMb: number

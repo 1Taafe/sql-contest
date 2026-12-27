@@ -203,15 +203,16 @@ type proctorContest struct {
 	StartsAt    time.Time
 	EndsAt      time.Time
 	Enabled     bool
+	Mode        string
 	IntervalSec int
 }
 
 func (s *Server) loadProctorContest(ctx context.Context, id int64) (*proctorContest, error) {
 	c := &proctorContest{}
 	err := s.db.QueryRow(ctx,
-		`SELECT id, title, is_published, starts_at, ends_at, proctoring_enabled, proctoring_interval_sec
+		`SELECT id, title, is_published, starts_at, ends_at, proctoring_enabled, proctoring_mode, proctoring_interval_sec
 		 FROM contests WHERE id = $1`, id).
-		Scan(&c.ID, &c.Title, &c.Published, &c.StartsAt, &c.EndsAt, &c.Enabled, &c.IntervalSec)
+		Scan(&c.ID, &c.Title, &c.Published, &c.StartsAt, &c.EndsAt, &c.Enabled, &c.Mode, &c.IntervalSec)
 	return c, err
 }
 
@@ -338,10 +339,14 @@ func (s *Server) handleProctorStart(w http.ResponseWriter, r *http.Request, u *U
 		internal(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"sessionId": id, "active": true, "intervalSec": c.IntervalSec, "stopCount": stopCount,
+	out := map[string]any{
+		"sessionId": id, "active": true, "mode": c.Mode, "intervalSec": c.IntervalSec, "stopCount": stopCount,
 		"staleAfterSec": int(proctorStaleAfter.Seconds()), "now": time.Now(),
-	})
+	}
+	if c.Mode == "video" {
+		out["video"] = s.currentProctorVideoPreset()
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 func (s *Server) handleProctorStop(w http.ResponseWriter, r *http.Request, u *User) {
@@ -611,8 +616,11 @@ type proctorSessionDTO struct {
 	Online         bool       `json:"online"`
 	SnapshotCount  int        `json:"snapshotCount"`
 	SnapshotBytes  int64      `json:"snapshotBytes"`
+	VideoCount     int        `json:"videoCount"`
+	VideoBytes     int64      `json:"videoBytes"`
 	LastSnapshotID *int64     `json:"lastSnapshotId,omitempty"`
 	LastSnapshotAt *time.Time `json:"lastSnapshotAt"`
+	ThumbnailURL   string     `json:"thumbnailUrl,omitempty"`
 	UnackAlerts    int        `json:"unackAlerts"`
 	Flags          []string   `json:"flags"`
 }
@@ -650,6 +658,8 @@ func (s *Server) handleProctorOverview(w http.ResponseWriter, r *http.Request, _
 		        ps.started_at, ps.last_seen_at, ps.ended_at, ps.stop_count,
 		        (SELECT count(*) FROM proctor_snapshots sn WHERE sn.session_id = ps.id),
 		        COALESCE((SELECT sum(sn.bytes) FROM proctor_snapshots sn WHERE sn.session_id = ps.id), 0),
+		        (SELECT count(*) FROM proctor_videos v WHERE v.session_id = ps.id AND v.bytes > 0),
+		        COALESCE((SELECT sum(v.bytes) FROM proctor_videos v WHERE v.session_id = ps.id AND v.bytes > 0), 0),
 		        (SELECT sn.id FROM proctor_snapshots sn WHERE sn.session_id = ps.id ORDER BY sn.id DESC LIMIT 1),
 		        (SELECT sn.created_at FROM proctor_snapshots sn WHERE sn.session_id = ps.id ORDER BY sn.id DESC LIMIT 1),
 		        (SELECT count(*) FROM proctor_events e WHERE e.session_id = ps.id AND e.kind = 'screen_stopped' AND e.acknowledged_at IS NULL)
@@ -664,19 +674,24 @@ func (s *Server) handleProctorOverview(w http.ResponseWriter, r *http.Request, _
 	list := []proctorSessionDTO{}
 	unackAlerts := 0
 	totalSnapshots := 0
-	totalBytes := int64(0)
+	totalSnapshotBytes := int64(0)
+	totalVideos := 0
+	totalVideoBytes := int64(0)
 	for rows.Next() {
 		var row proctorSessionDTO
 		if err := rows.Scan(&row.ID, &row.ContestID, &row.UserID, &row.UserName, &row.Group,
 			&row.StartedAt, &row.LastSeenAt, &row.EndedAt, &row.StopCount,
-			&row.SnapshotCount, &row.SnapshotBytes, &row.LastSnapshotID, &row.LastSnapshotAt, &row.UnackAlerts); err != nil {
+			&row.SnapshotCount, &row.SnapshotBytes, &row.VideoCount, &row.VideoBytes,
+			&row.LastSnapshotID, &row.LastSnapshotAt, &row.UnackAlerts); err != nil {
 			internal(w, r, err)
 			return
 		}
 		finalizeProctorSession(&row, now)
 		unackAlerts += row.UnackAlerts
 		totalSnapshots += row.SnapshotCount
-		totalBytes += row.SnapshotBytes
+		totalSnapshotBytes += row.SnapshotBytes
+		totalVideos += row.VideoCount
+		totalVideoBytes += row.VideoBytes
 		list = append(list, row)
 	}
 	if err := rows.Err(); err != nil {
@@ -685,10 +700,13 @@ func (s *Server) handleProctorOverview(w http.ResponseWriter, r *http.Request, _
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"contest": map[string]any{
-			"id": id, "title": c.Title, "proctoringEnabled": c.Enabled, "proctoringIntervalSec": c.IntervalSec,
+			"id": id, "title": c.Title, "proctoringEnabled": c.Enabled,
+			"proctoringMode": c.Mode, "proctoringIntervalSec": c.IntervalSec,
 		},
 		"sessions": list, "unackAlerts": unackAlerts, "storage": map[string]any{
-			"snapshots": totalSnapshots, "bytes": totalBytes,
+			"snapshots": totalSnapshots, "snapshotBytes": totalSnapshotBytes,
+			"videos": totalVideos, "videoBytes": totalVideoBytes,
+			"bytes": totalSnapshotBytes + totalVideoBytes,
 		}, "staleAfterSec": int(proctorStaleAfter.Seconds()), "now": now,
 	})
 }
@@ -714,19 +732,24 @@ func (s *Server) handleProctorSession(w http.ResponseWriter, r *http.Request, _ 
 	ctx := r.Context()
 	contestID, sessionID := pathID(r, "id"), pathID(r, "sessionId")
 	var row proctorSessionDTO
+	var thumbnailAt *time.Time
 	err := s.db.QueryRow(ctx,
 		`SELECT ps.id, ps.contest_id, ps.user_id, trim(u.last_name || ' ' || u.first_name || ' ' || u.middle_name), u.study_group,
 		        ps.started_at, ps.last_seen_at, ps.ended_at, ps.stop_count,
 		        (SELECT count(*) FROM proctor_snapshots sn WHERE sn.session_id = ps.id),
 		        COALESCE((SELECT sum(sn.bytes) FROM proctor_snapshots sn WHERE sn.session_id = ps.id), 0),
+		        (SELECT count(*) FROM proctor_videos v WHERE v.session_id = ps.id AND v.bytes > 0),
+		        COALESCE((SELECT sum(v.bytes) FROM proctor_videos v WHERE v.session_id = ps.id AND v.bytes > 0), 0),
 		        (SELECT sn.id FROM proctor_snapshots sn WHERE sn.session_id = ps.id ORDER BY sn.id DESC LIMIT 1),
 		        (SELECT sn.created_at FROM proctor_snapshots sn WHERE sn.session_id = ps.id ORDER BY sn.id DESC LIMIT 1),
+		        ps.thumbnail_at,
 		        (SELECT count(*) FROM proctor_events e WHERE e.session_id = ps.id AND e.kind = 'screen_stopped' AND e.acknowledged_at IS NULL)
 		 FROM proctor_sessions ps JOIN users u ON u.id = ps.user_id
 		 WHERE ps.id = $1 AND ps.contest_id = $2`, sessionID, contestID).
 		Scan(&row.ID, &row.ContestID, &row.UserID, &row.UserName, &row.Group,
 			&row.StartedAt, &row.LastSeenAt, &row.EndedAt, &row.StopCount,
-			&row.SnapshotCount, &row.SnapshotBytes, &row.LastSnapshotID, &row.LastSnapshotAt, &row.UnackAlerts)
+			&row.SnapshotCount, &row.SnapshotBytes, &row.VideoCount, &row.VideoBytes,
+			&row.LastSnapshotID, &row.LastSnapshotAt, &thumbnailAt, &row.UnackAlerts)
 	if errors.Is(err, pgx.ErrNoRows) {
 		fail(w, http.StatusNotFound, "not_found")
 		return
@@ -737,6 +760,10 @@ func (s *Server) handleProctorSession(w http.ResponseWriter, r *http.Request, _ 
 	}
 	now := time.Now()
 	finalizeProctorSession(&row, now)
+	if thumbnailAt != nil {
+		row.ThumbnailURL = "/api/contests/" + itoa(contestID) + "/proctor/" + itoa(sessionID) +
+			"/thumbnail?v=" + strconv.FormatInt(thumbnailAt.UnixNano(), 10)
+	}
 
 	events := []proctorEventDTO{}
 	evRows, err := s.db.Query(ctx,
@@ -784,7 +811,30 @@ func (s *Server) handleProctorSession(w http.ResponseWriter, r *http.Request, _ 
 		internal(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"session": row, "events": events, "snapshots": snapshots, "now": now})
+	videos := []proctorVideoDTO{}
+	vRows, err := s.db.Query(ctx,
+		`SELECT id, started_at, ended_at, duration_ms, bytes, width, height, mime, processed
+		 FROM proctor_videos WHERE session_id = $1 AND bytes > 0 ORDER BY id`, sessionID)
+	if err != nil {
+		internal(w, r, err)
+		return
+	}
+	for vRows.Next() {
+		var v proctorVideoDTO
+		if err := vRows.Scan(&v.ID, &v.StartedAt, &v.EndedAt, &v.DurationMs, &v.Bytes, &v.Width, &v.Height, &v.Mime, &v.Processed); err != nil {
+			vRows.Close()
+			internal(w, r, err)
+			return
+		}
+		v.URL = "/api/proctor/videos/" + itoa(v.ID)
+		videos = append(videos, v)
+	}
+	vRows.Close()
+	if err := vRows.Err(); err != nil {
+		internal(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"session": row, "events": events, "snapshots": snapshots, "videos": videos, "now": now})
 }
 
 func (s *Server) handleProctorAck(w http.ResponseWriter, r *http.Request, _ *User) {
@@ -874,16 +924,24 @@ type proctorStorageUserDTO struct {
 	UserName  string `json:"userName"`
 	Group     string `json:"group"`
 	Snapshots int    `json:"snapshots"`
+	Videos    int    `json:"videos"`
 	Bytes     int64  `json:"bytes"`
 }
 
 func (s *Server) handleAdminProctorStorage(w http.ResponseWriter, r *http.Request, _ *User) {
 	rows, err := s.db.Query(r.Context(),
-		`SELECT sn.user_id, trim(u.last_name || ' ' || u.first_name || ' ' || u.middle_name), u.study_group,
-		        count(*), COALESCE(sum(sn.bytes), 0)
-		 FROM proctor_snapshots sn JOIN users u ON u.id = sn.user_id
-		 GROUP BY sn.user_id, u.last_name, u.first_name, u.middle_name, u.study_group
-		 ORDER BY COALESCE(sum(sn.bytes), 0) DESC, u.last_name, u.first_name, u.middle_name`)
+		`WITH sn AS (
+		   SELECT user_id, count(*) AS n, COALESCE(sum(bytes), 0) AS bytes FROM proctor_snapshots GROUP BY user_id
+		 ), vd AS (
+		   SELECT user_id, count(*) AS n, COALESCE(sum(bytes), 0) AS bytes FROM proctor_videos WHERE bytes > 0 GROUP BY user_id
+		 )
+		 SELECT u.id, trim(u.last_name || ' ' || u.first_name || ' ' || u.middle_name), u.study_group,
+		        COALESCE(sn.n, 0), COALESCE(vd.n, 0), COALESCE(sn.bytes, 0) + COALESCE(vd.bytes, 0) AS total_bytes
+		 FROM users u
+		 LEFT JOIN sn ON sn.user_id = u.id
+		 LEFT JOIN vd ON vd.user_id = u.id
+		 WHERE COALESCE(sn.n, 0) + COALESCE(vd.n, 0) > 0
+		 ORDER BY total_bytes DESC, u.last_name, u.first_name, u.middle_name`)
 	if err != nil {
 		internal(w, r, err)
 		return
@@ -891,14 +949,16 @@ func (s *Server) handleAdminProctorStorage(w http.ResponseWriter, r *http.Reques
 	defer rows.Close()
 	users := []proctorStorageUserDTO{}
 	totalSnapshots := 0
+	totalVideos := 0
 	totalBytes := int64(0)
 	for rows.Next() {
 		var u proctorStorageUserDTO
-		if err := rows.Scan(&u.UserID, &u.UserName, &u.Group, &u.Snapshots, &u.Bytes); err != nil {
+		if err := rows.Scan(&u.UserID, &u.UserName, &u.Group, &u.Snapshots, &u.Videos, &u.Bytes); err != nil {
 			internal(w, r, err)
 			return
 		}
 		totalSnapshots += u.Snapshots
+		totalVideos += u.Videos
 		totalBytes += u.Bytes
 		users = append(users, u)
 	}
@@ -907,15 +967,19 @@ func (s *Server) handleAdminProctorStorage(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"snapshots": totalSnapshots, "bytes": totalBytes, "users": users,
+		"snapshots": totalSnapshots, "videos": totalVideos, "bytes": totalBytes, "users": users,
 	})
 }
 
 func (s *Server) handleAdminProctorClearAll(w http.ResponseWriter, r *http.Request, _ *User) {
 	ctx := r.Context()
-	var count int
-	var bytes int64
-	if err := s.db.QueryRow(ctx, "SELECT count(*), COALESCE(sum(bytes), 0) FROM proctor_snapshots").Scan(&count, &bytes); err != nil {
+	var snapshots, videos int
+	var snapshotBytes, videoBytes int64
+	if err := s.db.QueryRow(ctx, "SELECT count(*), COALESCE(sum(bytes), 0) FROM proctor_snapshots").Scan(&snapshots, &snapshotBytes); err != nil {
+		internal(w, r, err)
+		return
+	}
+	if err := s.db.QueryRow(ctx, "SELECT count(*), COALESCE(sum(bytes), 0) FROM proctor_videos").Scan(&videos, &videoBytes); err != nil {
 		internal(w, r, err)
 		return
 	}
@@ -923,11 +987,21 @@ func (s *Server) handleAdminProctorClearAll(w http.ResponseWriter, r *http.Reque
 		internal(w, r, err)
 		return
 	}
+	if _, err := s.db.Exec(ctx, "DELETE FROM proctor_videos"); err != nil {
+		internal(w, r, err)
+		return
+	}
 	if _, err := s.db.Exec(ctx, "DELETE FROM proctor_snapshots"); err != nil {
 		internal(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"deleted": count, "bytes": bytes})
+	if _, err := s.db.Exec(ctx, "UPDATE proctor_sessions SET thumbnail = NULL, thumbnail_at = NULL"); err != nil {
+		internal(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"deleted": snapshots + videos, "videos": videos, "bytes": snapshotBytes + videoBytes,
+	})
 }
 
 func (s *Server) handleAdminProctorClearContest(w http.ResponseWriter, r *http.Request, _ *User) {
@@ -940,11 +1014,17 @@ func (s *Server) handleAdminProctorClearContest(w http.ResponseWriter, r *http.R
 		internal(w, r, err)
 		return
 	}
-	var count int
-	var bytes int64
+	var snapshots, videos int
+	var snapshotBytes, videoBytes int64
 	if err := s.db.QueryRow(ctx,
 		"SELECT count(*), COALESCE(sum(bytes), 0) FROM proctor_snapshots WHERE contest_id = $1", id).
-		Scan(&count, &bytes); err != nil {
+		Scan(&snapshots, &snapshotBytes); err != nil {
+		internal(w, r, err)
+		return
+	}
+	if err := s.db.QueryRow(ctx,
+		"SELECT count(*), COALESCE(sum(bytes), 0) FROM proctor_videos WHERE contest_id = $1", id).
+		Scan(&videos, &videoBytes); err != nil {
 		internal(w, r, err)
 		return
 	}
@@ -952,11 +1032,21 @@ func (s *Server) handleAdminProctorClearContest(w http.ResponseWriter, r *http.R
 		internal(w, r, err)
 		return
 	}
+	if _, err := s.db.Exec(ctx, "DELETE FROM proctor_videos WHERE contest_id = $1", id); err != nil {
+		internal(w, r, err)
+		return
+	}
 	if _, err := s.db.Exec(ctx, "DELETE FROM proctor_snapshots WHERE contest_id = $1", id); err != nil {
 		internal(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"deleted": count, "bytes": bytes})
+	if _, err := s.db.Exec(ctx, "UPDATE proctor_sessions SET thumbnail = NULL, thumbnail_at = NULL WHERE contest_id = $1", id); err != nil {
+		internal(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"deleted": snapshots + videos, "videos": videos, "bytes": snapshotBytes + videoBytes,
+	})
 }
 
 type proctorAlertDTO struct {
