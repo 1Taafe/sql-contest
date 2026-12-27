@@ -1,7 +1,7 @@
 import { createContext, useCallback, useContext, useMemo, useState, type ReactNode } from 'react'
 
 export type PetId = 'cat' | 'bison'
-export type PetEvent = 'type' | 'run' | 'success' | 'wrong' | 'error'
+export type PetEvent = 'type' | 'run' | 'success' | 'wrong' | 'error' | 'pending'
 
 export interface PetSettings {
   enabled: boolean

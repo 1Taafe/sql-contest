@@ -2,7 +2,7 @@ import { createContext, useContext } from 'react'
 import { createTheme, type PaletteOptions, type Theme } from '@mui/material/styles'
 import type { Localization } from '@mui/material/locale'
 
-export type ColorThemeId = 'teal' | 'graphite' | 'indigo' | 'emerald' | 'classic'
+export type ColorThemeId = 'teal' | 'graphite' | 'indigo' | 'emerald' | 'classic' | 'amber' | 'violet' | 'rose'
 
 interface SchemeColors {
   primary: string
@@ -90,6 +90,45 @@ export const COLOR_THEMES: ColorThemeDef[] = [
       primary: '#90CAF9', primaryDark: '#42A5F5', primaryLight: '#E3F2FD', primaryContrast: '#0D2538',
       secondary: '#CE93D8', secondaryDark: '#AB47BC', secondaryLight: '#F3E5F5', secondaryContrast: '#240B2B',
       background: '#121212', paper: '#1E1E1E', text: '#F2F2F2', textSecondary: '#B0B0B0', divider: '#333333',
+    },
+  },
+  {
+    id: 'amber',
+    light: {
+      primary: '#B45309', primaryDark: '#92400E', primaryLight: '#F59E0B', primaryContrast: '#FFFFFF',
+      secondary: '#1D4ED8', secondaryDark: '#1E3A8A', secondaryLight: '#60A5FA', secondaryContrast: '#FFFFFF',
+      background: '#FBF8F3', paper: '#FFFFFF', text: '#2A2118', textSecondary: '#6B5D4F', divider: '#E9DFD2',
+    },
+    dark: {
+      primary: '#FBBF24', primaryDark: '#F59E0B', primaryLight: '#FDE68A', primaryContrast: '#2A1A00',
+      secondary: '#60A5FA', secondaryDark: '#3B82F6', secondaryLight: '#93C5FD', secondaryContrast: '#071A33',
+      background: '#15110B', paper: '#211A12', text: '#F4EBDD', textSecondary: '#BFAE99', divider: '#3A2E22',
+    },
+  },
+  {
+    id: 'violet',
+    light: {
+      primary: '#6D28D9', primaryDark: '#5B21B6', primaryLight: '#A78BFA', primaryContrast: '#FFFFFF',
+      secondary: '#0F766E', secondaryDark: '#115E59', secondaryLight: '#5EEAD4', secondaryContrast: '#FFFFFF',
+      background: '#F8F7FC', paper: '#FFFFFF', text: '#201A2B', textSecondary: '#625A70', divider: '#E4E0EE',
+    },
+    dark: {
+      primary: '#A78BFA', primaryDark: '#8B5CF6', primaryLight: '#DDD6FE', primaryContrast: '#1B1033',
+      secondary: '#5EEAD4', secondaryDark: '#2DD4BF', secondaryLight: '#99F6E4', secondaryContrast: '#042F2E',
+      background: '#110E18', paper: '#1A1524', text: '#EFE9F8', textSecondary: '#B6ACC7', divider: '#2E2740',
+    },
+  },
+  {
+    id: 'rose',
+    light: {
+      primary: '#BE123C', primaryDark: '#9F1239', primaryLight: '#FB7185', primaryContrast: '#FFFFFF',
+      secondary: '#475569', secondaryDark: '#334155', secondaryLight: '#94A3B8', secondaryContrast: '#FFFFFF',
+      background: '#FBF7F8', paper: '#FFFFFF', text: '#261A1D', textSecondary: '#6A585D', divider: '#EADDE0',
+    },
+    dark: {
+      primary: '#FB7185', primaryDark: '#F43F5E', primaryLight: '#FECDD3', primaryContrast: '#320A14',
+      secondary: '#94A3B8', secondaryDark: '#64748B', secondaryLight: '#CBD5E1', secondaryContrast: '#101923',
+      background: '#151013', paper: '#21181C', text: '#F7E8EC', textSecondary: '#C2AAB1', divider: '#3B2A31',
     },
   },
 ]

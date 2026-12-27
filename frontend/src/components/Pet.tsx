@@ -11,6 +11,109 @@ const float = keyframes`
   50% { transform: translateY(-3px); }
 `
 
+const bubbleIn = keyframes`
+  from { opacity: 0; transform: translateX(8px) scale(.94); }
+  to { opacity: 1; transform: translateX(0) scale(1); }
+`
+
+type PhraseKind = 'praise' | 'encourage' | 'pending' | 'click'
+
+const PHRASES: Record<PetId, Record<PhraseKind, string[]>> = {
+  cat: {
+    praise: [
+      'Мур-мур! Идеально получилось!',
+      'Вот это запрос! Я аж зажмурился от удовольствия.',
+      'Блестяще! Хвост сам закрутился от радости.',
+      'Точно в цель! Я тобой горжусь.',
+      'Мррр… Красота, а не решение!',
+      'Ух ты! Лучше, чем я ожидал!',
+      'Принято! Лапки сами пустились в пляс.',
+      'Отличная работа! Я верил в тебя.',
+      'Мяу! Это было мощно.',
+      'Победа! Ещё один шаг к успеху.',
+      'Браво! Даже усы от восторга дёргаются.',
+      'Супер! Так держать!',
+    ],
+    encourage: [
+      'Не получилось? Ничего страшного, попробуй ещё раз!',
+      'Хм, пока не то… Но я в тебя верю!',
+      'Не расстраивайся, у тебя обязательно получится!',
+      'Ошибка — это просто ещё одна попытка. Вперёд!',
+      'Я всё ещё болею за тебя! Попробуй снова.',
+      'Бывает! Даже я иногда путаю лапы, а потом всё выходит.',
+      'Не сдавайся! У тебя всё получится.',
+      'Почти-почти! Ещё чуть-чуть терпения.',
+      'Спокойно, вдох-выдох — и ещё разок.',
+      'Пусть следующая попытка станет победной!',
+      'Не переживай, я рядом. Ты справишься!',
+      'У каждого мастера были ошибки. Продолжай!',
+    ],
+    pending: [
+      'Отправил на проверку? Буду ждать вместе с тобой.',
+      'Решение ушло жюри. Я скрестил лапки за удачу!',
+      'Принято! Теперь остаётся только немного подождать.',
+      'Пусть проверка будет доброй! Я в тебя верю.',
+      'Отправлено! Мурчу в ожидании результата.',
+    ],
+    click: [
+      'Мур-мур!',
+      'Мяу! Приятно.',
+      'Ещё разок? Мур.',
+      'Фыр-фыр, я не сплю, я думаю!',
+    ],
+  },
+  bison: {
+    praise: [
+      'Здорово! Прямо дух захватывает!',
+      'Вот это да! Настоящая победа!',
+      'Ты справился! Я гордо поднимаю рога.',
+      'Отменно! Так держать!',
+      'Мощно! Я аж притопнул от радости.',
+      'Идеально! Кажется, я стал чуть пушистее от счастья.',
+      'Ух ты! Сделано на отлично.',
+      'Красота! Ты настоящий мастер.',
+      'Блестящий результат! Продолжай в том же духе.',
+      'Победа! Я знал, что у тебя получится.',
+      'Сильно! Настоящий зубр так и должен решать.',
+      'Засчитано! Радостно топаю копытами.',
+    ],
+    encourage: [
+      'Не вышло? Не беда! Настоящие зубры не сдаются.',
+      'Упрямство — наше второе имя. Попробуй ещё раз!',
+      'Ошибка — не приговор. Я верю в тебя!',
+      'Топай дальше, у тебя всё получится!',
+      'Ничего страшного! Даже в степи бывает туман.',
+      'Сделай вдох, расправь плечи — и снова вперёд!',
+      'Не сдавайся, у тебя отличный потенциал!',
+      'Я рядом и поддерживаю. В следующий раз выйдет!',
+      'Не переживай, у тебя ещё будут попытки.',
+      'Вперёд! Я чувствую, что победа близко.',
+      'Споткнулся? Вставай и иди дальше.',
+      'Не всё сразу. Зато потом будет чем гордиться!',
+    ],
+    pending: [
+      'Отправил на проверку? Я подожду вместе с тобой.',
+      'Пусть жюри оценит по достоинству!',
+      'Решение ушло. Гордо жду результата.',
+      'Принято! Теперь немного терпения.',
+      'Надеюсь, проверка будет благосклонной!',
+    ],
+    click: [
+      'Му!',
+      'Хм, щекотно!',
+      'Я не сплю, я охраняю твой запрос.',
+      'Ещё разок — и я совсем разомлею.',
+    ],
+  },
+}
+
+function pickPhrase(pet: PetId, kind: PhraseKind, avoid: string): string {
+  const list = PHRASES[pet][kind]
+  const pool = list.filter((item) => item !== avoid)
+  const from = pool.length > 0 ? pool : list
+  return from[Math.floor(Math.random() * from.length)]
+}
+
 const petCss = `
 .pet-root { transform-box: view-box; }
 .pet-root g, .pet-root path, .pet-root ellipse, .pet-root circle { transform-box: view-box; }
@@ -212,8 +315,14 @@ export default function Pet() {
   const { t } = useTranslation()
   const { enabled, pet } = usePet()
   const [reaction, setReaction] = useState<PetReaction>('idle')
+  const [phrase, setPhrase] = useState<{ text: string; seq: number } | null>(null)
   const reactionRef = useRef<PetReaction>('idle')
   const timer = useRef<number | undefined>(undefined)
+  const phraseTimer = useRef<number | undefined>(undefined)
+  const phraseSeq = useRef(0)
+  const lastPhrase = useRef<Record<PhraseKind, string>>({ praise: '', encourage: '', pending: '', click: '' })
+  const petRef = useRef(pet)
+  petRef.current = pet
 
   const applyReaction = useCallback((next: PetReaction, ms: number) => {
     window.clearTimeout(timer.current)
@@ -227,6 +336,20 @@ export default function Pet() {
     }
   }, [])
 
+  const showPhrase = useCallback((kind: PhraseKind) => {
+    const text = pickPhrase(petRef.current, kind, lastPhrase.current[kind])
+    lastPhrase.current[kind] = text
+    phraseSeq.current += 1
+    setPhrase({ text, seq: phraseSeq.current })
+    window.clearTimeout(phraseTimer.current)
+    phraseTimer.current = window.setTimeout(() => setPhrase(null), 5200)
+  }, [])
+
+  useEffect(() => {
+    window.clearTimeout(phraseTimer.current)
+    setPhrase(null)
+  }, [pet])
+
   useEffect(() => {
     const off = subscribePetEvents((event: PetEvent) => {
       if (event === 'type') {
@@ -234,57 +357,119 @@ export default function Pet() {
         applyReaction('typing', 700)
         return
       }
-      if (event === 'run') applyReaction('running', 1800)
-      else if (event === 'success') applyReaction('happy', 2200)
-      else if (event === 'wrong' || event === 'error') applyReaction('sad', 1800)
+      if (event === 'run') {
+        applyReaction('running', 1800)
+      } else if (event === 'success') {
+        applyReaction('happy', 2400)
+        showPhrase('praise')
+      } else if (event === 'wrong' || event === 'error') {
+        applyReaction('sad', 1800)
+        showPhrase('encourage')
+      } else if (event === 'pending') {
+        applyReaction('typing', 1800)
+        showPhrase('pending')
+      }
     })
     return () => {
       off()
       window.clearTimeout(timer.current)
+      window.clearTimeout(phraseTimer.current)
     }
-  }, [applyReaction])
+  }, [applyReaction, showPhrase])
 
   if (!enabled) return null
+  const petMe = () => {
+    applyReaction('happy', 1800)
+    showPhrase('click')
+  }
   return (
-    <Tooltip title={t(`theme.pets.${pet}.name`)}>
-      <Box
-        component="button"
-        type="button"
-        aria-label={t(`theme.pets.${pet}.name`)}
-        onClick={() => applyReaction('happy', 1800)}
-        sx={{
-          position: 'fixed',
-          right: { xs: 10, sm: 18 },
-          bottom: { xs: 10, sm: 18 },
-          zIndex: 1200,
-          p: 0,
-          border: 0,
-          bgcolor: 'transparent',
-          cursor: 'pointer',
-          lineHeight: 0,
-          '&:focus-visible': { outline: '2px solid', outlineColor: 'primary.main', outlineOffset: 2, borderRadius: '50%' },
-        }}
-      >
+    <Box
+      sx={{
+        position: 'fixed',
+        right: { xs: 10, sm: 18 },
+        bottom: { xs: 10, sm: 18 },
+        zIndex: 1200,
+        display: 'flex',
+        alignItems: 'center',
+        gap: 1,
+        pointerEvents: 'none',
+      }}
+    >
+      {phrase && (
         <Box
+          key={phrase.seq}
+          role="status"
+          aria-live="polite"
           sx={{
-            width: { xs: 62, sm: 82 },
-            height: { xs: 62, sm: 82 },
-            borderRadius: '50%',
+            position: 'relative',
+            maxWidth: { xs: 195, sm: 270 },
+            px: 1.25,
+            py: 0.75,
+            borderRadius: '12px 12px 4px 12px',
             bgcolor: 'background.paper',
             border: 1,
             borderColor: 'divider',
-            boxShadow: 3,
-            display: 'grid',
-            placeItems: 'center',
-            animation: `${float} 4s ease-in-out infinite`,
-            '&:hover': { borderColor: 'primary.main' },
+            boxShadow: 2,
+            color: 'text.primary',
+            typography: 'body2',
+            lineHeight: 1.35,
+            animation: `${bubbleIn} 220ms ease-out both`,
+            '&::after': {
+              content: '""',
+              position: 'absolute',
+              right: -5.5,
+              top: '50%',
+              width: 10,
+              height: 10,
+              bgcolor: 'background.paper',
+              borderTop: 1,
+              borderRight: 1,
+              borderColor: 'divider',
+              transform: 'translateY(-50%) rotate(45deg)',
+            },
           }}
         >
-          <Box sx={{ width: '82%', height: '82%' }}>
-            <PetArt pet={pet} reaction={reaction} />
+          {phrase.text}
+        </Box>
+      )}
+      <Tooltip title={t(`theme.pets.${pet}.name`)}>
+        <Box
+          component="button"
+          type="button"
+          aria-label={t(`theme.pets.${pet}.name`)}
+          onClick={petMe}
+          sx={{
+            pointerEvents: 'auto',
+            flexShrink: 0,
+            p: 0,
+            border: 0,
+            bgcolor: 'transparent',
+            cursor: 'pointer',
+            lineHeight: 0,
+            '&:focus-visible': { outline: '2px solid', outlineColor: 'primary.main', outlineOffset: 2, borderRadius: '50%' },
+          }}
+        >
+          <Box
+            sx={{
+              width: { xs: 62, sm: 82 },
+              height: { xs: 62, sm: 82 },
+              borderRadius: '50%',
+              bgcolor: 'background.paper',
+              border: 1,
+              borderColor: 'divider',
+              boxShadow: 3,
+              display: 'grid',
+              placeItems: 'center',
+              animation: `${float} 4s ease-in-out infinite`,
+              '&:hover': { borderColor: 'primary.main' },
+            }}
+          >
+            <Box sx={{ width: '82%', height: '82%' }}>
+              <PetArt pet={pet} reaction={reaction} />
+            </Box>
           </Box>
         </Box>
-      </Box>
-    </Tooltip>
+      </Tooltip>
+    </Box>
   )
 }

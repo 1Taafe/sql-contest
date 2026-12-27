@@ -202,6 +202,7 @@ function Solve({
       setOut(res)
       if (res.status === 'accepted') petReact('success')
       else if (res.status === 'wrong' || res.status === 'error') petReact('wrong')
+      else if (res.status === 'pending') petReact('pending')
       void qc.invalidateQueries({ queryKey: ['contest', String(contest.id)] })
       void qc.invalidateQueries({ queryKey: ['mySubmissions', task.id] })
       void qc.invalidateQueries({ queryKey: ['leaderboard', contest.id] })
