@@ -1,4 +1,4 @@
-import { Component, lazy, Suspense, useEffect, useState, type ReactNode } from 'react'
+import { Component, lazy, Suspense, useEffect, useLayoutEffect, useState, type ReactNode } from 'react'
 import { Link as RouterLink, Navigate, Outlet, Route, Routes, useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 import {
   Alert, AppBar, Box, Button, Container, Divider, IconButton, ListItemIcon, ListItemText, Menu, MenuItem, Toolbar, Tooltip,
@@ -19,13 +19,10 @@ import BugReportIcon from '@mui/icons-material/BugReport'
 import { useTranslation } from 'react-i18next'
 import { api } from './api'
 import { useMe, useNotify, useRefreshMe, userName } from './util'
-import ChangePasswordDialog from './components/ChangePasswordDialog'
-import AppearanceDialog from './components/AppearanceDialog'
 import Footer from './components/Footer'
 import SchemaLoader from './components/SchemaLoader'
 import ProctorAlertsBell from './components/ProctorAlertsBell'
 import Home from './pages/Home'
-import { GoogleFinish, ForgotPassword, Invite, Login, Register, ResetPassword, Verify } from './pages/Auth'
 
 const ContestPage = lazy(() => import('./pages/Contest'))
 const SchemaPage = lazy(() => import('./pages/Schema'))
@@ -40,6 +37,15 @@ const AdminStatus = lazy(() => import('./admin/Status'))
 const ReportError = lazy(() => import('./pages/ReportError'))
 const Privacy = lazy(() => import('./pages/Privacy'))
 const Changelog = lazy(() => import('./pages/Changelog'))
+const ChangePasswordDialog = lazy(() => import('./components/ChangePasswordDialog'))
+const AppearanceDialog = lazy(() => import('./components/AppearanceDialog'))
+const Login = lazy(() => import('./pages/Auth').then((m) => ({ default: m.Login })))
+const Register = lazy(() => import('./pages/Auth').then((m) => ({ default: m.Register })))
+const Invite = lazy(() => import('./pages/Auth').then((m) => ({ default: m.Invite })))
+const Verify = lazy(() => import('./pages/Auth').then((m) => ({ default: m.Verify })))
+const ForgotPassword = lazy(() => import('./pages/Auth').then((m) => ({ default: m.ForgotPassword })))
+const ResetPassword = lazy(() => import('./pages/Auth').then((m) => ({ default: m.ResetPassword })))
+const GoogleFinish = lazy(() => import('./pages/Auth').then((m) => ({ default: m.GoogleFinish })))
 
 export const Loading = ({ inline = false }: { inline?: boolean }) => (
   <Box
@@ -311,7 +317,11 @@ function Header() {
                   <ListItemText>{t('auth.logout')}</ListItemText>
                 </MenuItem>
               </Menu>
-              {passwordOpen && <ChangePasswordDialog hasPassword={user.hasPassword} onClose={() => setPasswordOpen(false)} />}
+              {passwordOpen && (
+                <Suspense fallback={null}>
+                  <ChangePasswordDialog hasPassword={user.hasPassword} onClose={() => setPasswordOpen(false)} />
+                </Suspense>
+              )}
             </>
           ) : (
             <>
@@ -332,7 +342,11 @@ function Header() {
           )}
         </Toolbar>
       </Container>
-      {appearanceOpen && <AppearanceDialog onClose={() => setAppearanceOpen(false)} />}
+      {appearanceOpen && (
+        <Suspense fallback={null}>
+          <AppearanceDialog onClose={() => setAppearanceOpen(false)} />
+        </Suspense>
+      )}
     </AppBar>
   )
 }
@@ -414,9 +428,21 @@ function AppLayout() {
   )
 }
 
+function ScrollToTop() {
+  const { pathname } = useLocation()
+  useLayoutEffect(() => {
+    // On a full reload the short loading shell used to clamp the restored
+    // scroll position to its bottom; every new page starts at the top.
+    window.scrollTo(0, 0)
+  }, [pathname])
+  return null
+}
+
 export default function App() {
   return (
-    <Routes>
+    <>
+      <ScrollToTop />
+      <Routes>
       {/* The schema diagram without the header: opened in a separate tab from the tasks page. */}
       <Route
         path="/contests/:id/schema"
@@ -451,5 +477,6 @@ export default function App() {
         <Route path="*" element={<NotFound />} />
       </Route>
     </Routes>
+    </>
   )
 }

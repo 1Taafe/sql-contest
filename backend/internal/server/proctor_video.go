@@ -213,6 +213,12 @@ func (s *Server) handleProctorVideoChunk(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	if rel == "" {
+		// The first chunk of a MediaRecorder WebM stream starts with the EBML
+		// header. Reject arbitrary bytes masquerading as a video recording.
+		if len(data) < 4 || data[0] != 0x1a || data[1] != 0x45 || data[2] != 0xdf || data[3] != 0xa3 {
+			fail(w, http.StatusBadRequest, "invalid_proctoring_video")
+			return
+		}
 		rel = path.Join(strconv.FormatInt(c.ID, 10), strconv.FormatInt(u.ID, 10),
 			strconv.FormatInt(sessionID, 10), "video-"+strconv.FormatInt(videoID, 10)+".webm")
 	}
@@ -249,7 +255,7 @@ func (s *Server) handleProctorVideoChunk(w http.ResponseWriter, r *http.Request,
 		internal(w, r, err)
 		return
 	}
-	_, _ = s.db.Exec(ctx, "UPDATE proctor_sessions SET last_seen_at = now() WHERE id = $1", sessionID)
+	_, _ = s.db.Exec(ctx, "UPDATE proctor_sessions SET last_seen_at = now(), media_at = now() WHERE id = $1", sessionID)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "bytes": total})
 }
 
@@ -373,6 +379,10 @@ func (s *Server) handleProctorFrame(w http.ResponseWriter, r *http.Request, u *U
 	}
 	c, ok := s.proctorContestForUser(w, r, u)
 	if !ok || !requireProctorRunning(w, c) {
+		return
+	}
+	if c.Mode != "video" {
+		fail(w, http.StatusConflict, "proctoring_video_disabled")
 		return
 	}
 	if !s.limiter.allow("proctor-frame:"+itoa(u.ID), time.Second) {

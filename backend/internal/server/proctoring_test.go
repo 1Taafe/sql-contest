@@ -220,32 +220,32 @@ func TestContestProctoringFlowIntegration(t *testing.T) {
 		t.Fatalf("start response: %v, body %s", err, rec.Body.String())
 	}
 
-	// Now tasks and submissions open.
-	rec = invokeHandler(s.handleContest, participant, http.MethodGet, "/api/contests/x?tasks=1", "", "id", contestIDStr)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("contest with proctoring: status %d, body %s", rec.Code, rec.Body.String())
-	}
-	if err := json.Unmarshal(rec.Body.Bytes(), &contestResp); err != nil {
-		t.Fatalf("decode contest response: %v", err)
-	}
-	if contestResp.ProctoringRequired || len(contestResp.Tasks) != 1 {
-		t.Fatalf("tasks after proctoring: required=%v tasks=%d", contestResp.ProctoringRequired, len(contestResp.Tasks))
-	}
-	rec = invokeHandler(s.handleMySubmissions, participant, http.MethodGet, "/api/tasks/x/submissions", "", "id", taskIDStr)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("submissions with proctoring: status %d, body %s", rec.Code, rec.Body.String())
-	}
-	rec = invokeHandler(s.handleRun, participant, http.MethodPost, "/api/tasks/x/run",
-		jsonBody(t, map[string]any{"answer": "SELECT 1"}), "id", taskIDStr)
-	if rec.Code != http.StatusBadRequest || responseError(t, rec) != "dbms_unavailable" {
-		t.Fatalf("run with proctoring: status %d, body %s", rec.Code, rec.Body.String())
-	}
-
-	// Heartbeat and snapshot upload.
+	// Consent and heartbeats alone must not open tasks: the server needs real media.
 	rec = invokeHandler(s.handleProctorHeartbeat, participant, http.MethodPost, "/api/contests/x/proctor/heartbeat", `{}`, "id", contestIDStr)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("heartbeat: status %d, body %s", rec.Code, rec.Body.String())
 	}
+	rec = invokeHandler(s.handleContest, participant, http.MethodGet, "/api/contests/x?tasks=1", "", "id", contestIDStr)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("contest after start without media: status %d, body %s", rec.Code, rec.Body.String())
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &contestResp); err != nil {
+		t.Fatalf("decode contest response: %v", err)
+	}
+	if !contestResp.ProctoringRequired || len(contestResp.Tasks) != 0 {
+		t.Fatalf("tasks opened without media: required=%v tasks=%d", contestResp.ProctoringRequired, len(contestResp.Tasks))
+	}
+	rec = invokeHandler(s.handleMySubmissions, participant, http.MethodGet, "/api/tasks/x/submissions", "", "id", taskIDStr)
+	if rec.Code != http.StatusForbidden || responseError(t, rec) != "proctoring_required" {
+		t.Fatalf("submissions without media: status %d, body %s", rec.Code, rec.Body.String())
+	}
+	rec = invokeHandler(s.handleRun, participant, http.MethodPost, "/api/tasks/x/run",
+		jsonBody(t, map[string]any{"answer": "SELECT 1"}), "id", taskIDStr)
+	if rec.Code != http.StatusForbidden || responseError(t, rec) != "proctoring_required" {
+		t.Fatalf("run without media: status %d, body %s", rec.Code, rec.Body.String())
+	}
+
+	// A valid snapshot proves that capture started and opens the tasks.
 	dataURL := testJPEGDataURL(t, 64, 48)
 	rec = invokeHandler(s.handleProctorSnapshot, participant, http.MethodPost, "/api/contests/x/proctor/snapshots",
 		jsonBody(t, map[string]any{"image": dataURL}), "id", contestIDStr)
@@ -275,6 +275,57 @@ func TestContestProctoringFlowIntegration(t *testing.T) {
 	}
 	if cc := rec.Header().Get("Cache-Control"); !strings.Contains(cc, "no-store") {
 		t.Fatalf("snapshot Cache-Control %q", cc)
+	}
+
+	// Now tasks and submissions open.
+	rec = invokeHandler(s.handleContest, participant, http.MethodGet, "/api/contests/x?tasks=1", "", "id", contestIDStr)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("contest with proctoring: status %d, body %s", rec.Code, rec.Body.String())
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &contestResp); err != nil {
+		t.Fatalf("decode contest response: %v", err)
+	}
+	if contestResp.ProctoringRequired || len(contestResp.Tasks) != 1 {
+		t.Fatalf("tasks after snapshot: required=%v tasks=%d", contestResp.ProctoringRequired, len(contestResp.Tasks))
+	}
+	rec = invokeHandler(s.handleMySubmissions, participant, http.MethodGet, "/api/tasks/x/submissions", "", "id", taskIDStr)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("submissions with proctoring: status %d, body %s", rec.Code, rec.Body.String())
+	}
+	rec = invokeHandler(s.handleRun, participant, http.MethodPost, "/api/tasks/x/run",
+		jsonBody(t, map[string]any{"answer": "SELECT 1"}), "id", taskIDStr)
+	if rec.Code != http.StatusBadRequest || responseError(t, rec) != "dbms_unavailable" {
+		t.Fatalf("run with proctoring: status %d, body %s", rec.Code, rec.Body.String())
+	}
+
+	// A heartbeat cannot keep access alive after media stopped arriving.
+	if _, err := pool.Exec(ctx,
+		"UPDATE proctor_sessions SET media_at = now() - interval '2 minutes' WHERE id = $1", started.SessionID); err != nil {
+		t.Fatal(err)
+	}
+	resetProctorLimiter(s)
+	rec = invokeHandler(s.handleProctorHeartbeat, participant, http.MethodPost, "/api/contests/x/proctor/heartbeat", `{}`, "id", contestIDStr)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("heartbeat with stale media: status %d, body %s", rec.Code, rec.Body.String())
+	}
+	rec = invokeHandler(s.handleContest, participant, http.MethodGet, "/api/contests/x?tasks=1", "", "id", contestIDStr)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("contest with stale media: status %d, body %s", rec.Code, rec.Body.String())
+	}
+	contestResp.Tasks = nil
+	if err := json.Unmarshal(rec.Body.Bytes(), &contestResp); err != nil {
+		t.Fatalf("decode contest response: %v", err)
+	}
+	if !contestResp.ProctoringRequired || len(contestResp.Tasks) != 0 {
+		t.Fatalf("tasks with stale media: required=%v tasks=%d", contestResp.ProctoringRequired, len(contestResp.Tasks))
+	}
+	rec = invokeHandler(s.handleMySubmissions, participant, http.MethodGet, "/api/tasks/x/submissions", "", "id", taskIDStr)
+	if rec.Code != http.StatusForbidden || responseError(t, rec) != "proctoring_required" {
+		t.Fatalf("submissions with stale media: status %d, body %s", rec.Code, rec.Body.String())
+	}
+	// Restore fresh media for the rest of the flow.
+	if _, err := pool.Exec(ctx, "UPDATE proctor_sessions SET media_at = now() WHERE id = $1", started.SessionID); err != nil {
+		t.Fatal(err)
 	}
 
 	// A stop during the running contest raises an alert even if the client
@@ -665,8 +716,26 @@ func TestSchemaImageRequiresProctoringSessionIntegration(t *testing.T) {
 		Scan(&sessionID); err != nil {
 		t.Fatalf("insert session: %v", err)
 	}
+	// A session record alone is not enough: valid media must have arrived.
+	if rec := request(); rec.Code != http.StatusNotFound {
+		t.Fatalf("schema image with active session but no media: status %d, body %s", rec.Code, rec.Body.String())
+	}
+	if _, err := pool.Exec(ctx, "UPDATE proctor_sessions SET media_at = now() WHERE id = $1", sessionID); err != nil {
+		t.Fatal(err)
+	}
 	if rec := request(); rec.Code != http.StatusOK {
-		t.Fatalf("schema image with active proctoring: status %d, body %s", rec.Code, rec.Body.String())
+		t.Fatalf("schema image with active proctoring and media: status %d, body %s", rec.Code, rec.Body.String())
+	}
+	// A session whose media is older than the allowed window is not active.
+	if _, err := pool.Exec(ctx,
+		"UPDATE proctor_sessions SET media_at = now() - interval '2 minutes' WHERE id = $1", sessionID); err != nil {
+		t.Fatal(err)
+	}
+	if rec := request(); rec.Code != http.StatusNotFound {
+		t.Fatalf("schema image with stale media: status %d, body %s", rec.Code, rec.Body.String())
+	}
+	if _, err := pool.Exec(ctx, "UPDATE proctor_sessions SET media_at = now() WHERE id = $1", sessionID); err != nil {
+		t.Fatal(err)
 	}
 	// A session whose heartbeat is older than the stale limit is not active.
 	if _, err := pool.Exec(ctx,

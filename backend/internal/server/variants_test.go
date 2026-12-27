@@ -523,7 +523,7 @@ func TestExamVariantsFlowIntegration(t *testing.T) {
 			}
 		}
 
-		rec := invokeHandler(s.handleLeaderboard, nil, http.MethodGet, fmt.Sprintf("/api/contests/%d/leaderboard", contestID), "",
+		rec := invokeHandler(s.handleLeaderboard, admin, http.MethodGet, fmt.Sprintf("/api/contests/%d/leaderboard", contestID), "",
 			"id", contestIDStr)
 		if rec.Code != http.StatusOK {
 			t.Fatalf("leaderboard API: status %d, body %s", rec.Code, rec.Body.String())
@@ -543,6 +543,31 @@ func TestExamVariantsFlowIntegration(t *testing.T) {
 			if row.Variant == "" {
 				t.Fatalf("leaderboard API row without variant: %+v", row)
 			}
+		}
+		// A guest sees only aggregate counts while the contest is still running.
+		rec = invokeHandler(s.handleLeaderboard, nil, http.MethodGet, fmt.Sprintf("/api/contests/%d/leaderboard", contestID), "",
+			"id", contestIDStr)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("guest leaderboard API: status %d, body %s", rec.Code, rec.Body.String())
+		}
+		var guestResp struct {
+			Aggregated bool     `json:"aggregated"`
+			Restricted bool     `json:"restricted"`
+			Finished   bool     `json:"finished"`
+			Tasks      []lbTask `json:"tasks"`
+			Rows       []lbRow  `json:"rows"`
+			Summary    struct {
+				Participants int `json:"participants"`
+				Tasks        int `json:"tasks"`
+			} `json:"summary"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &guestResp); err != nil {
+			t.Fatalf("decode guest leaderboard: %v", err)
+		}
+		if !guestResp.Aggregated || !guestResp.Restricted || guestResp.Finished ||
+			len(guestResp.Rows) != 0 || len(guestResp.Tasks) != 0 ||
+			guestResp.Summary.Participants != 3 || guestResp.Summary.Tasks != 6 {
+			t.Fatalf("unexpected guest leaderboard response: %s", rec.Body.String())
 		}
 		// Export of a variant exam uses the variant table without per-task columns.
 		rec = invokeHandler(s.handleLeaderboardExport, admin, http.MethodGet,

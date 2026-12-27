@@ -36,6 +36,9 @@ export function SuspicionMark({ flags }: { flags?: string[] }) {
               • {t(`sub.suspicion.flags.${f}`, { defaultValue: f })}
             </Typography>
           ))}
+          <Typography variant="caption" color="text.secondary" sx={{ mt: 0.5 }}>
+            {t('sub.suspicion.disclaimer')}
+          </Typography>
         </Stack>
       }
     >
@@ -62,6 +65,9 @@ function TelemetryPanel({ detail }: { detail: SubmissionDetail }) {
         {flags.length > 0 && <WarningAmberIcon color="warning" fontSize="small" />}
         <Typography variant="subtitle2">{t('sub.suspicion.title')}</Typography>
       </Stack>
+      <Typography variant="body2" color="text.secondary" sx={{ mb: flags.length ? 1 : 0.75 }}>
+        {t('sub.suspicion.disclaimer')}
+      </Typography>
       {flags.length > 0 && (
         <Stack direction="row" spacing={1} sx={{ flexWrap: 'wrap', rowGap: 1, mb: tel ? 1.5 : 0 }}>
           {flags.map((f) => (

@@ -21,15 +21,16 @@ import (
 )
 
 const (
-	proctorStaleAfter       = 45 * time.Second
-	proctorMinIntervalSec   = 5
-	proctorMaxIntervalSec   = 300
-	proctorMaxImageBytes    = 2 << 20
-	proctorMaxDimension     = 1920
-	proctorJPEGQuality      = 55
-	proctorRetentionMinDays = 1
-	proctorRetentionMaxDays = 365
-	proctorRetentionKey     = "proctor_retention_days"
+	proctorStaleAfter           = 45 * time.Second
+	proctorVideoMediaStaleAfter = 35 * time.Second
+	proctorMinIntervalSec       = 5
+	proctorMaxIntervalSec       = 300
+	proctorMaxImageBytes        = 2 << 20
+	proctorMaxDimension         = 1920
+	proctorJPEGQuality          = 55
+	proctorRetentionMinDays     = 1
+	proctorRetentionMaxDays     = 365
+	proctorRetentionKey         = "proctor_retention_days"
 )
 
 func (s *Server) proctorRoot() string {
@@ -189,10 +190,15 @@ func (s *Server) hasFreshProctorSession(ctx context.Context, contestID, userID i
 	var ok bool
 	err := s.db.QueryRow(ctx,
 		`SELECT EXISTS (
-		   SELECT 1 FROM proctor_sessions
-		   WHERE contest_id = $1 AND user_id = $2 AND ended_at IS NULL
-		     AND last_seen_at > now() - ($3 * interval '1 second'))`,
-		contestID, userID, int(proctorStaleAfter.Seconds())).Scan(&ok)
+		   SELECT 1 FROM proctor_sessions ps JOIN contests c ON c.id = ps.contest_id
+		   WHERE ps.contest_id = $1 AND ps.user_id = $2 AND ps.ended_at IS NULL
+		     AND ps.last_seen_at > now() - ($3 * interval '1 second')
+		     AND ps.media_at IS NOT NULL
+		     AND ps.media_at > now() - CASE
+		           WHEN c.proctoring_mode = 'video' THEN ($4 * interval '1 second')
+		           ELSE GREATEST($3, 2 * c.proctoring_interval_sec + 10) * interval '1 second'
+		         END)`,
+		contestID, userID, int(proctorStaleAfter.Seconds()), int(proctorVideoMediaStaleAfter.Seconds())).Scan(&ok)
 	return ok, err
 }
 
@@ -309,8 +315,9 @@ func (s *Server) handleProctorStart(w http.ResponseWriter, r *http.Request, u *U
 		case endedAt == nil && stale:
 			// The previous capture went silent without a stop request. Record it
 			// as a stop before reviving the session so an organizer still sees it.
+			// Media verification starts over: the new session must prove capture again.
 			if _, err = tx.Exec(ctx,
-				"UPDATE proctor_sessions SET stop_count = stop_count + 1, last_seen_at = now() WHERE id = $1", id); err == nil {
+				"UPDATE proctor_sessions SET stop_count = stop_count + 1, last_seen_at = now(), media_at = NULL WHERE id = $1", id); err == nil {
 				if _, err = tx.Exec(ctx,
 					"INSERT INTO proctor_events (session_id, contest_id, user_id, kind, detail) VALUES ($1, $2, $3, 'screen_stopped', 'heartbeat_lost')",
 					id, c.ID, u.ID); err == nil {
@@ -321,9 +328,11 @@ func (s *Server) handleProctorStart(w http.ResponseWriter, r *http.Request, u *U
 			}
 			stopCount++
 		case endedAt == nil:
-			_, err = tx.Exec(ctx, "UPDATE proctor_sessions SET last_seen_at = now() WHERE id = $1", id)
+			// A fresh consent/start never keeps an old verification: tasks stay
+			// locked until media arrives for this capture session.
+			_, err = tx.Exec(ctx, "UPDATE proctor_sessions SET last_seen_at = now(), media_at = NULL WHERE id = $1", id)
 		default:
-			if _, err = tx.Exec(ctx, "UPDATE proctor_sessions SET ended_at = NULL, last_seen_at = now() WHERE id = $1", id); err == nil {
+			if _, err = tx.Exec(ctx, "UPDATE proctor_sessions SET ended_at = NULL, last_seen_at = now(), media_at = NULL WHERE id = $1", id); err == nil {
 				_, err = tx.Exec(ctx,
 					"INSERT INTO proctor_events (session_id, contest_id, user_id, kind) VALUES ($1, $2, $3, 'screen_resumed')",
 					id, c.ID, u.ID)
@@ -498,6 +507,10 @@ func (s *Server) handleProctorSnapshot(w http.ResponseWriter, r *http.Request, u
 	if !ok || !requireProctorRunning(w, c) {
 		return
 	}
+	if c.Mode != "snapshots" {
+		fail(w, http.StatusConflict, "proctoring_snapshots_disabled")
+		return
+	}
 	if !s.limiter.allow("proctor-snap:"+itoa(u.ID), time.Second) {
 		fail(w, http.StatusTooManyRequests, "rate_limited")
 		return
@@ -542,7 +555,7 @@ func (s *Server) handleProctorSnapshot(w http.ResponseWriter, r *http.Request, u
 		return
 	}
 	if err == nil && bytes.Equal(lastHash, sum[:]) {
-		if _, err := tx.Exec(ctx, "UPDATE proctor_sessions SET last_seen_at = now() WHERE id = $1", sessionID); err != nil {
+		if _, err := tx.Exec(ctx, "UPDATE proctor_sessions SET last_seen_at = now(), media_at = now() WHERE id = $1", sessionID); err != nil {
 			internal(w, r, err)
 			return
 		}
@@ -587,7 +600,7 @@ func (s *Server) handleProctorSnapshot(w http.ResponseWriter, r *http.Request, u
 		internal(w, r, err)
 		return
 	}
-	if _, err := tx.Exec(ctx, "UPDATE proctor_sessions SET last_seen_at = now() WHERE id = $1", sessionID); err != nil {
+	if _, err := tx.Exec(ctx, "UPDATE proctor_sessions SET last_seen_at = now(), media_at = now() WHERE id = $1", sessionID); err != nil {
 		_ = os.Remove(full)
 		internal(w, r, err)
 		return

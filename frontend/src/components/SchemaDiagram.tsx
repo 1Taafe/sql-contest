@@ -3,6 +3,7 @@ import { Alert, Box, IconButton, Skeleton, Stack, Tooltip, Typography } from '@m
 import { CenterFocusStrong as CenterFocusStrongIcon, ZoomIn as ZoomInIcon, ZoomOut as ZoomOutIcon } from '@mui/icons-material'
 import { useTranslation } from 'react-i18next'
 import { useIsDark } from '../util'
+import { loadMermaid } from '../mermaid'
 
 const MIN_SCALE = 0.05
 const MAX_SCALE = 8
@@ -338,7 +339,7 @@ export function Mermaid({
     let cancelled = false
     const timer = setTimeout(async () => {
       try {
-        const { default: mermaid } = await import('mermaid')
+        const mermaid = await loadMermaid()
         mermaid.initialize({
           startOnLoad: false,
           securityLevel: 'strict',

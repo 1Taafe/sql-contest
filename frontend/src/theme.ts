@@ -136,7 +136,7 @@ export const COLOR_THEMES: ColorThemeDef[] = [
 const COLOR_THEME_IDS = new Set<ColorThemeId>(COLOR_THEMES.map((t) => t.id))
 
 const STORAGE_KEY = 'color-theme'
-export const DEFAULT_COLOR_THEME: ColorThemeId = 'teal'
+export const DEFAULT_COLOR_THEME: ColorThemeId = 'violet'
 
 export function readColorTheme(): ColorThemeId {
   try {

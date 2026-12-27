@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { lazy, Suspense, useEffect, useState } from 'react'
 import { Link as RouterLink, useNavigate, useParams } from 'react-router-dom'
 import { Alert, AlertTitle, Button, Chip, Paper, Stack, Tab, Tabs, Typography } from '@mui/material'
 import EditIcon from '@mui/icons-material/Edit'
@@ -12,11 +12,12 @@ import { withSchemaDiagram } from '../schema'
 import ProctorGate from '../components/ProctorGate'
 import PageHeader from '../components/PageHeader'
 import { useProctorCapture } from '../proctor'
-import Tasks from './contest/Tasks'
-import Leaderboard from './contest/Leaderboard'
-import Submissions from './contest/Submissions'
-import Plagiarism from './contest/Plagiarism'
-import Proctoring from './contest/Proctoring'
+
+const Tasks = lazy(() => import('./contest/Tasks'))
+const Leaderboard = lazy(() => import('./contest/Leaderboard'))
+const Submissions = lazy(() => import('./contest/Submissions'))
+const Plagiarism = lazy(() => import('./contest/Plagiarism'))
+const Proctoring = lazy(() => import('./contest/Proctoring'))
 
 export default function ContestPage() {
   const { t } = useTranslation()
@@ -42,11 +43,12 @@ export default function ContestPage() {
   const state = contest ? contestState(contest, now) : 'upcoming'
   const isParticipant = user?.role === 'participant'
   const blocked = !!q.data?.participationBlocked
+  const proctorMode = contest?.proctoringMode ?? 'snapshots'
   const proctor = useProctorCapture(
     Number(id) || 0,
     isParticipant && !!contest && !blocked && contest.proctoringEnabled && state === 'running',
     contest?.proctoringIntervalSec ?? 25,
-    contest?.proctoringMode ?? 'snapshots',
+    proctorMode,
   )
 
   // Load the tasks the moment the contest starts.
@@ -111,7 +113,7 @@ export default function ContestPage() {
             )}
             <Typography color="text.secondary">
               {fmt.dateTime(contest.startsAt)} — {fmt.dateTime(contest.endsAt)}
-              {contest.maxAttempts !== null && ` · ${t('contest.attemptsLimit', { count: contest.maxAttempts })}`}
+              {contest.maxAttempts != null && ` · ${t('contest.attemptsLimit', { count: contest.maxAttempts })}`}
             </Typography>
           </Stack>
         }
@@ -166,6 +168,7 @@ export default function ContestPage() {
         ))}
       </Tabs>
 
+      <Suspense fallback={<Loading inline />}>
       {current === 'overview' && (
         <Stack spacing={2}>
           {contest.description && (
@@ -173,11 +176,11 @@ export default function ContestPage() {
               <Typography sx={{ whiteSpace: 'pre-wrap' }}>{contest.description}</Typography>
             </Paper>
           )}
-          {contest.dynamicScoring && (
+          {contest.dynamicScoring && contest.dynamicRates?.length ? (
             <Alert severity="info" variant="outlined">
               {t('contest.dynamicScoringHint', { rates: contest.dynamicRates.map((r) => `${r}%`).join(' / ') })}
             </Alert>
-          )}
+          ) : null}
           {contest.proctoringEnabled && state !== 'finished' && !(isParticipant && blocked) && (
             <Alert severity={isParticipant && state === 'running' ? 'warning' : 'info'}>
               {t('proctor.overviewNotice')}
@@ -221,8 +224,8 @@ export default function ContestPage() {
         (isParticipant && contest.proctoringEnabled && state === 'running' && !proctor.active ? (
           <ProctorGate
             proctor={proctor}
-            consentKey={`proctor-consent:${user?.id}:${contest.id}:${contest.proctoringMode}`}
-            mode={contest.proctoringMode}
+            consentKey={`proctor-consent:${user?.id}:${contest.id}:${proctorMode}`}
+            mode={proctorMode}
           />
         ) : tasks ? (
           <Stack spacing={2}>
@@ -230,13 +233,16 @@ export default function ContestPage() {
               <Alert severity={proctor.errorCode ? 'warning' : 'info'} variant="outlined">
                 {proctor.errorCode
                   ? t(`errors.${proctor.errorCode}`, { defaultValue: t('errors.unknown', { code: proctor.errorCode }) })
-                  : t(contest.proctoringMode === 'video' ? 'proctor.activeNoticeVideo' : 'proctor.activeNotice')}
+                  : t(proctorMode === 'video' ? 'proctor.activeNoticeVideo' : 'proctor.activeNotice')}
               </Alert>
             )}
             <Tasks contest={contest} tasks={tasks} schema={schema} canSubmit={canSubmit} state={state} />
           </Stack>
         ) : proctor.active ? (
-          <Loading />
+          <Stack spacing={2} sx={{ alignItems: 'center' }}>
+            <Loading inline />
+            <Typography color="text.secondary">{t('proctor.verifyingCapture')}</Typography>
+          </Stack>
         ) : (
           <Alert severity="info">{t(user ? 'contest.notStarted' : 'contest.loginToSolve', { context: contest.kind })}</Alert>
         ))}
@@ -252,6 +258,7 @@ export default function ContestPage() {
       {current === 'submissions' && isStaff && <Submissions contestId={contest.id} tasks={tasks ?? []} live={state === 'running'} />}
       {current === 'plagiarism' && isStaff && <Plagiarism contestId={contest.id} />}
       {current === 'proctoring' && isStaff && <Proctoring contestId={contest.id} live={state === 'running'} />}
+      </Suspense>
     </Stack>
   )
 }

@@ -41,6 +41,11 @@ function Root() {
   )
 }
 
+// The browser must not restore a scroll offset calculated while the lazy
+// page shell is still short: that left the page scrolled down with the
+// heading hidden under the sticky header after a reload.
+if ('scrollRestoration' in history) history.scrollRestoration = 'manual'
+
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <InitColorSchemeScript attribute="class" defaultMode="system" />

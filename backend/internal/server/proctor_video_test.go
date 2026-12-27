@@ -84,6 +84,16 @@ func TestProctorVideoFlowIntegration(t *testing.T) {
 		t.Fatalf("start response = %+v, err = %v", started, err)
 	}
 	session := strconv.FormatInt(started.SessionID, 10)
+	rec = invokeHandler(s.handleContest, participant, http.MethodGet, "/api/contests/x", "", "id", contest)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("contest before video media: status %d, body %s", rec.Code, rec.Body.String())
+	}
+	var beforeMedia struct {
+		ProctoringRequired bool `json:"proctoringRequired"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &beforeMedia); err != nil || !beforeMedia.ProctoringRequired {
+		t.Fatalf("proctoring before video media: required=%v err=%v body=%s", beforeMedia.ProctoringRequired, err, rec.Body.String())
+	}
 
 	rec = invokeHandler(s.handleProctorVideoCreate, participant, http.MethodPost, "/api/contests/x/proctor/videos", "{}", "id", contest)
 	if rec.Code != http.StatusOK {
@@ -98,7 +108,7 @@ func TestProctorVideoFlowIntegration(t *testing.T) {
 	videoID := strconv.FormatInt(created.ID, 10)
 
 	// Append raw chunks: they are written to the file in order.
-	chunk1 := []byte("0123456789abcdef")
+	chunk1 := []byte{0x1a, 0x45, 0xdf, 0xa3, 0x01, 0x02, 0x03, 0x04}
 	chunk2 := []byte("ghijklmnopqrstuv")
 	uploadChunk := func(data []byte) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(http.MethodPost,
@@ -109,8 +119,23 @@ func TestProctorVideoFlowIntegration(t *testing.T) {
 		s.handleProctorVideoChunk(recorder, req, participant)
 		return recorder
 	}
+	// The first chunk must look like WebM (EBML header), then it opens the contest.
+	if rec := uploadChunk([]byte("not-a-webm-stream")); rec.Code != http.StatusBadRequest {
+		t.Fatalf("invalid first chunk: status %d, body %s", rec.Code, rec.Body.String())
+	}
 	if rec := uploadChunk(chunk1); rec.Code != http.StatusOK {
 		t.Fatalf("chunk 1: status %d, body %s", rec.Code, rec.Body.String())
+	}
+	// A valid first WebM chunk counts as media and opens the proctored contest.
+	rec = invokeHandler(s.handleContest, participant, http.MethodGet, "/api/contests/x", "", "id", contest)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("contest after media: status %d, body %s", rec.Code, rec.Body.String())
+	}
+	var afterMedia struct {
+		ProctoringRequired bool `json:"proctoringRequired"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &afterMedia); err != nil || afterMedia.ProctoringRequired {
+		t.Fatalf("proctoring after video chunk: required=%v err=%v body=%s", afterMedia.ProctoringRequired, err, rec.Body.String())
 	}
 	if rec := uploadChunk(chunk2); rec.Code != http.StatusOK {
 		t.Fatalf("chunk 2: status %d, body %s", rec.Code, rec.Body.String())
@@ -178,7 +203,7 @@ func TestProctorVideoFlowIntegration(t *testing.T) {
 	req.Header.Set("Range", "bytes=0-3")
 	rec = httptest.NewRecorder()
 	s.handleProctorVideo(rec, req, admin)
-	if rec.Code != http.StatusPartialContent || rec.Body.String() != "0123" {
+	if rec.Code != http.StatusPartialContent || rec.Body.Len() != 4 || rec.Body.String() != string(chunk1[:4]) {
 		t.Fatalf("video range: status %d, body %q", rec.Code, rec.Body.String())
 	}
 

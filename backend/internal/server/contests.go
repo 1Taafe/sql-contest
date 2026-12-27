@@ -112,6 +112,29 @@ func scanContest(row pgx.Row) (*contestDTO, error) {
 	return c, nil
 }
 
+// publicContestDTO is the part of a contest a guest may see. Internal schema
+// links, proctoring settings, scoring rules and attempt limits stay private.
+type publicContestDTO struct {
+	ID                int64     `json:"id"`
+	Kind              string    `json:"kind"`
+	Title             string    `json:"title"`
+	Description       string    `json:"description"`
+	StartsAt          time.Time `json:"startsAt"`
+	EndsAt            time.Time `json:"endsAt"`
+	IsPublished       bool      `json:"isPublished"`
+	ProctoringEnabled bool      `json:"proctoringEnabled"`
+	TaskCount         int       `json:"taskCount"`
+	Participants      int       `json:"participants"`
+}
+
+func (c *contestDTO) public() publicContestDTO {
+	return publicContestDTO{
+		ID: c.ID, Kind: c.Kind, Title: c.Title, Description: c.Description,
+		StartsAt: c.StartsAt, EndsAt: c.EndsAt, IsPublished: c.IsPublished,
+		ProctoringEnabled: c.ProctoringEnabled, TaskCount: c.TaskCount, Participants: c.Participants,
+	}
+}
+
 func (s *Server) handleContests(w http.ResponseWriter, r *http.Request, u *User) {
 	rows, err := s.db.Query(r.Context(), `SELECT `+contestColumns+` FROM contests c WHERE $1 OR c.is_published ORDER BY c.starts_at DESC`, u.IsStaff())
 	if err != nil {
@@ -119,14 +142,18 @@ func (s *Server) handleContests(w http.ResponseWriter, r *http.Request, u *User)
 		return
 	}
 	defer rows.Close()
-	list := []*contestDTO{}
+	list := []any{}
 	for rows.Next() {
 		c, err := scanContest(rows)
 		if err != nil {
 			internal(w, r, err)
 			return
 		}
-		list = append(list, c)
+		if u == nil {
+			list = append(list, c.public())
+		} else {
+			list = append(list, c)
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"now": time.Now(), "contests": list})
 }
@@ -187,7 +214,12 @@ func (s *Server) handleContest(w http.ResponseWriter, r *http.Request, u *User) 
 	}
 	now := time.Now()
 	running := !now.Before(c.StartsAt) && !now.After(c.EndsAt)
-	resp := map[string]any{"now": now, "contest": c}
+	resp := map[string]any{"now": now}
+	if u == nil {
+		resp["contest"] = c.public()
+	} else {
+		resp["contest"] = c
+	}
 
 	var userID int64
 	var blocked bool
@@ -438,7 +470,7 @@ func (s *Server) handleSchemaImage(w http.ResponseWriter, r *http.Request, u *Us
 	var mime string
 	// Participants may see the diagram only while a contest using it is
 	// running, they have not been removed from it, and they have an active
-	// screen capture session when that contest requires proctoring.
+	// screen capture session with recent media when that contest requires proctoring.
 	const access = `($2 OR EXISTS (
 		         SELECT 1 FROM contests c
 		          WHERE c.schema_id = d.id AND c.is_published
@@ -447,18 +479,23 @@ func (s *Server) handleSchemaImage(w http.ResponseWriter, r *http.Request, u *Us
 		            AND (NOT c.proctoring_enabled OR EXISTS (
 		                  SELECT 1 FROM proctor_sessions ps
 		                   WHERE ps.contest_id = c.id AND ps.user_id = $3 AND ps.ended_at IS NULL
-		                     AND ps.last_seen_at > now() - ($4 * interval '1 second')))))`
+		                     AND ps.last_seen_at > now() - ($4 * interval '1 second')
+		                     AND ps.media_at IS NOT NULL
+		                     AND ps.media_at > now() - CASE
+		                           WHEN c.proctoring_mode = 'video' THEN ($5 * interval '1 second')
+		                           ELSE GREATEST($4, 2 * c.proctoring_interval_sec + 10) * interval '1 second'
+		                         END))))`
 	var err error
 	if dbms == "" {
 		err = s.db.QueryRow(r.Context(),
 			`SELECT diagram_image, diagram_mime FROM db_schemas d WHERE d.id = $1 AND diagram_image IS NOT NULL AND `+access,
-			id, u.IsStaff(), u.ID, int(proctorStaleAfter.Seconds())).Scan(&img, &mime)
+			id, u.IsStaff(), u.ID, int(proctorStaleAfter.Seconds()), int(proctorVideoMediaStaleAfter.Seconds())).Scan(&img, &mime)
 	} else {
 		err = s.db.QueryRow(r.Context(),
 			`SELECT sd.diagram_image, sd.diagram_mime
 			 FROM db_schema_diagrams sd JOIN db_schemas d ON d.id = sd.schema_id
-			 WHERE sd.schema_id = $1 AND sd.dbms = $5 AND sd.diagram_type = 'image' AND sd.diagram_image IS NOT NULL AND `+access,
-			id, u.IsStaff(), u.ID, int(proctorStaleAfter.Seconds()), dbms).Scan(&img, &mime)
+			 WHERE sd.schema_id = $1 AND sd.dbms = $6 AND sd.diagram_type = 'image' AND sd.diagram_image IS NOT NULL AND `+access,
+			id, u.IsStaff(), u.ID, int(proctorStaleAfter.Seconds()), int(proctorVideoMediaStaleAfter.Seconds()), dbms).Scan(&img, &mime)
 	}
 	if err != nil {
 		fail(w, http.StatusNotFound, "not_found")
@@ -477,8 +514,10 @@ func (s *Server) handleSchemaImage(w http.ResponseWriter, r *http.Request, u *Us
 // --- leaderboard ---
 
 type lbEntry struct {
-	body  []byte
-	until time.Time
+	tasks           []lbTask
+	rows            []*lbRow
+	variantsEnabled bool
+	until           time.Time
 }
 
 type lbCell struct {
@@ -490,58 +529,99 @@ type lbCell struct {
 type lbRow struct {
 	Place        int               `json:"place"`
 	UserID       int64             `json:"userId"`
-	Name         string            `json:"name"`
-	Course       *int              `json:"course"`
-	Group        string            `json:"group"`
+	Name         string            `json:"name,omitempty"`
+	Course       *int              `json:"course,omitempty"`
+	Group        string            `json:"group,omitempty"`
 	Variant      string            `json:"variant,omitempty"`
 	VariantTotal int               `json:"variantTotal,omitempty"`
 	Cells        map[string]lbCell `json:"cells"` // by task id
 	Total        int               `json:"total"`
-	LastAt       *time.Time        `json:"lastAt"`
+	LastAt       *time.Time        `json:"lastAt,omitempty"`
 	variantID    *int64
 }
 
 type lbTask struct {
 	ID           int64  `json:"id"`
 	Position     int    `json:"position"`
-	Title        string `json:"title"`
-	Points       int    `json:"points"`
-	Kind         string `json:"kind"`
+	Title        string `json:"title,omitempty"`
+	Points       int    `json:"points,omitempty"`
+	Kind         string `json:"kind,omitempty"`
 	VariantID    *int64 `json:"variantId,omitempty"`
 	VariantTitle string `json:"variantTitle,omitempty"`
 }
 
 // The table is requested by every open page every few seconds, so it is built
-// at most once per lbTTL and served from memory.
+// at most once per lbTTL and served from memory. The cached data is always the
+// full (staff) view; public responses are filtered per request so a guest can
+// never receive a cached copy with names or task details.
 const lbTTL = 3 * time.Second
 
 func (s *Server) handleLeaderboard(w http.ResponseWriter, r *http.Request, u *User) {
 	id := pathID(r, "id")
-	if e, ok := s.lbCache.Load(id); ok && time.Now().Before(e.(*lbEntry).until) {
-		w.Header().Set("Content-Type", "application/json; charset=utf-8")
-		w.Header().Set("Cache-Control", "no-store")
-		_, _ = w.Write(e.(*lbEntry).body)
-		return
-	}
 	ctx := r.Context()
+	now := time.Now()
 	var published, variantsEnabled bool
-	if err := s.db.QueryRow(ctx, "SELECT is_published, variants_enabled FROM contests WHERE id = $1", id).
-		Scan(&published, &variantsEnabled); err != nil || (!published && !u.IsStaff()) {
+	var endsAt time.Time
+	err := s.db.QueryRow(ctx, "SELECT is_published, variants_enabled, ends_at FROM contests WHERE id = $1", id).
+		Scan(&published, &variantsEnabled, &endsAt)
+	if err != nil || (!published && !u.IsStaff()) {
 		fail(w, http.StatusNotFound, "not_found")
 		return
 	}
-	tasks, list, err := s.buildLeaderboard(ctx, id)
-	if err != nil {
-		internal(w, r, err)
-		return
+
+	var tasks []lbTask
+	var list []*lbRow
+	if e, ok := s.lbCache.Load(id); ok && now.Before(e.(*lbEntry).until) {
+		entry := e.(*lbEntry)
+		tasks, list, variantsEnabled = entry.tasks, entry.rows, entry.variantsEnabled
+	} else {
+		tasks, list, err = s.buildLeaderboard(ctx, id)
+		if err != nil {
+			internal(w, r, err)
+			return
+		}
+		if published { // drafts are visible to staff only and must not be served from the shared cache
+			s.lbCache.Store(id, &lbEntry{tasks: tasks, rows: list, variantsEnabled: variantsEnabled, until: now.Add(lbTTL)})
+		}
 	}
-	body, _ := json.Marshal(map[string]any{"now": time.Now(), "tasks": tasks, "rows": list, "variantsEnabled": variantsEnabled})
-	if published { // drafts are visible to staff only and must not be served from the shared cache
-		s.lbCache.Store(id, &lbEntry{body: body, until: time.Now().Add(lbTTL)})
+
+	finished := now.After(endsAt)
+	resp := map[string]any{"now": now, "variantsEnabled": variantsEnabled, "finished": finished}
+	switch {
+	case u.IsStaff() || finished:
+		// Staff always see the full table; after the contest it is public.
+		resp["tasks"] = tasks
+		resp["rows"] = list
+	default:
+		// While the contest is running, neither task details nor personal data
+		// of participants are public. Guests get aggregate counts only.
+		resp["restricted"] = true
+		if u == nil {
+			resp["aggregated"] = true
+			resp["tasks"] = []lbTask{}
+			resp["rows"] = []*lbRow{}
+			resp["summary"] = map[string]int{"participants": len(list), "tasks": len(tasks)}
+		} else {
+			hiddenTasks := make([]lbTask, len(tasks))
+			for i, t := range tasks {
+				hiddenTasks[i] = lbTask{ID: t.ID, Position: t.Position}
+			}
+			resp["tasks"] = hiddenTasks
+			hiddenRows := make([]*lbRow, len(list))
+			for i, row := range list {
+				hidden := *row
+				hidden.Name = ""
+				hidden.Course = nil
+				hidden.Group = ""
+				hidden.Variant = ""
+				hidden.VariantTotal = 0
+				hidden.LastAt = nil
+				hiddenRows[i] = &hidden
+			}
+			resp["rows"] = hiddenRows
+		}
 	}
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-store")
-	_, _ = w.Write(body)
+	writeJSON(w, http.StatusOK, resp)
 }
 
 // buildLeaderboard returns the tasks of a contest and the ranked participants.

@@ -136,7 +136,7 @@ function Solve({
   const isScript = task.kind === 'script'
   const isChoice = task.kind === 'choice'
   const canRun = isSql && (isStaff || state === 'running')
-  const limit = contest.maxAttempts
+  const limit = contest.maxAttempts ?? null
   const exhausted = limit !== null && task.attempts >= limit
   const answer = isChoice ? JSON.stringify([...selected].sort((a, b) => a - b)) : text
 
@@ -232,7 +232,7 @@ function Solve({
           {task.position}. {task.title}
         </Typography>
         {contest.dynamicScoring && !task.manual && task.currentPoints !== undefined && (!task.my || task.my.score === 0) && (
-          <Tooltip title={t('task.dynamicPriceHint', { rates: contest.dynamicRates.map((r) => `${r}%`).join(' / ') })}>
+          <Tooltip title={t('task.dynamicPriceHint', { rates: (contest.dynamicRates ?? []).map((r) => `${r}%`).join(' / ') })}>
             <Chip size="small" color="info" variant="outlined" label={t('task.dynamicPrice', { current: task.currentPoints, max: task.points })} />
           </Tooltip>
         )}

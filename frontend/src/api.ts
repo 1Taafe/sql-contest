@@ -96,26 +96,27 @@ export interface Contest {
   kind: ContestKind
   title: string
   description: string
-  schemaId: number | null
+  /** Service fields below are only sent to signed-in users; guests receive a public subset. */
+  schemaId?: number | null
   startsAt: string
   endsAt: string
   isPublished: boolean
   /** Submissions allowed per task; null is unlimited. */
-  maxAttempts: number | null
+  maxAttempts?: number | null
   /** Screen capture proctoring is required during the contest. */
   proctoringEnabled: boolean
   /** Snapshots or low-fps screen video. */
-  proctoringMode: ProctorMode
+  proctoringMode?: ProctorMode
   /** How often a compressed screen snapshot is taken, seconds. */
-  proctoringIntervalSec: number
+  proctoringIntervalSec?: number
   /** The exam uses variants: each has its own set of tasks. */
-  variantsEnabled: boolean
+  variantsEnabled?: boolean
   /** Correct auto-checked solutions are worth less after earlier solvers. */
-  dynamicScoring: boolean
+  dynamicScoring?: boolean
   /** Percentages for the 1st, 2nd, 3rd and later solvers. */
-  dynamicRates: number[]
+  dynamicRates?: number[]
   /** Number of variants of the exam. */
-  variants: number
+  variants?: number
   taskCount: number
   participants: number
 }
@@ -421,19 +422,25 @@ export interface MySubmission {
 }
 
 export interface LeaderboardData {
+  finished?: boolean
+  /** Details are hidden until the contest finishes. */
+  restricted?: boolean
+  /** Guest response while the contest is not finished: aggregate counts only. */
+  aggregated?: boolean
+  summary?: { participants: number; tasks: number }
   variantsEnabled: boolean
-  tasks: { id: number; position: number; title: string; points: number; kind: string; variantId?: number; variantTitle?: string }[]
+  tasks: { id: number; position: number; title?: string; points?: number; kind?: string; variantId?: number; variantTitle?: string }[]
   rows: {
     place: number
     userId: number
-    name: string
-    course: number | null
-    group: string
+    name?: string
+    course?: number | null
+    group?: string
     variant?: string
     variantTotal?: number
     cells: Record<string, { score: number; manual?: boolean; pending?: boolean }>
     total: number
-    lastAt: string | null
+    lastAt?: string | null
   }[]
 }
 

@@ -61,12 +61,24 @@ export default function Leaderboard({ contestId, live, canExport, onCellClick }:
   })
   if (q.isLoading) return <Loading />
   if (q.error || !q.data) return <Alert severity="error">{errorText(t, q.error)}</Alert>
-  const { tasks, rows, variantsEnabled } = q.data
+  const { tasks, rows, variantsEnabled, restricted, aggregated, summary } = q.data
+  if (aggregated) {
+    return (
+      <Alert severity="info">
+        {t('lb.aggregated', { participants: summary?.participants ?? 0, tasks: summary?.tasks ?? 0 })}
+      </Alert>
+    )
+  }
   if (rows.length === 0) return <Alert severity="info">{t('lb.empty')}</Alert>
-  const max = tasks.reduce((sum, task) => sum + task.points, 0)
+  const max = tasks.reduce((sum, task) => sum + (task.points ?? 0), 0)
 
   return (
     <Box>
+      {restricted && (
+        <Alert severity="info" sx={{ mb: 1 }}>
+          {t('lb.restricted')}
+        </Alert>
+      )}
       {canExport && (
         <Box sx={{ display: 'flex', justifyContent: 'flex-end', mb: 1 }}>
           <Button size="small" variant="outlined" startIcon={<DownloadIcon />} onClick={(e) => setMenu(e.currentTarget)}>
@@ -103,23 +115,25 @@ export default function Leaderboard({ contestId, live, canExport, onCellClick }:
                 {t('lb.place')}
               </TableCell>
               <TableCell>{t('lb.participant')}</TableCell>
-              <TableCell>{t('lb.group')}</TableCell>
-              <TableCell align="center">{t('lb.course')}</TableCell>
+              {!restricted && <TableCell>{t('lb.group')}</TableCell>}
+              {!restricted && <TableCell align="center">{t('lb.course')}</TableCell>}
               {variantsEnabled && <TableCell>{t('variants.variant')}</TableCell>}
               {!variantsEnabled &&
                 tasks.map((task) => (
-                  <Tooltip key={task.id} title={`${task.title} — ${t('task.points', { count: task.points })}`}>
+                  <Tooltip key={task.id} title={task.title ? `${task.title} — ${t('task.points', { count: task.points ?? 0 })}` : ''}>
                     <TableCell align="center" sx={{ whiteSpace: 'nowrap' }}>
                       №{task.position}
-                      <Typography variant="caption" color="text.secondary" component="div">
-                        {task.points}
-                      </Typography>
+                      {task.points ? (
+                        <Typography variant="caption" color="text.secondary" component="div">
+                          {task.points}
+                        </Typography>
+                      ) : null}
                     </TableCell>
                   </Tooltip>
                 ))}
               <TableCell align="right" sx={{ whiteSpace: 'nowrap' }}>
                 {t('lb.total')}
-                {!variantsEnabled && (
+                {!variantsEnabled && !restricted && (
                   <Typography variant="caption" color="text.secondary" component="div">
                     {max}
                   </Typography>
@@ -158,14 +172,16 @@ export default function Leaderboard({ contestId, live, canExport, onCellClick }:
                     </Box>
                   )}
                 </TableCell>
-                <TableCell sx={{ fontWeight: row.userId === user?.id ? 600 : undefined }}>{row.name}</TableCell>
-                <TableCell>{row.group}</TableCell>
-                <TableCell align="center">{row.course ?? ''}</TableCell>
+                <TableCell sx={{ fontWeight: row.userId === user?.id ? 600 : undefined }}>
+                  {row.name || (restricted ? t('lb.hiddenParticipant') : '')}
+                </TableCell>
+                {!restricted && <TableCell>{row.group ?? ''}</TableCell>}
+                {!restricted && <TableCell align="center">{row.course ?? ''}</TableCell>}
                 {variantsEnabled && <TableCell sx={{ whiteSpace: 'nowrap' }}>{row.variant || '—'}</TableCell>}
                 {!variantsEnabled &&
                   tasks.map((task) => {
                     const cell = row.cells[task.id]
-                    const full = cell && task.points > 0 && cell.score >= task.points
+                    const full = !!cell && !restricted && (task.points ?? 0) > 0 && cell.score >= (task.points ?? 0)
                     const title = cell?.pending ? t('lb.pending') : cell?.manual ? t('lb.manual') : ''
                     return (
                       <TableCell
@@ -198,7 +214,7 @@ export default function Leaderboard({ contestId, live, canExport, onCellClick }:
                         aria-label={t('sub.reset')}
                         onClick={() => {
                           setResetMessage('')
-                          setResetTarget({ userId: row.userId, name: row.name })
+                          setResetTarget({ userId: row.userId, name: row.name ?? '' })
                         }}
                       >
                         <RestartAltIcon fontSize="small" />

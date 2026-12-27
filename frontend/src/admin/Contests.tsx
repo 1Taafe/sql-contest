@@ -147,14 +147,14 @@ export function ContestDialog({ contest, kind: initialKind = 'olympiad', onClose
                 control={
                   <Switch
                     checked={variantsEnabled}
-                    disabled={!!contest && contest.variants > 0}
+                    disabled={!!contest && (contest.variants ?? 0) > 0}
                     onChange={(e) => setVariantsEnabled(e.target.checked)}
                   />
                 }
                 label={t('admin.variantsEnabled')}
               />
               <Typography variant="body2" color="text.secondary">
-                {t(contest && contest.variants > 0 ? 'admin.variantsLockedHint' : variantsEnabled ? 'admin.variantsEnabledHint' : 'admin.variantsDisabledHint')}
+                {t(contest && (contest.variants ?? 0) > 0 ? 'admin.variantsLockedHint' : variantsEnabled ? 'admin.variantsEnabledHint' : 'admin.variantsDisabledHint')}
               </Typography>
             </>
           )}
