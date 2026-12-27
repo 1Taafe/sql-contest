@@ -100,7 +100,7 @@ export default function Leaderboard({ contestId, live, canExport, onCellClick }:
           </Menu>
         </Box>
       )}
-      <TableContainer component={Paper} variant="outlined" sx={{ maxHeight: 'calc(100vh - 260px)', borderRadius: 2.5 }}>
+      <TableContainer component={Paper} variant="outlined" sx={{ maxHeight: 'calc(100vh - 260px)', borderRadius: 1.25 }}>
         <Table
           size="small"
           stickyHeader

@@ -469,11 +469,23 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request, _ *User) {
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
-func (s *Server) handleMe(w http.ResponseWriter, _ *http.Request, u *User) {
+func (s *Server) handleMe(w http.ResponseWriter, r *http.Request, u *User) {
 	lim := s.curLimits()
+	_, passkeysErr := s.ensureWebAuthn()
+	passkeysEnabled := passkeysErr == nil
+	passkeyPrompt := false
+	if u != nil && passkeysEnabled {
+		prompt, err := s.passkeyPromptFor(r.Context(), u.ID)
+		if err == nil {
+			passkeyPrompt = prompt
+		} else if !errors.Is(err, pgx.ErrNoRows) {
+			slog.Warn("passkey prompt lookup failed", "user", u.ID, "err", err)
+		}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"user": u, "dbms": s.sb.Names(), "googleEnabled": s.googleEnabled(), "mailEnabled": s.cfg.SMTPHost != "", "now": time.Now(),
 		"registrationMode": s.cfg.RegistrationMode, "registrationDomains": s.cfg.RegistrationDomains,
+		"passkeysEnabled": passkeysEnabled, "passkeyPrompt": passkeyPrompt,
 		// The interface pauses the run and submit buttons for as long as the server would refuse them.
 		"runIntervalMs": lim.RunIntervalMs, "submitIntervalMs": lim.SubmitIntervalMs,
 	})

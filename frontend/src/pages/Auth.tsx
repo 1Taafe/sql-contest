@@ -4,9 +4,11 @@ import {
   Alert, Box, Button, Checkbox, Dialog, DialogActions, DialogContent, DialogTitle, Divider, FormControlLabel, Link,
   MenuItem, Paper, Stack, TextField, Typography,
 } from '@mui/material'
+import FingerprintIcon from '@mui/icons-material/Fingerprint'
 import { useTranslation } from 'react-i18next'
 import { api, ApiError, type Role } from '../api'
 import { errorText, readStored, useMe, useNotify, useRefreshMe, writeStored } from '../util'
+import { loginWithPasskey, passkeysSupported } from '../passkey'
 import LogoBackdrop from '../components/LogoBackdrop'
 import PrivacyPolicy from '../components/PrivacyPolicy'
 
@@ -279,18 +281,38 @@ function VerificationSentCard({ title, email }: { title: string; email: string }
 export function Login() {
   const { t } = useTranslation()
   const location = useLocation()
+  const navigate = useNavigate()
+  const refresh = useRefreshMe()
   const [params] = useSearchParams()
-  const { googleEnabled, registrationMode } = useMe()
+  const { googleEnabled, registrationMode, passkeysEnabled } = useMe()
   const googleError = params.get('googleError')
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [resending, setResending] = useState(false)
   const [resent, setResent] = useState(false)
+  const [passkeyBusy, setPasskeyBusy] = useState(false)
+  const [passkeyError, setPasskeyError] = useState('')
   const { notify } = useNotify()
   const cooldown = useMailCooldown(email)
   const badEmail = email.trim() !== '' && !emailValid(email)
   const { emailProps, showEmailError } = useEmailError()
-  const { error, errorCode, busy, submit } = useAuthSubmit((location.state as { from?: string } | null)?.from ?? '/')
+  const target = (location.state as { from?: string } | null)?.from ?? '/'
+  const { error, errorCode, busy, submit } = useAuthSubmit(target)
+  const passkeyAvailable = passkeysEnabled && passkeysSupported()
+  const loginPasskey = async () => {
+    if (passkeyBusy || busy) return
+    setPasskeyBusy(true)
+    setPasskeyError('')
+    try {
+      await loginWithPasskey()
+      await refresh()
+      navigate(target, { replace: true })
+    } catch (err) {
+      setPasskeyError(errorText(t, err))
+    } finally {
+      setPasskeyBusy(false)
+    }
+  }
   const resendVerification = async () => {
     if (!emailValid(email) || resending || cooldown.remaining > 0) return
     setResending(true)
@@ -309,6 +331,7 @@ export function Login() {
     <AuthCard title={t('auth.loginTitle')} onSubmit={submit(() => api('POST', '/auth/login', { email, password }))}>
       {googleError && <Alert severity="error">{t(`errors.${googleError}`, { defaultValue: googleError })}</Alert>}
       {error && errorCode !== 'email_not_verified' && <Alert severity="error">{error}</Alert>}
+      {passkeyError && <Alert severity="error">{passkeyError}</Alert>}
       {errorCode === 'email_not_verified' && (
         <Alert
           severity="warning"
@@ -346,15 +369,23 @@ export function Login() {
           {t('auth.forgotPassword')}
         </Link>
       </Typography>
-      <Button type="submit" variant="contained" size="large" disabled={busy || !email || !password || badEmail}>
+      <Button type="submit" variant="contained" size="large" disabled={busy || passkeyBusy || !email || !password || badEmail}>
         {t('auth.login')}
       </Button>
-      {googleEnabled && (
-        <>
-          <OrDivider />
-          <GoogleButton label={t('auth.googleLogin')} />
-        </>
+      {(passkeyAvailable || googleEnabled) && <OrDivider />}
+      {passkeyAvailable && (
+        <Button
+          type="button"
+          variant="outlined"
+          size="large"
+          startIcon={<FingerprintIcon />}
+          onClick={() => void loginPasskey()}
+          disabled={busy || passkeyBusy}
+        >
+          {passkeyBusy ? t('auth.passkeyWaiting') : t('auth.passkeyLogin')}
+        </Button>
       )}
+      {googleEnabled && <GoogleButton label={t('auth.googleLogin')} disabled={passkeyBusy} />}
       {registrationMode !== 'invite' && (
         <Typography variant="body2">
           {t('auth.noAccount')}{' '}

@@ -17,6 +17,8 @@ export function useMe() {
     dbms: q.data?.dbms ?? [],
     googleEnabled: q.data?.googleEnabled ?? false,
     mailEnabled: q.data?.mailEnabled ?? false,
+    passkeysEnabled: q.data?.passkeysEnabled ?? false,
+    passkeyPrompt: q.data?.passkeyPrompt ?? false,
     registrationMode: q.data?.registrationMode ?? 'invite',
     registrationDomains: q.data?.registrationDomains ?? [],
     runIntervalMs: q.data?.runIntervalMs ?? 0,

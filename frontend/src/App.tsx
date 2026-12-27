@@ -15,9 +15,12 @@ import SettingsIcon from '@mui/icons-material/Settings'
 import LogoutIcon from '@mui/icons-material/Logout'
 import LinkIcon from '@mui/icons-material/Link'
 import KeyIcon from '@mui/icons-material/Key'
+import FingerprintIcon from '@mui/icons-material/Fingerprint'
 import BugReportIcon from '@mui/icons-material/BugReport'
+import { useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import { api } from './api'
+import { passkeysSupported } from './passkey'
 import { useMe, useNotify, useRefreshMe, userName } from './util'
 import Footer from './components/Footer'
 import SchemaLoader from './components/SchemaLoader'
@@ -39,6 +42,8 @@ const Privacy = lazy(() => import('./pages/Privacy'))
 const Changelog = lazy(() => import('./pages/Changelog'))
 const ChangePasswordDialog = lazy(() => import('./components/ChangePasswordDialog'))
 const AppearanceDialog = lazy(() => import('./components/AppearanceDialog'))
+const PasskeysDialog = lazy(() => import('./components/PasskeysDialog'))
+const PasskeyPrompt = lazy(() => import('./components/PasskeyPrompt'))
 const Login = lazy(() => import('./pages/Auth').then((m) => ({ default: m.Login })))
 const Register = lazy(() => import('./pages/Auth').then((m) => ({ default: m.Register })))
 const Invite = lazy(() => import('./pages/Auth').then((m) => ({ default: m.Invite })))
@@ -129,7 +134,7 @@ const adminLinks = [
 
 function Header() {
   const { t } = useTranslation()
-  const { user, isAdmin, isStaff, googleEnabled, registrationMode } = useMe()
+  const { user, isAdmin, isStaff, googleEnabled, registrationMode, passkeysEnabled } = useMe()
   const refresh = useRefreshMe()
   const navigate = useNavigate()
   const location = useLocation()
@@ -138,6 +143,7 @@ function Header() {
   const [userMenu, setUserMenu] = useState<HTMLElement | null>(null)
   const [adminMenu, setAdminMenu] = useState<HTMLElement | null>(null)
   const [passwordOpen, setPasswordOpen] = useState(false)
+  const [passkeysOpen, setPasskeysOpen] = useState(false)
   const [appearanceOpen, setAppearanceOpen] = useState(false)
   const [scrolled, setScrolled] = useState(false)
 
@@ -299,6 +305,19 @@ function Header() {
                     <ListItemText>{t('auth.linkGoogle')}</ListItemText>
                   </MenuItem>
                 )}
+                {passkeysEnabled && (
+                  <MenuItem
+                    onClick={() => {
+                      setUserMenu(null)
+                      setPasskeysOpen(true)
+                    }}
+                  >
+                    <ListItemIcon>
+                      <FingerprintIcon fontSize="small" />
+                    </ListItemIcon>
+                    <ListItemText>{t('passkeys.menu')}</ListItemText>
+                  </MenuItem>
+                )}
                 <MenuItem
                   onClick={() => {
                     setUserMenu(null)
@@ -320,6 +339,11 @@ function Header() {
               {passwordOpen && (
                 <Suspense fallback={null}>
                   <ChangePasswordDialog hasPassword={user.hasPassword} onClose={() => setPasswordOpen(false)} />
+                </Suspense>
+              )}
+              {passkeysOpen && (
+                <Suspense fallback={null}>
+                  <PasskeysDialog onClose={() => setPasskeysOpen(false)} />
                 </Suspense>
               )}
             </>
@@ -367,13 +391,21 @@ function NotFound() {
 /** All regular pages: header and container. */
 function AppLayout() {
   const { t } = useTranslation()
-  const { loading, user } = useMe()
+  const { loading, user, passkeyPrompt, passkeysEnabled } = useMe()
   const { notify } = useNotify()
+  const qc = useQueryClient()
   const location = useLocation()
   const navigate = useNavigate()
   const [params] = useSearchParams()
   const googleLinked = params.get('googleLinked')
   const googleError = params.get('googleError')
+  const [passkeyPromptHidden, setPasskeyPromptHidden] = useState(false)
+  // A new browser session or account gets the one-time passkey offer again.
+  useEffect(() => {
+    setPasskeyPromptHidden(false)
+  }, [user?.id])
+  const showPasskeyPrompt = !passkeyPromptHidden && !!user && passkeyPrompt && passkeysEnabled &&
+    passkeysSupported() && location.pathname !== '/google'
   // A contest page keeps its component while switching its inner tabs: the
   // proctoring capture must survive moving from "tasks" to other contest tabs.
   // Other pages still get the short fade-in transition on navigation.
@@ -424,6 +456,16 @@ function AppLayout() {
         </Box>
       </Container>
       <Footer />
+      {showPasskeyPrompt && (
+        <Suspense fallback={null}>
+          <PasskeyPrompt
+            onDone={() => {
+              setPasskeyPromptHidden(true)
+              void qc.invalidateQueries({ queryKey: ['me'] })
+            }}
+          />
+        </Suspense>
+      )}
     </Box>
   )
 }

@@ -250,9 +250,11 @@ const GLASS_PALETTES: { light: PaletteOptions; dark: PaletteOptions } = {
   },
 }
 
-const GLASS_BACKDROP = 'blur(28px) saturate(180%)'
-const GLASS_SHADOW = '0 24px 55px -32px rgba(0, 0, 0, 0.38), inset 0 1px 0 rgba(255, 255, 255, 0.5), inset 0 0 0 1px rgba(255, 255, 255, 0.12)'
+const GLASS_BACKDROP = 'blur(18px) saturate(150%)'
+const GLASS_SHADOW = '0 10px 28px -22px rgba(0, 0, 0, 0.4), inset 0 1px 0 rgba(255, 255, 255, 0.45)'
+const GLASS_SHADOW_DARK = '0 10px 28px -22px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.1)'
 const GLASS_SHEEN = 'linear-gradient(180deg, rgba(255, 255, 255, 0.15) 0%, rgba(255, 255, 255, 0.02) 38%, rgba(255, 255, 255, 0) 100%)'
+const GLASS_SHEEN_DARK = 'linear-gradient(180deg, rgba(255, 255, 255, 0.045) 0%, rgba(255, 255, 255, 0.01) 38%, rgba(255, 255, 255, 0) 100%)'
 
 /** Builds the MUI theme for the chosen color palette in light and dark modes. */
 export function createAppTheme(id: ColorThemeId, locale: Localization, appearance: AppearanceStyle = 'palettes'): Theme {
@@ -290,39 +292,44 @@ export function createAppTheme(id: ColorThemeId, locale: Localization, appearanc
             html: {
               overflowX: 'clip',
               overflowY: 'scroll',
-              ...(glass ? { backgroundColor: 'var(--mui-palette-background-default)' } : {}),
+              ...(glass ? { backgroundColor: '#EEF2F7' } : {}),
             },
+            ...(glass ? { 'html.dark': { backgroundColor: '#0A0D13' } } : {}),
             body: {
               overflowX: 'clip',
               WebkitFontSmoothing: 'antialiased',
               MozOsxFontSmoothing: 'grayscale',
               ...(glass ? {
                 minHeight: '100dvh',
-                backgroundColor: '#EEF2F7',
-                backgroundImage: [
-                  'radial-gradient(1150px 800px at 6% -6%, rgba(128, 196, 255, 0.42) 0%, transparent 60%)',
-                  'radial-gradient(980px 720px at 97% 4%, rgba(255, 182, 200, 0.34) 0%, transparent 58%)',
-                  'radial-gradient(1050px 820px at 50% 108%, rgba(166, 150, 255, 0.3) 0%, transparent 62%)',
-                  'linear-gradient(180deg, #F4F8FD 0%, #EDF2F8 55%, #F0F0FA 100%)',
-                ].join(', '),
-                backgroundAttachment: 'fixed',
-                backgroundRepeat: 'no-repeat',
-                backgroundSize: 'cover',
+                backgroundColor: 'transparent',
+                // A fixed, promoted layer keeps the smooth wallpaper out of
+                // the scroll repaint path (background-attachment: fixed janks).
+                '&::before': {
+                  content: '""',
+                  position: 'fixed',
+                  inset: 0,
+                  zIndex: -1,
+                  pointerEvents: 'none',
+                  transform: 'translateZ(0)',
+                  backgroundImage: [
+                    'radial-gradient(1150px 800px at 6% -6%, rgba(128, 196, 255, 0.42) 0%, transparent 60%)',
+                    'radial-gradient(980px 720px at 97% 4%, rgba(255, 182, 200, 0.34) 0%, transparent 58%)',
+                    'radial-gradient(1050px 820px at 50% 108%, rgba(166, 150, 255, 0.3) 0%, transparent 62%)',
+                    'linear-gradient(180deg, #F4F8FD 0%, #EDF2F8 55%, #F0F0FA 100%)',
+                  ].join(', '),
+                  backgroundRepeat: 'no-repeat',
+                  backgroundSize: 'cover',
+                },
               } : {}),
             },
             ...(glass ? {
-              'html.dark body': {
-                backgroundColor: '#0A0D13',
+              'html.dark body::before': {
                 backgroundImage: [
                   'radial-gradient(1150px 800px at 6% -6%, rgba(42, 116, 255, 0.3) 0%, transparent 60%)',
                   'radial-gradient(980px 720px at 97% 4%, rgba(255, 80, 120, 0.16) 0%, transparent 58%)',
                   'radial-gradient(1050px 820px at 50% 108%, rgba(120, 92, 255, 0.22) 0%, transparent 62%)',
                   'linear-gradient(180deg, #0B0E14 0%, #090C12 55%, #0D0F1A 100%)',
                 ].join(', '),
-              },
-              footer: {
-                backdropFilter: 'blur(26px) saturate(170%)',
-                WebkitBackdropFilter: 'blur(26px) saturate(170%)',
               },
             } : {}),
             '@keyframes pageIn': {
@@ -363,11 +370,17 @@ export function createAppTheme(id: ColorThemeId, locale: Localization, appearanc
                   backgroundImage: 'linear-gradient(180deg, rgba(255, 255, 255, 0.32), rgba(255, 255, 255, 0) 55%)',
                   boxShadow: '0 10px 24px -12px rgba(8, 22, 48, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.4)',
                 },
+                'html.dark &.MuiButton-contained': {
+                  backgroundImage: 'linear-gradient(180deg, rgba(255, 255, 255, 0.12), rgba(255, 255, 255, 0) 55%)',
+                  boxShadow: '0 10px 24px -12px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.14)',
+                },
                 '&.MuiButton-outlined': {
-                  backgroundColor: 'color-mix(in srgb, var(--mui-palette-background-paper) 58%, transparent)',
-                  backdropFilter: 'blur(12px)',
-                  WebkitBackdropFilter: 'blur(12px)',
+                  backgroundColor: 'color-mix(in srgb, var(--mui-palette-background-paper) 70%, transparent)',
                   boxShadow: 'inset 0 1px 0 rgba(255, 255, 255, 0.35)',
+                },
+                'html.dark &.MuiButton-outlined': {
+                  backgroundColor: 'color-mix(in srgb, var(--mui-palette-background-paper) 45%, transparent)',
+                  boxShadow: 'inset 0 1px 0 rgba(255, 255, 255, 0.08)',
                 },
                 '&.MuiButton-text': {
                   '&:hover': { backgroundColor: 'var(--mui-palette-action-hover)' },
@@ -395,11 +408,16 @@ export function createAppTheme(id: ColorThemeId, locale: Localization, appearanc
           styleOverrides: {
             root: {
               backgroundImage: glass ? GLASS_SHEEN : 'none',
+              // A Paper wrapping a table or list clips selected rows and sticky
+              // headers to the rounded corners instead of letting them poke out.
+              '&:has(> .MuiTableContainer-root), &:has(> .MuiList-root)': { overflow: 'hidden' },
               ...(glass ? {
                 backgroundColor: 'var(--mui-palette-background-paper)',
-                backdropFilter: GLASS_BACKDROP,
-                WebkitBackdropFilter: GLASS_BACKDROP,
                 boxShadow: GLASS_SHADOW,
+                'html.dark &': {
+                  backgroundImage: GLASS_SHEEN_DARK,
+                  boxShadow: GLASS_SHADOW_DARK,
+                },
               } : {}),
             },
           },
@@ -412,9 +430,14 @@ export function createAppTheme(id: ColorThemeId, locale: Localization, appearanc
                 backgroundColor: 'var(--mui-palette-background-paper)',
                 backgroundImage: GLASS_SHEEN,
                 border: '1px solid rgba(255, 255, 255, 0.24)',
-                backdropFilter: 'blur(40px) saturate(185%)',
-                WebkitBackdropFilter: 'blur(40px) saturate(185%)',
-                boxShadow: '0 36px 90px -32px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.55), inset 0 0 0 1px rgba(255, 255, 255, 0.14)',
+                backdropFilter: 'blur(22px) saturate(160%)',
+                WebkitBackdropFilter: 'blur(22px) saturate(160%)',
+                boxShadow: '0 24px 64px -28px rgba(0, 0, 0, 0.5), inset 0 1px 0 rgba(255, 255, 255, 0.5)',
+                'html.dark &': {
+                  backgroundImage: GLASS_SHEEN_DARK,
+                  border: '1px solid rgba(255, 255, 255, 0.11)',
+                  boxShadow: '0 24px 64px -28px rgba(0, 0, 0, 0.65), inset 0 1px 0 rgba(255, 255, 255, 0.12)',
+                },
               } : {}),
             },
           },
@@ -442,9 +465,8 @@ export function createAppTheme(id: ColorThemeId, locale: Localization, appearanc
                 overflowWrap: 'normal',
                 wordBreak: 'normal',
                 ...(glass ? {
-                  backgroundColor: 'var(--mui-palette-background-paper)',
-                  backdropFilter: 'blur(20px) saturate(165%)',
-                  WebkitBackdropFilter: 'blur(20px) saturate(165%)',
+                  backgroundColor: 'var(--mui-palette-background-default)',
+                  backgroundImage: 'linear-gradient(var(--mui-palette-background-paper), var(--mui-palette-background-paper))',
                 } : {}),
               },
             },
@@ -459,9 +481,14 @@ export function createAppTheme(id: ColorThemeId, locale: Localization, appearanc
                 backgroundColor: 'var(--mui-palette-background-paper)',
                 backgroundImage: GLASS_SHEEN,
                 border: '1px solid rgba(255, 255, 255, 0.22)',
-                backdropFilter: 'blur(34px) saturate(185%)',
-                WebkitBackdropFilter: 'blur(34px) saturate(185%)',
-                boxShadow: '0 28px 64px -26px rgba(0, 0, 0, 0.5), inset 0 1px 0 rgba(255, 255, 255, 0.48), inset 0 0 0 1px rgba(255, 255, 255, 0.12)',
+                backdropFilter: GLASS_BACKDROP,
+                WebkitBackdropFilter: GLASS_BACKDROP,
+                boxShadow: '0 18px 48px -22px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.48)',
+                'html.dark &': {
+                  backgroundImage: GLASS_SHEEN_DARK,
+                  border: '1px solid rgba(255, 255, 255, 0.1)',
+                  boxShadow: '0 18px 48px -22px rgba(0, 0, 0, 0.6), inset 0 1px 0 rgba(255, 255, 255, 0.1)',
+                },
               } : {}),
             },
           },
@@ -471,11 +498,7 @@ export function createAppTheme(id: ColorThemeId, locale: Localization, appearanc
             root: {
               borderRadius: glass ? 16 : 12,
               animation: 'fadeUp 200ms ease-out both',
-              ...(glass ? {
-                backdropFilter: 'blur(16px) saturate(160%)',
-                WebkitBackdropFilter: 'blur(16px) saturate(160%)',
-                boxShadow: 'inset 0 1px 0 rgba(255, 255, 255, 0.28)',
-              } : {}),
+
             },
           },
         },
@@ -483,11 +506,7 @@ export function createAppTheme(id: ColorThemeId, locale: Localization, appearanc
           styleOverrides: {
             root: {
               fontWeight: 500,
-              ...(glass ? {
-                backdropFilter: 'blur(12px)',
-                WebkitBackdropFilter: 'blur(12px)',
-                boxShadow: 'inset 0 1px 0 rgba(255, 255, 255, 0.28)',
-              } : {}),
+
             },
           },
         },
@@ -530,12 +549,8 @@ export function createAppTheme(id: ColorThemeId, locale: Localization, appearanc
               padding: '6px 10px',
               fontSize: 12,
               ...(glass ? {
-                backgroundColor: 'rgba(18, 22, 38, 0.74)',
+                backgroundColor: 'rgba(18, 22, 38, 0.86)',
                 color: '#FFFFFF',
-                backdropFilter: 'blur(18px) saturate(170%)',
-                WebkitBackdropFilter: 'blur(18px) saturate(170%)',
-                border: '1px solid rgba(255, 255, 255, 0.16)',
-                boxShadow: '0 14px 34px -12px rgba(0, 0, 0, 0.55)',
               } : {}),
             },
           },
@@ -551,25 +566,39 @@ export function createAppTheme(id: ColorThemeId, locale: Localization, appearanc
           },
         },
         ...(glass ? {
+          MuiDrawer: {
+            styleOverrides: {
+              paper: {
+                backgroundColor: 'var(--mui-palette-background-paper)',
+                backgroundImage: GLASS_SHEEN,
+                backdropFilter: GLASS_BACKDROP,
+                WebkitBackdropFilter: GLASS_BACKDROP,
+                boxShadow: GLASS_SHADOW,
+                'html.dark &': {
+                  backgroundImage: GLASS_SHEEN_DARK,
+                  boxShadow: GLASS_SHADOW_DARK,
+                },
+              },
+            },
+          },
           MuiAppBar: {
             defaultProps: { color: 'transparent' as const },
             styleOverrides: {
               root: {
                 backgroundColor: 'var(--mui-palette-background-paper)',
                 backgroundImage: 'linear-gradient(180deg, rgba(255, 255, 255, 0.22), rgba(255, 255, 255, 0.03))',
-                backdropFilter: 'blur(34px) saturate(185%)',
-                WebkitBackdropFilter: 'blur(34px) saturate(185%)',
+                backdropFilter: GLASS_BACKDROP,
+                WebkitBackdropFilter: GLASS_BACKDROP,
                 boxShadow: 'inset 0 -1px 0 var(--mui-palette-divider)',
+                'html.dark &': {
+                  backgroundImage: 'linear-gradient(180deg, rgba(255, 255, 255, 0.06), rgba(255, 255, 255, 0))',
+                },
               },
             },
           },
           MuiBackdrop: {
             styleOverrides: {
-              root: {
-                backgroundColor: 'rgba(8, 12, 20, 0.24)',
-                backdropFilter: 'blur(12px) saturate(130%)',
-                WebkitBackdropFilter: 'blur(12px) saturate(130%)',
-              },
+              root: { backgroundColor: 'rgba(8, 12, 20, 0.32)' },
             },
           },
           MuiToggleButton: {
@@ -577,10 +606,10 @@ export function createAppTheme(id: ColorThemeId, locale: Localization, appearanc
               root: {
                 borderRadius: 14,
                 borderColor: 'var(--mui-palette-divider)',
-                backgroundColor: 'color-mix(in srgb, var(--mui-palette-background-paper) 55%, transparent)',
-                backdropFilter: 'blur(12px)',
-                WebkitBackdropFilter: 'blur(12px)',
-                boxShadow: 'inset 0 1px 0 rgba(255, 255, 255, 0.3)',
+                backgroundColor: 'color-mix(in srgb, var(--mui-palette-background-paper) 70%, transparent)',
+                'html.dark &': {
+                  backgroundColor: 'color-mix(in srgb, var(--mui-palette-background-paper) 45%, transparent)',
+                },
                 '&.Mui-selected': {
                   backgroundColor: 'color-mix(in srgb, var(--mui-palette-primary-main) 18%, transparent)',
                   borderColor: 'var(--mui-palette-primary-main)',
@@ -593,9 +622,10 @@ export function createAppTheme(id: ColorThemeId, locale: Localization, appearanc
             styleOverrides: {
               root: {
                 borderRadius: 12,
-                backgroundColor: 'color-mix(in srgb, var(--mui-palette-background-paper) 62%, transparent)',
-                backdropFilter: 'blur(12px)',
-                WebkitBackdropFilter: 'blur(12px)',
+                backgroundColor: 'color-mix(in srgb, var(--mui-palette-background-paper) 72%, transparent)',
+                'html.dark &': {
+                  backgroundColor: 'color-mix(in srgb, var(--mui-palette-background-paper) 52%, transparent)',
+                },
               },
             },
           },

@@ -17,6 +17,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/go-webauthn/webauthn/webauthn"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -50,6 +51,12 @@ type Server struct {
 	proctorRetention         atomic.Int64           // saved retention days; 0 means the environment default
 	proctorVideoQuality      atomic.Value           // saved video quality preset key
 	proctorVideoQualitySaved atomic.Bool            // an administrator saved the video quality
+
+	webAuthnOnce      sync.Once
+	webAuthn          *webauthn.WebAuthn
+	webAuthnErr       error
+	passkeyMu         sync.Mutex
+	passkeyCeremonies map[string]passkeyCeremony
 }
 
 func New(cfg *config.Config, db *pgxpool.Pool, sb *sandbox.Manager, mailer mail.Mailer) *Server {
@@ -231,6 +238,13 @@ func (s *Server) Handler() http.Handler {
 	api("GET /auth/google/link-user/{id}", accAdmin, s.handleGoogleLinkUserStart)
 	api("POST /auth/google/profile", accAuthed, s.handleGoogleProfile)
 	api("POST /auth/change-password", accAuthed, s.handleChangePassword)
+	api("POST /auth/passkeys/login/begin", accPublic, s.handlePasskeyLoginBegin)
+	api("POST /auth/passkeys/login/finish", accPublic, s.handlePasskeyLoginFinish)
+	api("POST /auth/passkeys/register/begin", accAuthed, s.handlePasskeyRegisterBegin)
+	api("POST /auth/passkeys/register/finish", accAuthed, s.handlePasskeyRegisterFinish)
+	api("GET /auth/passkeys", accAuthed, s.handlePasskeysList)
+	api("DELETE /auth/passkeys/{id}", accAuthed, s.handlePasskeyDelete)
+	api("POST /auth/passkeys/prompted", accAuthed, s.handlePasskeyPrompted)
 	api("POST /error-reports", accPublic, s.handleErrorReportCreate)
 
 	api("GET /contests", accPublic, s.handleContests)

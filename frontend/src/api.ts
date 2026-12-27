@@ -72,6 +72,13 @@ export interface UserChange {
 
 export type RegistrationMode = 'open' | 'domain' | 'invite'
 
+export interface PasskeyInfo {
+  id: number
+  name: string
+  createdAt: string
+  lastUsedAt: string | null
+}
+
 export interface Me {
   user: User | null
   dbms: Dbms[]
@@ -82,6 +89,10 @@ export interface Me {
   registrationMode: RegistrationMode
   /** E-mail domains allowed in domain registration mode. */
   registrationDomains: string[]
+  /** The server has a valid WebAuthn configuration. */
+  passkeysEnabled: boolean
+  /** Offer a new account to create its first passkey. */
+  passkeyPrompt: boolean
   /** RUN_INTERVAL: the minimum pause between two trial runs of a user. */
   runIntervalMs: number
   /** SUBMIT_INTERVAL: the minimum pause between two submissions of a participant. */
