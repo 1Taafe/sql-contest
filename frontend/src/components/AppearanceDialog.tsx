@@ -16,7 +16,7 @@ const PETS: PetId[] = ['cat', 'bison']
 export default function AppearanceDialog({ onClose }: { onClose: () => void }) {
   const { t } = useTranslation()
   const { mode, systemMode, setMode } = useColorScheme()
-  const { colorTheme, setColorTheme } = useColorTheme()
+  const { colorTheme, setColorTheme, appearance, setAppearance } = useColorTheme()
   const { enabled: petEnabled, pet, setEnabled: setPetEnabled, setPet } = usePet()
   const currentMode = mode ?? 'system'
   const scheme: 'light' | 'dark' = currentMode === 'dark' || (currentMode === 'system' && systemMode === 'dark') ? 'dark' : 'light'
@@ -60,6 +60,99 @@ export default function AppearanceDialog({ onClose }: { onClose: () => void }) {
             </Box>
           </Box>
 
+          <Box>
+            <Typography variant="subtitle2" sx={{ mb: 0.5 }}>
+              {t('theme.style')}
+            </Typography>
+            <Typography variant="body2" color="text.secondary" sx={{ mb: 1.5 }}>
+              {t('theme.styleHint')}
+            </Typography>
+            <Box sx={{ display: 'grid', gap: 1.5, gridTemplateColumns: { xs: '1fr', sm: '1fr 1fr' } }}>
+              <Paper
+                component="button"
+                type="button"
+                variant="outlined"
+                onClick={() => setAppearance('palettes')}
+                aria-pressed={appearance === 'palettes'}
+                sx={{
+                  display: 'flex', alignItems: 'center', gap: 1.5, p: 1.5, textAlign: 'left',
+                  cursor: 'pointer', font: 'inherit', color: 'inherit',
+                  borderColor: appearance === 'palettes' ? 'primary.main' : 'divider',
+                  borderWidth: appearance === 'palettes' ? 2 : 1,
+                  bgcolor: appearance === 'palettes' ? 'action.selected' : 'background.paper',
+                  '&:hover': { borderColor: 'primary.main', bgcolor: appearance === 'palettes' ? 'action.selected' : 'action.hover' },
+                }}
+              >
+                <Box
+                  aria-hidden
+                  sx={{ display: 'flex', width: 54, height: 34, flexShrink: 0, borderRadius: 1, overflow: 'hidden', border: 1, borderColor: 'divider' }}
+                >
+                  {colorThemeSwatches(colorTheme, scheme).map((color, i) => (
+                    <Box key={i} sx={{ flex: 1, bgcolor: color }} />
+                  ))}
+                </Box>
+                <Box sx={{ flexGrow: 1, minWidth: 0 }}>
+                  <Stack direction="row" spacing={0.75} sx={{ alignItems: 'center' }}>
+                    <Typography variant="subtitle2">{t('theme.stylePalettes')}</Typography>
+                    {appearance === 'palettes' && <CheckCircleIcon color="primary" sx={{ fontSize: 18 }} />}
+                  </Stack>
+                  <Typography variant="caption" color="text.secondary" component="div">
+                    {t('theme.stylePalettesHint')}
+                  </Typography>
+                </Box>
+              </Paper>
+              <Paper
+                component="button"
+                type="button"
+                variant="outlined"
+                onClick={() => setAppearance('glass')}
+                aria-pressed={appearance === 'glass'}
+                sx={{
+                  display: 'flex', alignItems: 'center', gap: 1.5, p: 1.5, textAlign: 'left',
+                  cursor: 'pointer', font: 'inherit', color: 'inherit',
+                  borderColor: appearance === 'glass' ? 'primary.main' : 'divider',
+                  borderWidth: appearance === 'glass' ? 2 : 1,
+                  bgcolor: appearance === 'glass' ? 'action.selected' : 'background.paper',
+                  '&:hover': { borderColor: 'primary.main', bgcolor: appearance === 'glass' ? 'action.selected' : 'action.hover' },
+                }}
+              >
+                <Box
+                  aria-hidden
+                  sx={{
+                    position: 'relative', width: 54, height: 34, flexShrink: 0, borderRadius: 1.5, overflow: 'hidden',
+                    border: 1, borderColor: 'divider',
+                    background: 'linear-gradient(135deg, #cfe9ff 0%, #ded7ff 48%, #ffd9e4 100%)',
+                  }}
+                >
+                  <Box
+                    sx={{
+                      position: 'absolute', left: 6, top: 5, width: 22, height: 14, borderRadius: '6px 6px 6px 2px',
+                      bgcolor: 'rgba(255,255,255,0.55)', border: '1px solid rgba(255,255,255,0.75)',
+                      backdropFilter: 'blur(4px)', boxShadow: '0 3px 8px -3px rgba(20,30,60,0.45)',
+                    }}
+                  />
+                  <Box
+                    sx={{
+                      position: 'absolute', right: 5, bottom: 4, width: 18, height: 12, borderRadius: 1,
+                      bgcolor: 'rgba(255,255,255,0.36)', border: '1px solid rgba(255,255,255,0.65)',
+                      backdropFilter: 'blur(4px)',
+                    }}
+                  />
+                </Box>
+                <Box sx={{ flexGrow: 1, minWidth: 0 }}>
+                  <Stack direction="row" spacing={0.75} sx={{ alignItems: 'center' }}>
+                    <Typography variant="subtitle2">{t('theme.styleGlass')}</Typography>
+                    {appearance === 'glass' && <CheckCircleIcon color="primary" sx={{ fontSize: 18 }} />}
+                  </Stack>
+                  <Typography variant="caption" color="text.secondary" component="div">
+                    {t('theme.styleGlassHint')}
+                  </Typography>
+                </Box>
+              </Paper>
+            </Box>
+          </Box>
+
+          {appearance === 'palettes' && (
           <Box>
             <Typography variant="subtitle2" sx={{ mb: 0.5 }}>
               {t('theme.palette')}
@@ -109,6 +202,7 @@ export default function AppearanceDialog({ onClose }: { onClose: () => void }) {
               })}
             </Box>
           </Box>
+          )}
 
           <Box>
             <Typography variant="subtitle2" sx={{ mb: 0.5 }}>

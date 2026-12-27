@@ -7,7 +7,10 @@ import { ThemeProvider } from '@mui/material/styles'
 import InitColorSchemeScript from '@mui/material/InitColorSchemeScript'
 import { useTranslation } from 'react-i18next'
 import { muiLocale } from './i18n'
-import { ColorThemeContext, createAppTheme, readColorTheme, writeColorTheme, type ColorThemeId } from './theme'
+import {
+  ColorThemeContext, createAppTheme, readAppearanceStyle, readColorTheme, writeAppearanceStyle, writeColorTheme,
+  type AppearanceStyle, type ColorThemeId,
+} from './theme'
 import { NotifyProvider } from './util'
 import { PetProvider } from './pet'
 import App from './App'
@@ -19,12 +22,23 @@ const queryClient = new QueryClient({
 function Root() {
   const { i18n } = useTranslation()
   const [colorTheme, setColorThemeState] = useState<ColorThemeId>(readColorTheme)
+  const [appearance, setAppearanceState] = useState<AppearanceStyle>(readAppearanceStyle)
   const setColorTheme = useCallback((id: ColorThemeId) => {
     setColorThemeState(id)
     writeColorTheme(id)
   }, [])
-  const colorSettings = useMemo(() => ({ colorTheme, setColorTheme }), [colorTheme, setColorTheme])
-  const theme = useMemo(() => createAppTheme(colorTheme, muiLocale(i18n.language)), [colorTheme, i18n.language])
+  const setAppearance = useCallback((style: AppearanceStyle) => {
+    setAppearanceState(style)
+    writeAppearanceStyle(style)
+  }, [])
+  const colorSettings = useMemo(
+    () => ({ colorTheme, setColorTheme, appearance, setAppearance }),
+    [colorTheme, setColorTheme, appearance, setAppearance],
+  )
+  const theme = useMemo(
+    () => createAppTheme(colorTheme, muiLocale(i18n.language), appearance),
+    [colorTheme, i18n.language, appearance],
+  )
   return (
     <ColorThemeContext.Provider value={colorSettings}>
       <ThemeProvider theme={theme} defaultMode="system">

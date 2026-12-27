@@ -162,6 +162,43 @@ export function colorThemeSwatches(id: ColorThemeId, mode: 'light' | 'dark'): st
   return [c.primary, c.secondary, c.background, c.paper]
 }
 
+export type AppearanceStyle = 'palettes' | 'glass'
+const STYLE_STORAGE_KEY = 'appearance-style'
+export const DEFAULT_APPEARANCE_STYLE: AppearanceStyle = 'palettes'
+
+function isAppleOS(): boolean {
+  if (typeof navigator === 'undefined') return false
+  const uaData = (navigator as Navigator & { userAgentData?: { platform?: string } }).userAgentData
+  if (uaData?.platform) return /^(mac|ios)/i.test(uaData.platform)
+  const ua = navigator.userAgent || ''
+  const platform = navigator.platform || ''
+  return /iPhone|iPad|iPod/i.test(ua) || /^(iPhone|iPad|iPod)/i.test(platform) ||
+    /^Mac/i.test(platform) || /Macintosh/i.test(ua)
+}
+
+export function readAppearanceStyle(): AppearanceStyle {
+  let hasSavedPalette = false
+  try {
+    const saved = localStorage.getItem(STYLE_STORAGE_KEY)
+    if (saved === 'palettes' || saved === 'glass') return saved
+    // A visitor who already chose a color palette keeps it; only brand-new
+    // visitors get the platform default below.
+    hasSavedPalette = localStorage.getItem(STORAGE_KEY) !== null
+  } catch {
+    // storage may be unavailable
+  }
+  if (hasSavedPalette) return 'palettes'
+  return isAppleOS() ? 'glass' : DEFAULT_APPEARANCE_STYLE
+}
+
+export function writeAppearanceStyle(style: AppearanceStyle) {
+  try {
+    localStorage.setItem(STYLE_STORAGE_KEY, style)
+  } catch {
+    // storage may be unavailable
+  }
+}
+
 function paletteOf(c: SchemeColors): PaletteOptions {
   return {
     primary: { main: c.primary, dark: c.primaryDark, light: c.primaryLight, contrastText: c.primaryContrast },
@@ -172,18 +209,72 @@ function paletteOf(c: SchemeColors): PaletteOptions {
   }
 }
 
+// Liquid Glass is a separate appearance style, not another color palette:
+// translucent surfaces, strong backdrop blur and bright iOS-like accents.
+const GLASS_PALETTES: { light: PaletteOptions; dark: PaletteOptions } = {
+  light: {
+    primary: { main: '#0071E3', dark: '#005BB5', light: '#64D2FF', contrastText: '#FFFFFF' },
+    secondary: { main: '#9D5BD2', dark: '#7B3FA8', light: '#D8B4FE', contrastText: '#FFFFFF' },
+    success: { main: '#248A3D', dark: '#1B6E2F', light: '#30D158', contrastText: '#FFFFFF' },
+    warning: { main: '#B25000', dark: '#8A3B00', light: '#FF9F0A', contrastText: '#FFFFFF' },
+    error: { main: '#D70015', dark: '#A50011', light: '#FF453A', contrastText: '#FFFFFF' },
+    info: { main: '#0071E3', dark: '#005BB5', light: '#64D2FF', contrastText: '#FFFFFF' },
+    background: { default: '#EEF2F7', paper: 'rgba(255, 255, 255, 0.66)' },
+    text: { primary: '#111827', secondary: 'rgba(55, 65, 81, 0.68)' },
+    divider: 'rgba(15, 23, 42, 0.11)',
+    action: {
+      hover: 'rgba(15, 23, 42, 0.05)',
+      selected: 'rgba(0, 113, 227, 0.12)',
+      focus: 'rgba(0, 113, 227, 0.2)',
+      disabled: 'rgba(17, 24, 39, 0.36)',
+      disabledBackground: 'rgba(255, 255, 255, 0.34)',
+    },
+  },
+  dark: {
+    primary: { main: '#0A84FF', dark: '#0066CC', light: '#64D2FF', contrastText: '#FFFFFF' },
+    secondary: { main: '#BF5AF2', dark: '#9333C4', light: '#E0AAFF', contrastText: '#FFFFFF' },
+    success: { main: '#30D158', dark: '#1F9D43', light: '#7BE89A', contrastText: '#05230D' },
+    warning: { main: '#FF9F0A', dark: '#C77700', light: '#FFD085', contrastText: '#2A1700' },
+    error: { main: '#FF453A', dark: '#D70015', light: '#FF8A82', contrastText: '#2E0705' },
+    info: { main: '#64D2FF', dark: '#0A84FF', light: '#A5E4FF', contrastText: '#04233D' },
+    background: { default: '#0A0D13', paper: 'rgba(30, 33, 42, 0.64)' },
+    text: { primary: '#F5F7FA', secondary: 'rgba(235, 239, 246, 0.66)' },
+    divider: 'rgba(255, 255, 255, 0.13)',
+    action: {
+      hover: 'rgba(255, 255, 255, 0.08)',
+      selected: 'rgba(10, 132, 255, 0.22)',
+      focus: 'rgba(10, 132, 255, 0.28)',
+      disabled: 'rgba(245, 247, 250, 0.34)',
+      disabledBackground: 'rgba(255, 255, 255, 0.08)',
+    },
+  },
+}
+
+const GLASS_BACKDROP = 'blur(28px) saturate(180%)'
+const GLASS_SHADOW = '0 24px 55px -32px rgba(0, 0, 0, 0.38), inset 0 1px 0 rgba(255, 255, 255, 0.5), inset 0 0 0 1px rgba(255, 255, 255, 0.12)'
+const GLASS_SHEEN = 'linear-gradient(180deg, rgba(255, 255, 255, 0.15) 0%, rgba(255, 255, 255, 0.02) 38%, rgba(255, 255, 255, 0) 100%)'
+
 /** Builds the MUI theme for the chosen color palette in light and dark modes. */
-export function createAppTheme(id: ColorThemeId, locale: Localization): Theme {
+export function createAppTheme(id: ColorThemeId, locale: Localization, appearance: AppearanceStyle = 'palettes'): Theme {
+  const glass = appearance === 'glass'
   const def = COLOR_THEMES.find((t) => t.id === id) ?? COLOR_THEMES[0]
   return createTheme(
     {
       cssVariables: { colorSchemeSelector: 'class' },
-      colorSchemes: {
-        light: { palette: paletteOf(def.light) },
-        dark: { palette: paletteOf(def.dark) },
-      },
-      shape: { borderRadius: 12 },
+      colorSchemes: glass
+        ? {
+            light: { palette: GLASS_PALETTES.light },
+            dark: { palette: GLASS_PALETTES.dark },
+          }
+        : {
+            light: { palette: paletteOf(def.light) },
+            dark: { palette: paletteOf(def.dark) },
+          },
+      shape: { borderRadius: glass ? 18 : 12 },
       typography: {
+        ...(glass ? {
+          fontFamily: '-apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Segoe UI", Roboto, Helvetica, Arial, sans-serif',
+        } : {}),
         button: { textTransform: 'none', fontWeight: 600 },
         h4: { fontWeight: 700, letterSpacing: '-0.02em' },
         h5: { fontWeight: 700, letterSpacing: '-0.015em' },
@@ -196,12 +287,44 @@ export function createAppTheme(id: ColorThemeId, locale: Localization): Theme {
             // Clip a stray wide element so it cannot create a page-level
             // horizontal scrollbar. A stable vertical scrollbar also keeps
             // modal scroll lock from shifting the header and content left.
-            html: { overflowX: 'clip', overflowY: 'scroll' },
+            html: {
+              overflowX: 'clip',
+              overflowY: 'scroll',
+              ...(glass ? { backgroundColor: 'var(--mui-palette-background-default)' } : {}),
+            },
             body: {
               overflowX: 'clip',
               WebkitFontSmoothing: 'antialiased',
               MozOsxFontSmoothing: 'grayscale',
+              ...(glass ? {
+                minHeight: '100dvh',
+                backgroundColor: '#EEF2F7',
+                backgroundImage: [
+                  'radial-gradient(1150px 800px at 6% -6%, rgba(128, 196, 255, 0.42) 0%, transparent 60%)',
+                  'radial-gradient(980px 720px at 97% 4%, rgba(255, 182, 200, 0.34) 0%, transparent 58%)',
+                  'radial-gradient(1050px 820px at 50% 108%, rgba(166, 150, 255, 0.3) 0%, transparent 62%)',
+                  'linear-gradient(180deg, #F4F8FD 0%, #EDF2F8 55%, #F0F0FA 100%)',
+                ].join(', '),
+                backgroundAttachment: 'fixed',
+                backgroundRepeat: 'no-repeat',
+                backgroundSize: 'cover',
+              } : {}),
             },
+            ...(glass ? {
+              'html.dark body': {
+                backgroundColor: '#0A0D13',
+                backgroundImage: [
+                  'radial-gradient(1150px 800px at 6% -6%, rgba(42, 116, 255, 0.3) 0%, transparent 60%)',
+                  'radial-gradient(980px 720px at 97% 4%, rgba(255, 80, 120, 0.16) 0%, transparent 58%)',
+                  'radial-gradient(1050px 820px at 50% 108%, rgba(120, 92, 255, 0.22) 0%, transparent 62%)',
+                  'linear-gradient(180deg, #0B0E14 0%, #090C12 55%, #0D0F1A 100%)',
+                ].join(', '),
+              },
+              footer: {
+                backdropFilter: 'blur(26px) saturate(170%)',
+                WebkitBackdropFilter: 'blur(26px) saturate(170%)',
+              },
+            } : {}),
             '@keyframes pageIn': {
               from: { opacity: 0 },
               to: { opacity: 1 },
@@ -232,9 +355,24 @@ export function createAppTheme(id: ColorThemeId, locale: Localization): Theme {
             root: {
               whiteSpace: 'nowrap',
               flexShrink: 0,
-              borderRadius: 10,
+              borderRadius: glass ? 14 : 10,
               transition: 'background-color 180ms ease, border-color 180ms ease, box-shadow 180ms ease, transform 140ms ease',
               '&:active': { transform: 'translateY(1px)' },
+              ...(glass ? {
+                '&.MuiButton-contained': {
+                  backgroundImage: 'linear-gradient(180deg, rgba(255, 255, 255, 0.32), rgba(255, 255, 255, 0) 55%)',
+                  boxShadow: '0 10px 24px -12px rgba(8, 22, 48, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.4)',
+                },
+                '&.MuiButton-outlined': {
+                  backgroundColor: 'color-mix(in srgb, var(--mui-palette-background-paper) 58%, transparent)',
+                  backdropFilter: 'blur(12px)',
+                  WebkitBackdropFilter: 'blur(12px)',
+                  boxShadow: 'inset 0 1px 0 rgba(255, 255, 255, 0.35)',
+                },
+                '&.MuiButton-text': {
+                  '&:hover': { backgroundColor: 'var(--mui-palette-action-hover)' },
+                },
+              } : {}),
             },
           },
         },
@@ -244,22 +382,41 @@ export function createAppTheme(id: ColorThemeId, locale: Localization): Theme {
               flexShrink: 0,
               transition: 'background-color 180ms ease, color 180ms ease, transform 140ms ease',
               '&:active': { transform: 'scale(0.94)' },
+              ...(glass ? { borderRadius: 12 } : {}),
             },
           },
         },
         MuiCard: {
           styleOverrides: {
-            root: { borderRadius: 16 },
+            root: { borderRadius: glass ? 22 : 16 },
           },
         },
         MuiPaper: {
           styleOverrides: {
-            root: { backgroundImage: 'none' },
+            root: {
+              backgroundImage: glass ? GLASS_SHEEN : 'none',
+              ...(glass ? {
+                backgroundColor: 'var(--mui-palette-background-paper)',
+                backdropFilter: GLASS_BACKDROP,
+                WebkitBackdropFilter: GLASS_BACKDROP,
+                boxShadow: GLASS_SHADOW,
+              } : {}),
+            },
           },
         },
         MuiDialog: {
           styleOverrides: {
-            paper: { borderRadius: 16 },
+            paper: {
+              borderRadius: glass ? 28 : 16,
+              ...(glass ? {
+                backgroundColor: 'var(--mui-palette-background-paper)',
+                backgroundImage: GLASS_SHEEN,
+                border: '1px solid rgba(255, 255, 255, 0.24)',
+                backdropFilter: 'blur(40px) saturate(185%)',
+                WebkitBackdropFilter: 'blur(40px) saturate(185%)',
+                boxShadow: '0 36px 90px -32px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.55), inset 0 0 0 1px rgba(255, 255, 255, 0.14)',
+              } : {}),
+            },
           },
         },
         MuiDialogContent: {
@@ -284,6 +441,11 @@ export function createAppTheme(id: ColorThemeId, locale: Localization): Theme {
                 whiteSpace: 'nowrap',
                 overflowWrap: 'normal',
                 wordBreak: 'normal',
+                ...(glass ? {
+                  backgroundColor: 'var(--mui-palette-background-paper)',
+                  backdropFilter: 'blur(20px) saturate(165%)',
+                  WebkitBackdropFilter: 'blur(20px) saturate(165%)',
+                } : {}),
               },
             },
             sizeSmall: { paddingLeft: 8, paddingRight: 8 },
@@ -291,17 +453,42 @@ export function createAppTheme(id: ColorThemeId, locale: Localization): Theme {
         },
         MuiPopover: {
           styleOverrides: {
-            paper: { borderRadius: 12 },
+            paper: {
+              borderRadius: glass ? 20 : 12,
+              ...(glass ? {
+                backgroundColor: 'var(--mui-palette-background-paper)',
+                backgroundImage: GLASS_SHEEN,
+                border: '1px solid rgba(255, 255, 255, 0.22)',
+                backdropFilter: 'blur(34px) saturate(185%)',
+                WebkitBackdropFilter: 'blur(34px) saturate(185%)',
+                boxShadow: '0 28px 64px -26px rgba(0, 0, 0, 0.5), inset 0 1px 0 rgba(255, 255, 255, 0.48), inset 0 0 0 1px rgba(255, 255, 255, 0.12)',
+              } : {}),
+            },
           },
         },
         MuiAlert: {
           styleOverrides: {
-            root: { borderRadius: 12, animation: 'fadeUp 200ms ease-out both' },
+            root: {
+              borderRadius: glass ? 16 : 12,
+              animation: 'fadeUp 200ms ease-out both',
+              ...(glass ? {
+                backdropFilter: 'blur(16px) saturate(160%)',
+                WebkitBackdropFilter: 'blur(16px) saturate(160%)',
+                boxShadow: 'inset 0 1px 0 rgba(255, 255, 255, 0.28)',
+              } : {}),
+            },
           },
         },
         MuiChip: {
           styleOverrides: {
-            root: { fontWeight: 500 },
+            root: {
+              fontWeight: 500,
+              ...(glass ? {
+                backdropFilter: 'blur(12px)',
+                WebkitBackdropFilter: 'blur(12px)',
+                boxShadow: 'inset 0 1px 0 rgba(255, 255, 255, 0.28)',
+              } : {}),
+            },
           },
         },
         MuiTab: {
@@ -312,6 +499,11 @@ export function createAppTheme(id: ColorThemeId, locale: Localization): Theme {
               borderRadius: '10px 10px 0 0',
               transition: 'color 180ms ease, background-color 180ms ease',
               '&:hover': { backgroundColor: 'action.hover' },
+              ...(glass ? {
+                '&.Mui-selected': {
+                  backgroundColor: 'color-mix(in srgb, var(--mui-palette-primary-main) 12%, transparent)',
+                },
+              } : {}),
             },
           },
         },
@@ -321,12 +513,31 @@ export function createAppTheme(id: ColorThemeId, locale: Localization): Theme {
               scrollbarWidth: 'none',
               '&::-webkit-scrollbar': { display: 'none' },
             },
-            indicator: { height: 3, borderRadius: '3px 3px 0 0' },
+            indicator: glass
+              ? {
+                  height: 3,
+                  borderRadius: '3px 3px 0 0',
+                  backgroundColor: 'var(--mui-palette-primary-main)',
+                  boxShadow: '0 0 12px color-mix(in srgb, var(--mui-palette-primary-main) 45%, transparent)',
+                }
+              : { height: 3, borderRadius: '3px 3px 0 0' },
           },
         },
         MuiTooltip: {
           styleOverrides: {
-            tooltip: { borderRadius: 8, padding: '6px 10px', fontSize: 12 },
+            tooltip: {
+              borderRadius: glass ? 12 : 8,
+              padding: '6px 10px',
+              fontSize: 12,
+              ...(glass ? {
+                backgroundColor: 'rgba(18, 22, 38, 0.74)',
+                color: '#FFFFFF',
+                backdropFilter: 'blur(18px) saturate(170%)',
+                WebkitBackdropFilter: 'blur(18px) saturate(170%)',
+                border: '1px solid rgba(255, 255, 255, 0.16)',
+                boxShadow: '0 14px 34px -12px rgba(0, 0, 0, 0.55)',
+              } : {}),
+            },
           },
         },
         MuiTablePagination: {
@@ -339,20 +550,73 @@ export function createAppTheme(id: ColorThemeId, locale: Localization): Theme {
             },
           },
         },
+        ...(glass ? {
+          MuiAppBar: {
+            defaultProps: { color: 'transparent' as const },
+            styleOverrides: {
+              root: {
+                backgroundColor: 'var(--mui-palette-background-paper)',
+                backgroundImage: 'linear-gradient(180deg, rgba(255, 255, 255, 0.22), rgba(255, 255, 255, 0.03))',
+                backdropFilter: 'blur(34px) saturate(185%)',
+                WebkitBackdropFilter: 'blur(34px) saturate(185%)',
+                boxShadow: 'inset 0 -1px 0 var(--mui-palette-divider)',
+              },
+            },
+          },
+          MuiBackdrop: {
+            styleOverrides: {
+              root: {
+                backgroundColor: 'rgba(8, 12, 20, 0.24)',
+                backdropFilter: 'blur(12px) saturate(130%)',
+                WebkitBackdropFilter: 'blur(12px) saturate(130%)',
+              },
+            },
+          },
+          MuiToggleButton: {
+            styleOverrides: {
+              root: {
+                borderRadius: 14,
+                borderColor: 'var(--mui-palette-divider)',
+                backgroundColor: 'color-mix(in srgb, var(--mui-palette-background-paper) 55%, transparent)',
+                backdropFilter: 'blur(12px)',
+                WebkitBackdropFilter: 'blur(12px)',
+                boxShadow: 'inset 0 1px 0 rgba(255, 255, 255, 0.3)',
+                '&.Mui-selected': {
+                  backgroundColor: 'color-mix(in srgb, var(--mui-palette-primary-main) 18%, transparent)',
+                  borderColor: 'var(--mui-palette-primary-main)',
+                  '&:hover': { backgroundColor: 'color-mix(in srgb, var(--mui-palette-primary-main) 24%, transparent)' },
+                },
+              },
+            },
+          },
+          MuiOutlinedInput: {
+            styleOverrides: {
+              root: {
+                borderRadius: 12,
+                backgroundColor: 'color-mix(in srgb, var(--mui-palette-background-paper) 62%, transparent)',
+                backdropFilter: 'blur(12px)',
+                WebkitBackdropFilter: 'blur(12px)',
+              },
+            },
+          },
+        } : {}),
       },
     },
     locale,
   )
 }
-
 export interface ColorThemeSettings {
   colorTheme: ColorThemeId
   setColorTheme: (id: ColorThemeId) => void
+  appearance: AppearanceStyle
+  setAppearance: (style: AppearanceStyle) => void
 }
 
 export const ColorThemeContext = createContext<ColorThemeSettings>({
   colorTheme: DEFAULT_COLOR_THEME,
   setColorTheme: () => {},
+  appearance: DEFAULT_APPEARANCE_STYLE,
+  setAppearance: () => {},
 })
 
 export const useColorTheme = () => useContext(ColorThemeContext)
