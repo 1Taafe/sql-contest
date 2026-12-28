@@ -30,6 +30,19 @@ type variantParticipantDTO struct {
 
 var errNoVariants = errors.New("no variants")
 
+// uniqueInt64 returns the values without duplicates, preserving their order.
+func uniqueInt64(ids []int64) []int64 {
+	seen := make(map[int64]bool, len(ids))
+	out := make([]int64, 0, len(ids))
+	for _, id := range ids {
+		if !seen[id] {
+			seen[id] = true
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
 // variantAllowsTask reports whether a participant with the given assignment
 // may work with a task. Outside variant exams every task is available; in a
 // variant exam a task belongs to exactly one variant and only its own tasks

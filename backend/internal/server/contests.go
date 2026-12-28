@@ -177,6 +177,8 @@ type taskDTO struct {
 	Attempts      int               `json:"attempts"`                // submissions made by the user
 	CurrentPoints *int              `json:"currentPoints,omitempty"` // dynamic scoring: reward for solving now
 	My            *myResult         `json:"my,omitempty"`
+	ArchiveID     *int64            `json:"archiveId,omitempty"`  // staff only
+	VariantIDs    []int64           `json:"variantIds,omitempty"` // staff only: variants sharing this task
 }
 
 type myResult struct {
@@ -302,7 +304,8 @@ func (s *Server) handleContest(w http.ResponseWriter, r *http.Request, u *User) 
 	// after it ends only staff can still see them.
 	if canSeeTasks {
 		rows, err := s.db.Query(ctx,
-			`SELECT t.id, t.position, t.variant_id, COALESCE(v.title, ''), t.title, t.statement, t.points, t.kind, t.order_matters,
+			`SELECT t.id, t.position, t.variant_id, COALESCE(v.title, ''), t.archive_id,
+			        t.title, t.statement, t.points, t.kind, t.order_matters,
 			        t.solutions, t.checks, t.options, t.multiple,
 			        r.user_id IS NOT NULL, COALESCE(r.manual_score, r.auto_score, 0), r.manual_score IS NULL, COALESCE(r.comment, ''),
 			        (SELECT count(*) FROM submissions s WHERE s.task_id = t.id AND s.user_id = $2),
@@ -317,17 +320,22 @@ func (s *Server) handleContest(w http.ResponseWriter, r *http.Request, u *User) 
 		}
 		defer rows.Close()
 		tasks := []*taskDTO{}
+		staff := u.IsStaff()
 		for rows.Next() {
 			t := &taskDTO{}
 			var solutions, checks, options []byte
 			var attempted, noManual bool
 			var accepted int
+			var archiveID *int64
 			my := myResult{}
-			if err := rows.Scan(&t.ID, &t.Position, &t.VariantID, &t.VariantTitle, &t.Title, &t.Statement, &t.Points, &t.Kind,
+			if err := rows.Scan(&t.ID, &t.Position, &t.VariantID, &t.VariantTitle, &archiveID, &t.Title, &t.Statement, &t.Points, &t.Kind,
 				&t.OrderMatters, &solutions, &checks, &options, &t.Multiple, &attempted, &my.Score, &noManual, &my.Comment,
 				&t.Attempts, &accepted); err != nil {
 				internal(w, r, err)
 				return
+			}
+			if staff {
+				t.ArchiveID = archiveID
 			}
 			var sols, chks map[string]string
 			_ = json.Unmarshal(solutions, &sols)
@@ -362,6 +370,33 @@ func (s *Server) handleContest(w http.ResponseWriter, r *http.Request, u *User) 
 		if err := rows.Err(); err != nil {
 			internal(w, r, err)
 			return
+		}
+		if staff && c.VariantsEnabled {
+			groups := map[int64][]int64{}
+			for _, t := range tasks {
+				if t.ArchiveID == nil || t.VariantID == nil {
+					continue
+				}
+				ids := groups[*t.ArchiveID]
+				present := false
+				for _, id := range ids {
+					if id == *t.VariantID {
+						present = true
+						break
+					}
+				}
+				if !present {
+					groups[*t.ArchiveID] = append(ids, *t.VariantID)
+				}
+			}
+			for _, t := range tasks {
+				if t.ArchiveID == nil {
+					continue
+				}
+				if ids := groups[*t.ArchiveID]; len(ids) > 0 {
+					t.VariantIDs = append([]int64(nil), ids...)
+				}
+			}
 		}
 		resp["tasks"] = tasks
 	}

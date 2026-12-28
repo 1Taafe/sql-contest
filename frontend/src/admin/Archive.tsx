@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import {
-  Alert, Box, Button, Checkbox, Chip, Dialog, DialogActions, DialogContent, DialogTitle, IconButton, MenuItem, Paper, Stack,
+  Alert, Box, Button, Checkbox, Chip, Dialog, DialogActions, DialogContent, DialogTitle, FormControlLabel, IconButton, MenuItem, Paper, Stack,
   Table, TableBody, TableCell, TableContainer, TableHead, TablePagination, TableRow, TextField, Tooltip, Typography,
 } from '@mui/material'
 import DeleteIcon from '@mui/icons-material/Delete'
@@ -66,17 +66,24 @@ function toggle(set: Set<number>, id: number): Set<number> {
 const needsSchema = (kind: TaskKind) => kind === 'sql' || kind === 'script'
 
 /** Why a task of the archive cannot be added to the contest; undefined when it can. */
-function reason(a: ArchiveTask, contest: Contest): 'added' | 'examOnly' | 'schema' | undefined {
-  if (a.inContest) return 'added'
+function reason(a: ArchiveTask, contest: Contest, selectedVariants: number[] = []): 'added' | 'examOnly' | 'schema' | undefined {
+  if (contest.variantsEnabled) {
+    if (selectedVariants.length > 0) {
+      const existing = new Set(a.variantIds ?? [])
+      if (selectedVariants.every((id) => existing.has(id))) return 'added'
+    }
+  } else if (a.inContest) {
+    return 'added'
+  }
   if (a.kind === 'script' && contest.kind !== 'exam') return 'examOnly'
   if (needsSchema(a.kind) && contest.schemaId === null) return 'schema'
   return undefined
 }
 
 /** The schema of the record with what matters for adding it to the contest. */
-function SchemaCell({ task, contest }: { task: ArchiveTask; contest?: Contest }) {
+function SchemaCell({ task, contest, variantIds = [] }: { task: ArchiveTask; contest?: Contest; variantIds?: number[] }) {
   const { t } = useTranslation()
-  const why = contest ? reason(task, contest) : undefined
+  const why = contest ? reason(task, contest, variantIds) : undefined
   const otherSchema = !!contest && needsSchema(task.kind) && task.schemaId !== null && contest.schemaId !== null && task.schemaId !== contest.schemaId
   return (
     <Stack direction="row" spacing={1} sx={{ alignItems: 'center', flexWrap: 'wrap' }}>
@@ -135,7 +142,7 @@ export function ArchivePicker({ contest, contests, selected = [], onClose, onFix
   const [search, setSearch] = useState('')
   const q = useSettled(search.trim())
   const [picked, setPicked] = useState<Set<number>>(() => new Set(selected))
-  const [variantId, setVariantId] = useState('')
+  const [variantIds, setVariantIds] = useState<number[] | null>(null)
   const [result, setResult] = useState<ArchiveAddResult | null>(null)
   const variantsQ = useQuery({
     queryKey: ['variants', targetKey],
@@ -143,9 +150,14 @@ export function ArchivePicker({ contest, contests, selected = [], onClose, onFix
     enabled: !!target?.variantsEnabled,
   })
   const variants = variantsQ.data?.variants ?? []
-  useEffect(() => setVariantId(''), [targetKey])
-  const effectiveVariant = variantId || (variants[0] ? String(variants[0].id) : '')
-  const variantReady = !target?.variantsEnabled || (effectiveVariant !== '' && !variantsQ.isLoading)
+  useEffect(() => setVariantIds(null), [targetKey])
+  const selectedVariantIds = variantIds ?? (variants[0] ? [variants[0].id] : [])
+  const toggleVariant = (id: number) =>
+    setVariantIds((prev) => {
+      const current = prev ?? (variants[0] ? [variants[0].id] : [])
+      return current.includes(id) ? current.filter((v) => v !== id) : [...current, id]
+    })
+  const variantReady = !target?.variantsEnabled || (selectedVariantIds.length > 0 && !variantsQ.isLoading)
   const list = useQuery({
     queryKey: ['archive', 'list', q, '', 0, targetKey],
     queryFn: () => listArchive(q, '', 0, targetKey),
@@ -155,12 +167,14 @@ export function ArchivePicker({ contest, contests, selected = [], onClose, onFix
     mutationFn: (ids: number[]) =>
       api<ArchiveAddResult>('POST', `/admin/contests/${targetKey}/tasks/from-archive`, {
         archiveIds: ids,
-        variantId: target?.variantsEnabled && effectiveVariant ? Number(effectiveVariant) : null,
+        variantId: target?.variantsEnabled && selectedVariantIds.length ? selectedVariantIds[0] : null,
+        variantIds: target?.variantsEnabled ? selectedVariantIds : [],
       }),
     onSuccess: (res) => {
       void qc.invalidateQueries({ queryKey: ['contest', String(targetKey)] })
       void qc.invalidateQueries({ queryKey: ['archive'] })
       if (res.added.length) notify(t('archive.added', { count: res.added.length }))
+      else if (!res.failed.length) notify(t('archive.alreadyAdded'))
       if (res.failed.length) setResult(res)
       else onClose()
     },
@@ -203,21 +217,32 @@ export function ArchivePicker({ contest, contests, selected = [], onClose, onFix
                     {variants.length === 0 && !variantsQ.isLoading ? (
                       <Alert severity="warning">{t('variants.addFirst')}</Alert>
                     ) : (
-                      <TextField
-                        select
-                        size="small"
-                        label={t('variants.variant')}
-                        value={effectiveVariant}
-                        onChange={(e) => setVariantId(e.target.value)}
-                        disabled={variantsQ.isLoading}
-                        sx={{ maxWidth: 360 }}
-                      >
-                        {variants.map((v) => (
-                          <MenuItem key={v.id} value={String(v.id)}>
-                            {v.title}
-                          </MenuItem>
-                        ))}
-                      </TextField>
+                      <Box>
+                        <Typography variant="subtitle2" sx={{ mb: 0.5 }}>
+                          {t('variants.variantsLabel')}
+                        </Typography>
+                        <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap' }}>
+                          {variants.map((v) => (
+                            <FormControlLabel
+                              key={v.id}
+                              control={
+                                <Checkbox
+                                  size="small"
+                                  checked={selectedVariantIds.includes(v.id)}
+                                  disabled={variantsQ.isLoading}
+                                  onChange={() => toggleVariant(v.id)}
+                                />
+                              }
+                              label={v.title}
+                            />
+                          ))}
+                        </Stack>
+                        {selectedVariantIds.length === 0 && (
+                          <Typography variant="caption" color="error">
+                            {t('errors.variant_required')}
+                          </Typography>
+                        )}
+                      </Box>
                     )}
                   </>
                 )}
@@ -243,7 +268,7 @@ export function ArchivePicker({ contest, contests, selected = [], onClose, onFix
                       </TableHead>
                       <TableBody>
                         {list.data?.map((a) => {
-                          const why = reason(a, target)
+                          const why = reason(a, target, selectedVariantIds)
                           return (
                             <TableRow key={a.id} hover selected={picked.has(a.id)} sx={why ? { opacity: 0.55 } : undefined}>
                               <TableCell padding="checkbox">
@@ -266,7 +291,7 @@ export function ArchivePicker({ contest, contests, selected = [], onClose, onFix
                               </TableCell>
                               <TableCell align="right">{a.points}</TableCell>
                               <TableCell>
-                                <SchemaCell task={a} contest={target} />
+                                <SchemaCell task={a} contest={target} variantIds={selectedVariantIds} />
                               </TableCell>
                             </TableRow>
                           )

@@ -12,7 +12,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -254,5 +257,228 @@ func TestProctorVideoFlowIntegration(t *testing.T) {
 	}
 	if videos != 0 || hasThumb {
 		t.Fatalf("after clear: videos=%d, thumbnail=%v", videos, hasThumb)
+	}
+}
+
+func TestProctorVideoSegmentsMergeIntegration(t *testing.T) {
+	ffmpeg, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		t.Skip("ffmpeg is not installed; skipping video merge test")
+	}
+	pool := testDB(t)
+	ctx := context.Background()
+	prefix := fmt.Sprintf("proctor-merge-test-%d", time.Now().UnixNano())
+	adminID := insertVariantUser(t, ctx, pool, prefix+"-admin@example.test", RoleAdmin, "Админ")
+	participantID := insertVariantUser(t, ctx, pool, prefix+"-user@example.test", RoleParticipant, "Участник")
+	var contestID int64
+	if err := pool.QueryRow(ctx,
+		`INSERT INTO contests (title, starts_at, ends_at, is_published, proctoring_enabled, proctoring_mode)
+		 VALUES ($1, now() - interval '1 hour', now() + interval '1 hour', true, true, 'video') RETURNING id`,
+		prefix).Scan(&contestID); err != nil {
+		t.Fatalf("insert contest: %v", err)
+	}
+	t.Cleanup(func() {
+		bg := context.Background()
+		_, _ = pool.Exec(bg, "DELETE FROM contests WHERE id = $1", contestID)
+		_, _ = pool.Exec(bg, "DELETE FROM users WHERE id IN ($1, $2)", adminID, participantID)
+	})
+	dir := t.TempDir()
+	s := &Server{db: pool, cfg: &config.Config{ProctoringDir: dir}}
+	admin := &User{ID: adminID, Role: RoleAdmin}
+	participant := &User{ID: participantID, Role: RoleParticipant}
+	contest := strconv.FormatInt(contestID, 10)
+	var sessionID string
+
+	makeClip := func(name, color string) []byte {
+		t.Helper()
+		path := filepath.Join(t.TempDir(), name)
+		out, err := exec.Command(ffmpeg, "-y", "-hide_banner", "-loglevel", "error",
+			"-f", "lavfi", "-i", fmt.Sprintf("color=c=%s:s=160x90:r=4:d=1", color),
+			"-c:v", "libvpx-vp9", "-b:v", "50k", "-an", path).CombinedOutput()
+		if err != nil {
+			t.Fatalf("generate clip %s: %v: %s", name, err, out)
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("read clip %s: %v", name, err)
+		}
+		return data
+	}
+	upload := func(clip []byte) int64 {
+		t.Helper()
+		rec := invokeHandler(s.handleProctorVideoCreate, participant, http.MethodPost,
+			"/api/contests/x/proctor/videos", "{}", "id", contest)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("create video: status %d, body %s", rec.Code, rec.Body.String())
+		}
+		var created struct {
+			ID int64 `json:"id"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &created); err != nil || created.ID == 0 {
+			t.Fatalf("created video = %+v, err = %v", created, err)
+		}
+		videoID := strconv.FormatInt(created.ID, 10)
+		req := httptest.NewRequest(http.MethodPost,
+			fmt.Sprintf("/api/contests/%d/proctor/videos/%d/chunk", contestID, created.ID), bytes.NewReader(clip))
+		req.SetPathValue("id", contest)
+		req.SetPathValue("videoId", videoID)
+		chunkRec := httptest.NewRecorder()
+		s.handleProctorVideoChunk(chunkRec, req, participant)
+		if chunkRec.Code != http.StatusOK {
+			t.Fatalf("upload chunk: status %d, body %s", chunkRec.Code, chunkRec.Body.String())
+		}
+		return created.ID
+	}
+	finish := func(videoID int64) {
+		t.Helper()
+		video := strconv.FormatInt(videoID, 10)
+		rec := invokeHandler(s.handleProctorVideoFinish, participant, http.MethodPost,
+			fmt.Sprintf("/api/contests/%d/proctor/videos/%s/finish", contestID, video),
+			jsonBody(t, map[string]any{"durationMs": 1000, "width": 160, "height": 90, "mime": "video/webm"}),
+			"id", contest, "videoId", video)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("finish video %d: status %d, body %s", videoID, rec.Code, rec.Body.String())
+		}
+	}
+	sessionDetail := func() (proctorSessionDTO, []proctorVideoDTO) {
+		t.Helper()
+		rec := invokeHandler(s.handleProctorSession, admin, http.MethodGet,
+			fmt.Sprintf("/api/contests/%d/proctor/%s", contestID, sessionID), "",
+			"id", contest, "sessionId", sessionID)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("session detail: status %d, body %s", rec.Code, rec.Body.String())
+		}
+		var detail struct {
+			Session proctorSessionDTO `json:"session"`
+			Videos  []proctorVideoDTO `json:"videos"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &detail); err != nil {
+			t.Fatalf("decode session detail: %v", err)
+		}
+		return detail.Session, detail.Videos
+	}
+
+	rec := invokeHandler(s.handleProctorStart, participant, http.MethodPost, "/api/contests/x/proctor/start",
+		jsonBody(t, map[string]any{"consent": true}), "id", contest)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("proctor start: status %d, body %s", rec.Code, rec.Body.String())
+	}
+	var started struct {
+		SessionID int64 `json:"sessionId"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &started); err != nil || started.SessionID == 0 {
+		t.Fatalf("start response: %+v, err = %v", started, err)
+	}
+	sessionID = strconv.FormatInt(started.SessionID, 10)
+
+	// First recording.
+	firstID := upload(makeClip("first.webm", "red"))
+	finish(firstID)
+	for i := 0; i < 100; i++ {
+		var processed bool
+		if err := pool.QueryRow(ctx, "SELECT processed FROM proctor_videos WHERE id = $1", firstID).Scan(&processed); err == nil && processed {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+
+	// Stop sharing and resume: the second recording belongs to the same session.
+	rec = invokeHandler(s.handleProctorStop, participant, http.MethodPost, "/api/contests/x/proctor/stop",
+		jsonBody(t, map[string]any{"reason": "screen_stopped"}), "id", contest)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("proctor stop: status %d, body %s", rec.Code, rec.Body.String())
+	}
+	rec = invokeHandler(s.handleProctorStart, participant, http.MethodPost, "/api/contests/x/proctor/start",
+		jsonBody(t, map[string]any{"consent": true}), "id", contest)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("proctor restart: status %d, body %s", rec.Code, rec.Body.String())
+	}
+	var restarted struct {
+		SessionID int64 `json:"sessionId"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &restarted); err != nil || restarted.SessionID != started.SessionID {
+		t.Fatalf("restart response: %+v, err = %v", restarted, err)
+	}
+
+	// The video creation endpoint is rate limited to one request a second.
+	time.Sleep(1100 * time.Millisecond)
+	secondID := upload(makeClip("second.webm", "blue"))
+	var secondPath string
+	if err := pool.QueryRow(ctx, "SELECT path FROM proctor_videos WHERE id = $1", secondID).Scan(&secondPath); err != nil {
+		t.Fatalf("second video path: %v", err)
+	}
+	// While the second segment is active the admin sees that live recording.
+	_, liveVideos := sessionDetail()
+	if len(liveVideos) != 1 || liveVideos[0].ID != secondID || liveVideos[0].EndedAt != nil || liveVideos[0].DurationMs < 0 {
+		t.Fatalf("videos while resumed = %+v", liveVideos)
+	}
+
+	finish(secondID)
+	var rowCount int
+	var mergedBytes int64
+	var mergedPath string
+	var mergedDuration int64
+	var mergedProcessed bool
+	for i := 0; i < 200; i++ {
+		err := pool.QueryRow(ctx,
+			`SELECT count(*) OVER (), bytes, path, duration_ms, processed
+			 FROM proctor_videos WHERE session_id = $1 ORDER BY id LIMIT 1`, started.SessionID).
+			Scan(&rowCount, &mergedBytes, &mergedPath, &mergedDuration, &mergedProcessed)
+		if err == nil && rowCount == 1 && mergedProcessed {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if rowCount != 1 || !mergedProcessed {
+		t.Fatalf("merge did not finish: rows=%d processed=%v", rowCount, mergedProcessed)
+	}
+	if mergedDuration != 2000 {
+		t.Fatalf("merged duration = %d, want 2000", mergedDuration)
+	}
+	var canonicalID int64
+	var canonicalCount int
+	if err := pool.QueryRow(ctx, `SELECT id FROM proctor_videos WHERE session_id = $1`, started.SessionID).Scan(&canonicalID); err != nil {
+		t.Fatalf("canonical video: %v", err)
+	}
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM proctor_videos WHERE session_id = $1`, started.SessionID).Scan(&canonicalCount); err != nil || canonicalCount != 1 {
+		t.Fatalf("merged rows = %d, err = %v", canonicalCount, err)
+	}
+	if canonicalID != firstID {
+		t.Fatalf("canonical id = %d, want %d", canonicalID, firstID)
+	}
+	full, ok := s.proctorFullPath(mergedPath)
+	if !ok {
+		t.Fatalf("invalid merged path %q", mergedPath)
+	}
+	info, err := os.Stat(full)
+	if err != nil {
+		t.Fatalf("merged file stat: %v", err)
+	}
+	if info.Size() != mergedBytes {
+		t.Fatalf("merged file size %d vs db %d", info.Size(), mergedBytes)
+	}
+	if _, err := os.Stat(filepath.Join(dir, filepath.FromSlash(secondPath))); !os.IsNotExist(err) {
+		t.Fatalf("second segment file still exists: %v", err)
+	}
+	if ffprobe, err := exec.LookPath("ffprobe"); err == nil {
+		out, err := exec.Command(ffprobe, "-v", "error", "-show_entries", "format=duration",
+			"-of", "default=nw=1:nk=1", full).Output()
+		if err != nil {
+			t.Fatalf("ffprobe merged file: %v", err)
+		}
+		duration, err := strconv.ParseFloat(strings.TrimSpace(string(out)), 64)
+		if err != nil || duration < 1.5 || duration > 2.5 {
+			t.Fatalf("merged webm duration = %q, err = %v", out, err)
+		}
+	}
+	_, finalVideos := sessionDetail()
+	if len(finalVideos) != 1 || finalVideos[0].ID != firstID || finalVideos[0].EndedAt == nil || finalVideos[0].DurationMs != 2000 {
+		t.Fatalf("final videos = %+v", finalVideos)
+	}
+	var overviewVideos int
+	if err := pool.QueryRow(ctx,
+		`SELECT (SELECT count(*) FROM proctor_videos WHERE session_id = $1)`,
+		started.SessionID).Scan(&overviewVideos); err != nil || overviewVideos != 1 {
+		t.Fatalf("overview video rows = %d, err = %v", overviewVideos, err)
 	}
 }

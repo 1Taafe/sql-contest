@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import {
   Alert, AlertTitle, Box, Button, Chip, Paper, Stack, Table, TableBody, TableCell, TableContainer, TableHead, TableRow, Typography,
 } from '@mui/material'
@@ -7,8 +7,10 @@ import DeleteSweepIcon from '@mui/icons-material/DeleteSweep'
 import VisibilityIcon from '@mui/icons-material/Visibility'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
-import { api, get, type ProctorMode, type ProctorOverview, type ProctorSession, type ProctorSessionDetail } from '../../api'
-import { errorText, formatBytes, useFormat, useMe, useNotify } from '../../util'
+import {
+  api, get, type ProctorMode, type ProctorOverview, type ProctorSession, type ProctorSessionDetail, type ProctorVideo,
+} from '../../api'
+import { errorText, formatBytes, useFormat, useMe, useNow, useNotify } from '../../util'
 import { Loading } from '../../App'
 
 function StatusChip({ status }: { status: ProctorSession['status'] }) {
@@ -23,6 +25,57 @@ function formatDuration(ms: number) {
   return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, '0')}`
 }
 
+const videoSx = { width: '100%', maxHeight: 520, bgcolor: 'grey.900', borderRadius: 1, display: 'block' } as const
+
+/**
+ * Plays a recording that is still being written on the server. The file is
+ * reloaded when another chunk arrives, keeping the current playback position
+ * and play/pause state.
+ */
+function LiveVideo({ video }: { video: ProctorVideo }) {
+  const ref = useRef<HTMLVideoElement | null>(null)
+  const pending = useRef<{ time: number; play: boolean } | null>(null)
+  const loaded = useRef(false)
+  const src = `${video.url}?v=${video.bytes}`
+
+  useEffect(() => {
+    const el = ref.current
+    if (!el) return
+    if (!loaded.current) {
+      loaded.current = true
+      el.src = src
+      el.load()
+      return
+    }
+    pending.current = {
+      time: Number.isFinite(el.currentTime) ? el.currentTime : 0,
+      play: !el.paused && !el.ended,
+    }
+    el.src = src
+    el.load()
+  }, [src])
+
+  const restore = () => {
+    const el = ref.current
+    const saved = pending.current
+    if (!el || !saved) return
+    pending.current = null
+    const duration = Number.isFinite(el.duration) ? el.duration : 0
+    let target = Math.max(0, saved.time)
+    if (duration > 0 && target > duration) target = Math.max(0, duration - 0.1)
+    if (target > 0) {
+      try {
+        el.currentTime = target
+      } catch {
+        // Some browsers refuse seeking before enough data is buffered.
+      }
+    }
+    if (saved.play) void el.play().catch(() => {})
+  }
+
+  return <Box component="video" ref={ref} controls preload="metadata" onLoadedMetadata={restore} sx={videoSx} />
+}
+
 function SessionDetail({ contestId, sessionId, live, mode, onBack }: {
   contestId: number
   sessionId: number
@@ -32,12 +85,13 @@ function SessionDetail({ contestId, sessionId, live, mode, onBack }: {
 }) {
   const { t } = useTranslation()
   const fmt = useFormat()
+  const now = useNow()
   const [pickedId, setPickedId] = useState<number | null>(null)
   const [visible, setVisible] = useState(120)
   const q = useQuery({
     queryKey: ['proctor-session', contestId, sessionId],
     queryFn: () => get<ProctorSessionDetail>(`/contests/${contestId}/proctor/${sessionId}`),
-    refetchInterval: live ? 4000 : false,
+    refetchInterval: live ? 3000 : false,
   })
   if (q.isLoading && !q.data) return <Loading />
   if (q.error && !q.data) return <Alert severity="error">{errorText(t, q.error)}</Alert>
@@ -116,28 +170,41 @@ function SessionDetail({ contestId, sessionId, live, mode, onBack }: {
               <Alert severity="info">{t('proctor.noVideos')}</Alert>
             ) : (
               <Stack spacing={2}>
-                {videos.map((video) => (
-                  <Paper key={video.id} variant="outlined" sx={{ p: 1 }}>
-                    <Box
-                      component="video"
-                      key={`${video.id}-${video.processed ? 'done' : video.endedAt ?? 'live'}`}
-                      src={video.url}
-                      controls
-                      preload="metadata"
-                      sx={{ width: '100%', maxHeight: 520, bgcolor: 'grey.900', borderRadius: 1, display: 'block' }}
-                    />
-                    <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>
-                      {fmt.dateTimeSec(video.startedAt)}
-                      {' · '}
-                      {formatDuration(video.durationMs)}
-                      {' · '}
-                      {formatBytes(video.bytes)}
-                      {video.width > 0 && video.height > 0 && ` · ${video.width}×${video.height}`}
-                      {!video.endedAt && ` · ${t('proctor.recordingNow')}`}
-                      {video.endedAt && !video.processed && ` · ${t('proctor.processing')}`}
-                    </Typography>
-                  </Paper>
-                ))}
+                {videos.map((video) => {
+                  const active = video.endedAt === null
+                  const recording = active && session.status === 'active'
+                  const duration = recording
+                    ? Math.max(video.durationMs, now - new Date(video.startedAt).getTime())
+                    : video.durationMs
+                  return (
+                    <Paper key={video.id} variant="outlined" sx={{ p: 1 }}>
+                      {active ? (
+                        <LiveVideo key={`live-${video.id}`} video={video} />
+                      ) : (
+                        <Box
+                          component="video"
+                          key={`${video.id}-${video.processed ? 'done' : video.endedAt}`}
+                          src={video.url}
+                          controls
+                          preload="metadata"
+                          sx={videoSx}
+                        />
+                      )}
+                      <Stack direction="row" spacing={1} sx={{ mt: 1, alignItems: 'center', flexWrap: 'wrap', rowGap: 0.5 }}>
+                        <Typography variant="body2" color="text.secondary">
+                          {fmt.dateTimeSec(video.startedAt)}
+                          {' · '}
+                          {formatDuration(duration)}
+                          {' · '}
+                          {formatBytes(video.bytes)}
+                          {video.width > 0 && video.height > 0 && ` · ${video.width}×${video.height}`}
+                        </Typography>
+                        {recording && <Chip size="small" color="success" label={t('proctor.recordingNow')} />}
+                        {!active && !video.processed && <Chip size="small" color="warning" label={t('proctor.processing')} />}
+                      </Stack>
+                    </Paper>
+                  )
+                })}
               </Stack>
             )}
           </Box>

@@ -33,7 +33,8 @@ type archiveDTO struct {
 	ContestKind  string            `json:"contestKind"`
 	SchemaID     *int64            `json:"schemaId"`
 	SchemaName   string            `json:"schemaName,omitempty"`
-	InContest    bool              `json:"inContest"` // already added to the contest asked about
+	InContest    bool              `json:"inContest"`            // already added to the contest asked about
+	VariantIDs   []int64           `json:"variantIds,omitempty"` // variants of the contest that already have this task
 	UpdatedAt    time.Time         `json:"updatedAt"`
 }
 
@@ -50,13 +51,14 @@ const archiveColumns = `a.id, a.title, a.statement, a.points, a.kind, a.order_ma
 
 func scanArchive(row pgx.Row) (*archiveDTO, error) {
 	a := &archiveDTO{DBMS: []string{}}
-	var sols, chks, opts []byte
+	var sols, chks, opts, variantIDs []byte
 	if err := row.Scan(&a.ID, &a.Title, &a.Statement, &a.Points, &a.Kind, &a.OrderMatters, &sols, &chks, &opts, &a.Multiple,
-		&a.ContestTitle, &a.ContestKind, &a.SchemaID, &a.SchemaName, &a.UpdatedAt, &a.InContest); err != nil {
+		&a.ContestTitle, &a.ContestKind, &a.SchemaID, &a.SchemaName, &a.UpdatedAt, &a.InContest, &variantIDs); err != nil {
 		return nil, err
 	}
 	_ = json.Unmarshal(sols, &a.Solutions)
 	_ = json.Unmarshal(chks, &a.Checks)
+	_ = json.Unmarshal(variantIDs, &a.VariantIDs)
 	if a.Kind == "choice" {
 		_ = json.Unmarshal(opts, &a.Options)
 	}
@@ -83,7 +85,10 @@ func (a *archiveDTO) content() taskContent {
 // With contestId every record says whether it is already in that contest.
 func (s *Server) handleArchive(w http.ResponseWriter, r *http.Request, _ *User) {
 	rows, err := s.db.Query(r.Context(),
-		`SELECT `+archiveListColumns+`, $4 <> 0 AND EXISTS (SELECT 1 FROM tasks t WHERE t.archive_id = a.id AND t.contest_id = $4)`+archiveFrom+`
+		`SELECT `+archiveListColumns+`,
+		        $4 <> 0 AND EXISTS (SELECT 1 FROM tasks t WHERE t.archive_id = a.id AND t.contest_id = $4),
+		        COALESCE((SELECT jsonb_agg(DISTINCT t.variant_id) FROM tasks t
+		                  WHERE t.archive_id = a.id AND t.contest_id = $4 AND t.variant_id IS NOT NULL), '[]'::jsonb)`+archiveFrom+`
 		 WHERE ($1 = '' OR position(lower($1) IN lower(a.title) || E'\n' || lower(a.statement)) > 0)
 		   AND ($2 = '' OR a.kind = $2) AND ($3 = 0 OR a.schema_id = $3)
 		 ORDER BY a.id DESC LIMIT 2000`,
@@ -108,7 +113,7 @@ func (s *Server) handleArchive(w http.ResponseWriter, r *http.Request, _ *User) 
 
 // handleArchiveTask returns one task of the archive with its reference solutions.
 func (s *Server) handleArchiveTask(w http.ResponseWriter, r *http.Request, _ *User) {
-	a, err := scanArchive(s.db.QueryRow(r.Context(), `SELECT `+archiveColumns+`, false`+archiveFrom+` WHERE a.id = $1`, pathID(r, "id")))
+	a, err := scanArchive(s.db.QueryRow(r.Context(), `SELECT `+archiveColumns+`, false, '[]'::jsonb`+archiveFrom+` WHERE a.id = $1`, pathID(r, "id")))
 	if errors.Is(err, pgx.ErrNoRows) {
 		fail(w, http.StatusNotFound, "not_found")
 		return
@@ -133,10 +138,13 @@ func (s *Server) handleArchiveDelete(w http.ResponseWriter, r *http.Request, _ *
 // handleArchiveAdd adds tasks of the archive to the contest. A task that does
 // not fit the contest — a script in an olympiad, a reference solution that
 // fails on another schema — is reported instead of added; the others are added.
+// In a variant exam one archive task may be added to several variants at once:
+// every variant gets its own task copy sharing the same archive record.
 func (s *Server) handleArchiveAdd(w http.ResponseWriter, r *http.Request, _ *User) {
 	var q struct {
 		ArchiveIDs []int64 `json:"archiveIds"`
 		VariantID  *int64  `json:"variantId"`
+		VariantIDs []int64 `json:"variantIds"`
 	}
 	if !decode(w, r, &q) {
 		return
@@ -155,26 +163,35 @@ func (s *Server) handleArchiveAdd(w http.ResponseWriter, r *http.Request, _ *Use
 		fail(w, http.StatusNotFound, "not_found")
 		return
 	}
+	var variantIDs []int64
 	if variantsEnabled {
-		if q.VariantID == nil {
+		variantIDs = q.VariantIDs
+		if len(variantIDs) == 0 && q.VariantID != nil {
+			variantIDs = []int64{*q.VariantID}
+		}
+		variantIDs = uniqueInt64(variantIDs)
+		if len(variantIDs) == 0 {
 			fail(w, http.StatusBadRequest, "variant_required")
 			return
 		}
-		var belongs bool
-		if err := s.db.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM exam_variants WHERE id = $1 AND contest_id = $2)",
-			*q.VariantID, contestID).Scan(&belongs); err != nil {
+		if len(variantIDs) > 100 {
+			fail(w, http.StatusBadRequest, "bad_request")
+			return
+		}
+		var belongs int
+		if err := s.db.QueryRow(ctx,
+			"SELECT count(*) FROM exam_variants WHERE contest_id = $1 AND id = ANY($2::bigint[])",
+			contestID, variantIDs).Scan(&belongs); err != nil {
 			internal(w, r, err)
 			return
 		}
-		if !belongs {
+		if belongs != len(variantIDs) {
 			fail(w, http.StatusBadRequest, "variant_not_found")
 			return
 		}
-	} else {
-		q.VariantID = nil
 	}
 	byID := map[int64]*archiveDTO{}
-	rows, err := s.db.Query(ctx, `SELECT `+archiveColumns+`, false`+archiveFrom+` WHERE a.id = ANY($1)`, q.ArchiveIDs)
+	rows, err := s.db.Query(ctx, `SELECT `+archiveColumns+`, false, '[]'::jsonb`+archiveFrom+` WHERE a.id = ANY($1)`, q.ArchiveIDs)
 	if err != nil {
 		internal(w, r, err)
 		return
@@ -229,7 +246,7 @@ func (s *Server) handleArchiveAdd(w http.ResponseWriter, r *http.Request, _ *Use
 			refused = append(refused, refusedTask{ArchiveID: id, Title: a.Title, Code: serr.code, Detail: serr.detail})
 			continue
 		}
-		c.VariantID = q.VariantID
+		c.VariantID = nil
 		sol, _ := json.Marshal(c.Solutions)
 		chk, _ := json.Marshal(c.Checks)
 		exp, _ := json.Marshal(expected)
@@ -245,7 +262,34 @@ func (s *Server) handleArchiveAdd(w http.ResponseWriter, r *http.Request, _ *Use
 		defer tx.Rollback(ctx)
 		for _, it := range list {
 			archiveID := it.archiveID
-			taskID, err := insertTask(ctx, tx, contestID, &it.content, it.sol, it.chk, it.exp, nil, &archiveID)
+			if variantsEnabled {
+				for _, vid := range variantIDs {
+					var exists bool
+					if err := tx.QueryRow(ctx,
+						`SELECT EXISTS (SELECT 1 FROM tasks
+						 WHERE contest_id = $1 AND archive_id = $2 AND variant_id = $3)`,
+						contestID, archiveID, vid).Scan(&exists); err != nil {
+						internal(w, r, err)
+						return
+					}
+					if exists {
+						continue
+					}
+					content := it.content
+					v := vid
+					content.VariantID = &v
+					taskID, err := insertTask(ctx, tx, contestID, &content, it.sol, it.chk, it.exp, nil, &archiveID)
+					if err != nil {
+						internal(w, r, err)
+						return
+					}
+					added = append(added, addedTask{ArchiveID: archiveID, TaskID: taskID})
+				}
+				continue
+			}
+			content := it.content
+			content.VariantID = nil
+			taskID, err := insertTask(ctx, tx, contestID, &content, it.sol, it.chk, it.exp, nil, &archiveID)
 			if err != nil {
 				internal(w, r, err)
 				return

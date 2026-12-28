@@ -133,19 +133,20 @@ function TaskDialog({ contest, task, template, schema, variants, onClose }: {
   const [statement, setStatement] = useState(start?.statement ?? '')
   const [points, setPoints] = useState(String(start?.points ?? 10))
   const [position, setPosition] = useState(task ? String(task.position) : '')
-  const [variantId, setVariantId] = useState(() => {
-    if (task?.variantId) return String(task.variantId)
-    if (template?.variantId) return String(template.variantId)
-    return ''
+  const [variantIds, setVariantIds] = useState<number[] | null>(() => {
+    if (task?.variantIds?.length) return task.variantIds
+    if (task?.variantId) return [task.variantId]
+    if (template?.variantId) return [template.variantId]
+    return null
   })
   // The dialog may open before the list of variants has loaded: fall back to
   // the first variant rather than leaving the editor without a selectable one.
-  const preferredVariantId = variantId || (variants[0] ? String(variants[0].id) : '')
-  const selectedVariantId = variants.some((v) => String(v.id) === preferredVariantId)
-    ? preferredVariantId
-    : variants[0]
-      ? String(variants[0].id)
-      : ''
+  const selectedVariantIds = variantIds ?? (variants[0] ? [variants[0].id] : [])
+  const toggleVariant = (id: number) =>
+    setVariantIds((prev) => {
+      const current = prev ?? (variants[0] ? [variants[0].id] : [])
+      return current.includes(id) ? current.filter((v) => v !== id) : [...current, id]
+    })
   const [kind, setKind] = useState<Task['kind']>(start?.kind ?? (schema ? 'sql' : 'text'))
   const [orderMatters, setOrderMatters] = useState(start?.orderMatters ?? false)
   const [solutions, setSolutions] = useState<PerDbms>(start?.solutions ?? {})
@@ -172,7 +173,8 @@ function TaskDialog({ contest, task, template, schema, variants, onClose }: {
         checks: kind === 'script' ? checks : {},
         options: kind === 'choice' ? options.map((o) => ({ text: o.text.trim(), correct: !!o.correct })) : [],
         multiple: kind === 'choice' ? multiple : false,
-        variantId: contest.variantsEnabled && selectedVariantId ? Number(selectedVariantId) : null,
+        variantId: contest.variantsEnabled && selectedVariantIds.length ? selectedVariantIds[0] : null,
+        variantIds: contest.variantsEnabled ? selectedVariantIds : [],
       }),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ['contest', String(contestId)] })
@@ -192,7 +194,7 @@ function TaskDialog({ contest, task, template, schema, variants, onClose }: {
     new Set(optionTexts).size === optionTexts.length &&
     (multiple ? correctCount > 0 : correctCount === 1)
   // A script task checked by the jury needs no reference; a checked one needs a reference for some DBMS.
-  const variantReady = !contest.variantsEnabled || selectedVariantId !== ''
+  const variantReady = !contest.variantsEnabled || selectedVariantIds.length > 0
   const ready =
     variantReady && (kind === 'choice' ? optionsValid : kind === 'text' || (kind === 'sql' ? hasSolution : !hasCheck || hasSolution))
   const setCorrect = (index: number, checked: boolean) =>
@@ -212,21 +214,31 @@ function TaskDialog({ contest, task, template, schema, variants, onClose }: {
           </Stack>
           <TextField label={t('admin.statement')} value={statement} onChange={(e) => setStatement(e.target.value)} multiline minRows={4} maxRows={14} />
           {contest.variantsEnabled && (
-            variantReady ? (
-              <TextField
-                select
-                label={t('variants.variant')}
-                value={selectedVariantId}
-                onChange={(e) => setVariantId(e.target.value)}
-                sx={{ maxWidth: 520 }}
-                required
-              >
-                {variants.map((v) => (
-                  <MenuItem key={v.id} value={String(v.id)}>
-                    {v.title}
-                  </MenuItem>
-                ))}
-              </TextField>
+            variants.length > 0 ? (
+              <Box>
+                <Typography variant="subtitle2" sx={{ mb: 0.5 }}>
+                  {t('variants.variantsLabel')}
+                </Typography>
+                <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap' }}>
+                  {variants.map((v) => (
+                    <FormControlLabel
+                      key={v.id}
+                      control={
+                        <Checkbox
+                          checked={selectedVariantIds.includes(v.id)}
+                          onChange={() => toggleVariant(v.id)}
+                        />
+                      }
+                      label={v.title}
+                    />
+                  ))}
+                </Stack>
+                {selectedVariantIds.length === 0 && (
+                  <Typography variant="caption" color="error">
+                    {t('errors.variant_required')}
+                  </Typography>
+                )}
+              </Box>
             ) : (
               <Alert severity="warning">{t('variants.addFirst')}</Alert>
             )

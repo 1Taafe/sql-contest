@@ -172,6 +172,10 @@ export interface Task {
   /** The exam variant the task belongs to. */
   variantId?: number | null
   variantTitle?: string
+  /** Staff only: all variants of the shared task, including this copy. */
+  variantIds?: number[]
+  /** Staff only: archive record shared by copies of the task in variants. */
+  archiveId?: number | null
   title: string
   statement: string
   points: number
@@ -365,6 +369,8 @@ export interface ArchiveTask {
   schemaName?: string
   /** Already added to the contest the list was asked about. */
   inContest: boolean
+  /** Variants of the contest that already contain this task. */
+  variantIds?: number[]
   updatedAt: string
 }
 

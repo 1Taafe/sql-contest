@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -157,8 +158,14 @@ func (s *Server) handleProctorVideoCreate(w http.ResponseWriter, r *http.Request
 		return
 	}
 	ctx := r.Context()
+	tx, err := s.db.Begin(ctx)
+	if err != nil {
+		internal(w, r, err)
+		return
+	}
+	defer tx.Rollback(ctx)
 	var sessionID int64
-	err := s.db.QueryRow(ctx,
+	err = tx.QueryRow(ctx,
 		`SELECT id FROM proctor_sessions
 		 WHERE contest_id = $1 AND user_id = $2 AND ended_at IS NULL
 		   AND last_seen_at > now() - ($3 * interval '1 second')`,
@@ -171,12 +178,33 @@ func (s *Server) handleProctorVideoCreate(w http.ResponseWriter, r *http.Request
 		internal(w, r, err)
 		return
 	}
+	// A new capture starts: close any unfinished recording left by a previous
+	// capture (for example after a crash or a lost finish request).
+	closed, err := tx.Exec(ctx,
+		`UPDATE proctor_videos SET
+		   ended_at = now(),
+		   duration_ms = CASE WHEN duration_ms = 0
+		     THEN GREATEST(0, (EXTRACT(EPOCH FROM (now() - started_at)) * 1000)::BIGINT)
+		     ELSE duration_ms END,
+		   processed = CASE WHEN bytes > 0 THEN FALSE ELSE processed END
+		 WHERE session_id = $1 AND ended_at IS NULL`, sessionID)
+	if err != nil {
+		internal(w, r, err)
+		return
+	}
 	var id int64
-	if err := s.db.QueryRow(ctx,
+	if err := tx.QueryRow(ctx,
 		`INSERT INTO proctor_videos (session_id, contest_id, user_id) VALUES ($1, $2, $3) RETURNING id`,
 		sessionID, c.ID, u.ID).Scan(&id); err != nil {
 		internal(w, r, err)
 		return
+	}
+	if err := tx.Commit(ctx); err != nil {
+		internal(w, r, err)
+		return
+	}
+	if closed.RowsAffected() > 0 {
+		go s.finalizeProctorSessionVideos(sessionID)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"id": id})
 }
@@ -295,75 +323,421 @@ func (s *Server) handleProctorVideoFinish(w http.ResponseWriter, r *http.Request
 		mime = "video/webm"
 	}
 	videoID := pathID(r, "videoId")
-	tag, err := s.db.Exec(r.Context(),
-		`UPDATE proctor_videos SET ended_at = COALESCE(ended_at, now()), duration_ms = $4, width = $5, height = $6, mime = $7
-		 WHERE id = $1 AND contest_id = $2 AND user_id = $3`,
-		videoID, c.ID, u.ID, q.DurationMs, q.Width, q.Height, mime)
+	contestID := c.ID
+	userID := u.ID
+	ctx := r.Context()
+	tx, err := s.db.Begin(ctx)
 	if err != nil {
 		internal(w, r, err)
 		return
 	}
-	if tag.RowsAffected() == 0 {
+	defer tx.Rollback(ctx)
+	var sessionID int64
+	var wasOpen bool
+	err = tx.QueryRow(ctx,
+		`SELECT session_id, ended_at IS NULL FROM proctor_videos
+		 WHERE id = $1 AND contest_id = $2 AND user_id = $3 FOR UPDATE`,
+		videoID, contestID, userID).Scan(&sessionID, &wasOpen)
+	if errors.Is(err, pgx.ErrNoRows) {
 		fail(w, http.StatusNotFound, "not_found")
 		return
 	}
-	go s.finalizeProctorVideo(videoID)
+	if err != nil {
+		internal(w, r, err)
+		return
+	}
+	if _, err := tx.Exec(ctx,
+		`UPDATE proctor_videos SET
+		   ended_at = COALESCE(ended_at, now()),
+		   duration_ms = GREATEST(duration_ms, $2),
+		   width = CASE WHEN width = 0 THEN $3 ELSE width END,
+		   height = CASE WHEN height = 0 THEN $4 ELSE height END,
+		   mime = CASE WHEN mime = '' THEN $5 ELSE mime END,
+		   processed = CASE WHEN $6 THEN FALSE ELSE processed END
+		 WHERE id = $1`,
+		videoID, q.DurationMs, q.Width, q.Height, mime, wasOpen); err != nil {
+		internal(w, r, err)
+		return
+	}
+	if wasOpen {
+		// Another segment of this session is being merged into the first one.
+		if _, err := tx.Exec(ctx,
+			`UPDATE proctor_videos SET processed = FALSE
+			 WHERE session_id = $1 AND id <> $2 AND ended_at IS NOT NULL AND bytes > 0`,
+			sessionID, videoID); err != nil {
+			internal(w, r, err)
+			return
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		internal(w, r, err)
+		return
+	}
+	go s.finalizeProctorSessionVideos(sessionID)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
-// finalizeProctorVideo remuxes the uploaded WebM so it gets a finite duration
-// and cues: browsers can then seek in the video. If ffmpeg is unavailable the
-// original file is kept.
-func (s *Server) finalizeProctorVideo(videoID int64) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
-	defer cancel()
-	markDone := func() {
-		_, _ = s.db.Exec(ctx, "UPDATE proctor_videos SET processed = TRUE WHERE id = $1", videoID)
-	}
-	var rel string
-	var bytes int64
-	err := s.db.QueryRow(ctx, "SELECT path, bytes FROM proctor_videos WHERE id = $1", videoID).Scan(&rel, &bytes)
+type proctorVideoRecord struct {
+	ID         int64
+	SessionID  int64
+	StartedAt  time.Time
+	EndedAt    *time.Time
+	DurationMs int64
+	Bytes      int64
+	Width      int
+	Height     int
+	Mime       string
+	Path       string
+	Processed  bool
+}
+
+func (s *Server) proctorVideoSessionLock(sessionID int64) *sync.Mutex {
+	value, _ := s.proctorVideoLocks.LoadOrStore(sessionID, &sync.Mutex{})
+	return value.(*sync.Mutex)
+}
+
+func (s *Server) loadProctorVideoRecords(ctx context.Context, sessionID int64) ([]proctorVideoRecord, error) {
+	rows, err := s.db.Query(ctx,
+		`SELECT id, session_id, started_at, ended_at, duration_ms, bytes, width, height, mime, path, processed
+		 FROM proctor_videos WHERE session_id = $1 AND bytes > 0 ORDER BY id`, sessionID)
 	if err != nil {
-		slog.Warn("proctor video metadata load failed", "video", videoID, "err", err)
+		return nil, err
+	}
+	defer rows.Close()
+	var records []proctorVideoRecord
+	for rows.Next() {
+		var r proctorVideoRecord
+		if err := rows.Scan(&r.ID, &r.SessionID, &r.StartedAt, &r.EndedAt, &r.DurationMs,
+			&r.Bytes, &r.Width, &r.Height, &r.Mime, &r.Path, &r.Processed); err != nil {
+			return nil, err
+		}
+		records = append(records, r)
+	}
+	return records, rows.Err()
+}
+
+// mergeLegacyProctorVideos merges recordings that were stored as separate
+// segments before segments began to be stitched automatically.
+func (s *Server) mergeLegacyProctorVideos(ctx context.Context) {
+	rows, err := s.db.Query(ctx,
+		`SELECT session_id FROM proctor_videos
+		 WHERE bytes > 0 AND ended_at IS NOT NULL
+		 GROUP BY session_id
+		 HAVING count(*) > 1 OR bool_or(NOT processed)
+		 ORDER BY min(id)`)
+	if err != nil {
+		slog.Warn("proctor video legacy scan failed", "err", err)
 		return
 	}
-	if rel == "" || bytes == 0 {
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			slog.Warn("proctor video legacy scan failed", "err", err)
+			return
+		}
+		ids = append(ids, id)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		slog.Warn("proctor video legacy scan failed", "err", err)
+		return
+	}
+	for _, id := range ids {
+		select {
+		case <-ctx.Done():
+			return
+		default:
+		}
+		s.finalizeProctorSessionVideos(id)
+	}
+}
+
+// finalizeProctorSessionVideos stitches all finished recordings of a proctor
+// session into one file on the first (canonical) video row. A user may stop
+// and resume screen sharing several times during a contest; the administrator
+// should still see one continuous recording.
+func (s *Server) finalizeProctorSessionVideos(sessionID int64) {
+	lock := s.proctorVideoSessionLock(sessionID)
+	lock.Lock()
+	defer lock.Unlock()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
+	defer cancel()
+	records, err := s.loadProctorVideoRecords(ctx, sessionID)
+	if err != nil {
+		slog.Warn("proctor video metadata load failed", "session", sessionID, "err", err)
+		return
+	}
+	var finished []proctorVideoRecord
+	for _, rec := range records {
+		if rec.EndedAt != nil {
+			finished = append(finished, rec)
+		}
+	}
+	if len(finished) == 0 {
+		return
+	}
+	if len(finished) == 1 {
+		if !finished[0].Processed {
+			s.finalizeSingleProctorVideo(ctx, finished[0])
+		}
+		return
+	}
+	ids := make([]int64, len(finished))
+	for i, rec := range finished {
+		ids[i] = rec.ID
+	}
+	// Signal to staff views that a merge is in progress.
+	if _, err := s.db.Exec(ctx, "UPDATE proctor_videos SET processed = FALSE WHERE id = ANY($1::bigint[])", ids); err != nil {
+		slog.Warn("proctor video merge mark failed", "session", sessionID, "err", err)
+	}
+	if !s.mergeProctorVideos(ctx, finished) {
+		// Keep the separate recordings accessible if stitching is impossible.
+		if _, err := s.db.Exec(ctx, "UPDATE proctor_videos SET processed = TRUE WHERE id = ANY($1::bigint[])", ids); err != nil {
+			slog.Warn("proctor video merge fallback mark failed", "session", sessionID, "err", err)
+		}
+	}
+}
+
+// finalizeSingleProctorVideo remuxes the uploaded WebM so it gets a finite
+// duration and cues: browsers can then seek in the video. If ffmpeg is
+// unavailable the original file is kept.
+func (s *Server) finalizeSingleProctorVideo(ctx context.Context, rec proctorVideoRecord) {
+	markDone := func() {
+		if _, err := s.db.Exec(ctx, "UPDATE proctor_videos SET processed = TRUE WHERE id = $1", rec.ID); err != nil {
+			slog.Warn("proctor video mark failed", "video", rec.ID, "err", err)
+		}
+	}
+	if rec.Path == "" {
 		markDone()
 		return
 	}
-	full, ok := s.proctorFullPath(rel)
+	full, ok := s.proctorFullPath(rec.Path)
 	if !ok {
 		markDone()
 		return
 	}
 	ffmpeg, err := exec.LookPath("ffmpeg")
 	if err != nil {
-		slog.Warn("proctor video remux skipped: ffmpeg not found", "video", videoID)
+		slog.Warn("proctor video remux skipped: ffmpeg not found", "video", rec.ID)
 		markDone()
 		return
 	}
-	tmp := full + ".tmp.webm"
+	tmp := fmt.Sprintf("%s.tmp-%d.webm", full, time.Now().UnixNano())
 	cmd := exec.CommandContext(ctx, ffmpeg, "-y", "-hide_banner", "-loglevel", "error",
-		"-i", full, "-c", "copy", "-map_metadata", "-1", "-f", "webm", tmp)
+		"-i", full, "-map_metadata", "-1", "-an", "-c", "copy", "-f", "webm", tmp)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
-		slog.Warn("proctor video remux failed", "video", videoID, "err", err, "output", strings.TrimSpace(string(out)))
+		slog.Warn("proctor video remux failed", "video", rec.ID, "err", err, "output", strings.TrimSpace(string(out)))
 		_ = os.Remove(tmp)
 		markDone()
 		return
 	}
-	if info, err := os.Stat(tmp); err != nil || info.Size() == 0 {
+	info, err := os.Stat(tmp)
+	if err != nil || info.Size() == 0 {
 		_ = os.Remove(tmp)
 		markDone()
 		return
 	}
+	_ = os.Chmod(tmp, 0o600)
 	if err := os.Rename(tmp, full); err != nil {
 		_ = os.Remove(tmp)
-		slog.Warn("proctor video replace failed", "video", videoID, "err", err)
+		slog.Warn("proctor video replace failed", "video", rec.ID, "err", err)
 		markDone()
 		return
 	}
-	markDone()
+	if _, err := s.db.Exec(ctx, "UPDATE proctor_videos SET processed = TRUE, bytes = $2 WHERE id = $1", rec.ID, info.Size()); err != nil {
+		slog.Warn("proctor video mark failed", "video", rec.ID, "err", err)
+		markDone()
+	}
+}
+
+func escapeConcatPath(p string) string {
+	return strings.ReplaceAll(p, "'", `'\''`)
+}
+
+// mergeProctorVideos stitches finished segments into one WebM file. The
+// segments are normalized first so their durations and timestamps line up.
+func (s *Server) mergeProctorVideos(ctx context.Context, finished []proctorVideoRecord) bool {
+	ffmpeg, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		slog.Warn("proctor video merge skipped: ffmpeg not found", "session", finished[0].SessionID)
+		return false
+	}
+	type videoInput struct {
+		rec  proctorVideoRecord
+		full string
+	}
+	inputs := make([]videoInput, 0, len(finished))
+	for _, rec := range finished {
+		if rec.Path == "" {
+			slog.Warn("proctor video merge skipped: empty path", "video", rec.ID)
+			return false
+		}
+		full, ok := s.proctorFullPath(rec.Path)
+		if !ok {
+			slog.Warn("proctor video merge skipped: invalid path", "video", rec.ID)
+			return false
+		}
+		if _, err := os.Stat(full); err != nil {
+			slog.Warn("proctor video merge skipped: missing file", "video", rec.ID, "err", err)
+			return false
+		}
+		inputs = append(inputs, videoInput{rec: rec, full: full})
+	}
+	canonical := inputs[0].rec
+	dirRel := path.Dir(canonical.Path)
+	outName := fmt.Sprintf("video-%d-merged-%d.webm", canonical.ID, time.Now().UnixNano())
+	outRel := path.Join(dirRel, outName)
+	outFull, ok := s.proctorFullPath(outRel)
+	if !ok {
+		return false
+	}
+	if err := os.MkdirAll(filepath.Dir(outFull), 0o700); err != nil {
+		slog.Warn("proctor video merge directory failed", "session", canonical.SessionID, "err", err)
+		return false
+	}
+	var temps []string
+	keepOutput := false
+	defer func() {
+		for _, p := range temps {
+			_ = os.Remove(p)
+		}
+		if !keepOutput {
+			_ = os.Remove(outFull)
+		}
+	}()
+	normalized := make([]string, 0, len(inputs))
+	for i, in := range inputs {
+		norm := fmt.Sprintf("%s.norm-%d-%d.webm", outFull, i, time.Now().UnixNano())
+		temps = append(temps, norm)
+		cmd := exec.CommandContext(ctx, ffmpeg, "-y", "-hide_banner", "-loglevel", "error",
+			"-i", in.full, "-map_metadata", "-1", "-an", "-c", "copy", "-f", "webm", norm)
+		out, err := cmd.CombinedOutput()
+		if err == nil {
+			if info, statErr := os.Stat(norm); statErr == nil && info.Size() > 0 {
+				normalized = append(normalized, norm)
+				continue
+			}
+		}
+		slog.Warn("proctor video segment remux failed", "video", in.rec.ID, "err", err, "output", strings.TrimSpace(string(out)))
+		_ = os.Remove(norm)
+		normalized = append(normalized, in.full)
+	}
+	list := fmt.Sprintf("%s.list-%d.txt", outFull, time.Now().UnixNano())
+	temps = append(temps, list)
+	var listBody strings.Builder
+	for _, p := range normalized {
+		listBody.WriteString("file '")
+		listBody.WriteString(escapeConcatPath(p))
+		listBody.WriteString("'\n")
+	}
+	if err := os.WriteFile(list, []byte(listBody.String()), 0o600); err != nil {
+		slog.Warn("proctor video concat list failed", "session", canonical.SessionID, "err", err)
+		return false
+	}
+	checkOutput := func() bool {
+		info, err := os.Stat(outFull)
+		return err == nil && info.Size() > 0
+	}
+	cmd := exec.CommandContext(ctx, ffmpeg, "-y", "-hide_banner", "-loglevel", "error",
+		"-f", "concat", "-safe", "0", "-i", list,
+		"-map_metadata", "-1", "-an", "-c", "copy", "-f", "webm", outFull)
+	out, err := cmd.CombinedOutput()
+	merged := err == nil && checkOutput()
+	if !merged {
+		slog.Warn("proctor video concat copy failed, re-encoding", "session", canonical.SessionID,
+			"err", err, "output", strings.TrimSpace(string(out)))
+		_ = os.Remove(outFull)
+		cmd = exec.CommandContext(ctx, ffmpeg, "-y", "-hide_banner", "-loglevel", "error",
+			"-f", "concat", "-safe", "0", "-i", list,
+			"-map_metadata", "-1", "-an",
+			"-c:v", "libvpx-vp9", "-b:v", "150k", "-deadline", "realtime", "-cpu-used", "8",
+			"-f", "webm", outFull)
+		out, err = cmd.CombinedOutput()
+		merged = err == nil && checkOutput()
+		if !merged {
+			slog.Warn("proctor video concat failed", "session", canonical.SessionID,
+				"err", err, "output", strings.TrimSpace(string(out)))
+			_ = os.Remove(outFull)
+			return false
+		}
+	}
+	info, err := os.Stat(outFull)
+	if err != nil || info.Size() == 0 {
+		return false
+	}
+	_ = os.Chmod(outFull, 0o600)
+	totalDuration := int64(0)
+	started := canonical.StartedAt
+	var ended *time.Time
+	width, height, mime := canonical.Width, canonical.Height, canonical.Mime
+	for _, in := range inputs {
+		rec := in.rec
+		if rec.StartedAt.Before(started) {
+			started = rec.StartedAt
+		}
+		if rec.EndedAt != nil && (ended == nil || rec.EndedAt.After(*ended)) {
+			at := *rec.EndedAt
+			ended = &at
+		}
+		totalDuration += rec.DurationMs
+		if (width == 0 || height == 0) && rec.Width > 0 && rec.Height > 0 {
+			width, height = rec.Width, rec.Height
+		}
+		if mime == "" && rec.Mime != "" {
+			mime = rec.Mime
+		}
+	}
+	if mime == "" {
+		mime = "video/webm"
+	}
+	otherIDs := make([]int64, 0, len(inputs)-1)
+	for _, in := range inputs[1:] {
+		otherIDs = append(otherIDs, in.rec.ID)
+	}
+	tx, err := s.db.Begin(ctx)
+	if err != nil {
+		slog.Warn("proctor video merge transaction failed", "session", canonical.SessionID, "err", err)
+		return false
+	}
+	defer tx.Rollback(ctx)
+	tag, err := tx.Exec(ctx,
+		`UPDATE proctor_videos SET
+		   started_at = $2, ended_at = $3, duration_ms = $4, bytes = $5,
+		   width = $6, height = $7, mime = $8, path = $9, processed = TRUE
+		 WHERE id = $1`,
+		canonical.ID, started, ended, totalDuration, info.Size(), width, height, mime, outRel)
+	if err != nil {
+		slog.Warn("proctor video merge update failed", "session", canonical.SessionID, "err", err)
+		return false
+	}
+	if tag.RowsAffected() == 0 {
+		slog.Warn("proctor video merge row disappeared", "video", canonical.ID)
+		return false
+	}
+	if _, err := tx.Exec(ctx,
+		`DELETE FROM proctor_videos WHERE session_id = $1 AND id = ANY($2::bigint[])`,
+		canonical.SessionID, otherIDs); err != nil {
+		slog.Warn("proctor video merge delete failed", "session", canonical.SessionID, "err", err)
+		return false
+	}
+	if err := tx.Commit(ctx); err != nil {
+		slog.Warn("proctor video merge commit failed", "session", canonical.SessionID, "err", err)
+		return false
+	}
+	keepOutput = true
+	for _, in := range inputs {
+		if in.full == outFull {
+			continue
+		}
+		if err := os.Remove(in.full); err != nil && !errors.Is(err, os.ErrNotExist) {
+			slog.Warn("proctor video old segment remove failed", "video", in.rec.ID, "err", err)
+		}
+	}
+	slog.Info("proctor video segments merged", "session", canonical.SessionID, "segments", len(inputs), "video", canonical.ID)
+	return true
 }
 
 func (s *Server) handleProctorFrame(w http.ResponseWriter, r *http.Request, u *User) {

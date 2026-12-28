@@ -51,6 +51,7 @@ type Server struct {
 	proctorRetention         atomic.Int64           // saved retention days; 0 means the environment default
 	proctorVideoQuality      atomic.Value           // saved video quality preset key
 	proctorVideoQualitySaved atomic.Bool            // an administrator saved the video quality
+	proctorVideoLocks        sync.Map               // proctor session id -> *sync.Mutex for video merging
 
 	webAuthnOnce      sync.Once
 	webAuthn          *webauthn.WebAuthn
@@ -140,6 +141,7 @@ func (s *Server) Bootstrap(ctx context.Context) error {
 	if err := s.purgeExpiredProctoring(ctx); err != nil {
 		slog.Warn("proctoring cleanup failed", "err", err)
 	}
+	go s.mergeLegacyProctorVideos(ctx)
 	// Sandbox accounts must not be able to connect to the application database.
 	var db string
 	if err := s.db.QueryRow(ctx, "SELECT current_database()").Scan(&db); err == nil {

@@ -731,6 +731,210 @@ func TestExamVariantArchiveAddIntegration(t *testing.T) {
 	}
 }
 
+func TestExamVariantSharedTasksIntegration(t *testing.T) {
+	s, pool, prefix := newVariantTestServer(t)
+	ctx := context.Background()
+	contestID := insertVariantContest(t, ctx, pool, prefix+"-shared-contest")
+	contestIDStr := strconv.FormatInt(contestID, 10)
+	adminID := insertVariantUser(t, ctx, pool, prefix+"-admin@example.test", RoleAdmin, "Админ")
+	admin := &User{ID: adminID, Role: RoleAdmin}
+
+	var v1, v2 int64
+	if err := pool.QueryRow(ctx,
+		"INSERT INTO exam_variants (contest_id, title, position) VALUES ($1, $2, 1) RETURNING id",
+		contestID, prefix+"-V1").Scan(&v1); err != nil {
+		t.Fatalf("insert v1: %v", err)
+	}
+	if err := pool.QueryRow(ctx,
+		"INSERT INTO exam_variants (contest_id, title, position) VALUES ($1, $2, 2) RETURNING id",
+		contestID, prefix+"-V2").Scan(&v2); err != nil {
+		t.Fatalf("insert v2: %v", err)
+	}
+
+	// Create one task in two variants at once: two task copies share an archive record.
+	rec := invokeHandler(s.handleTaskSave, admin, http.MethodPost, "/api/admin/contests/x/tasks",
+		jsonBody(t, map[string]any{
+			"title": prefix + "-shared", "statement": "Общее условие", "points": 10, "kind": "text",
+			"variantIds": []int64{v1, v2},
+		}), "id", contestIDStr)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("create shared task: status %d, body %s", rec.Code, rec.Body.String())
+	}
+	var created struct {
+		ID  int64   `json:"id"`
+		IDs []int64 `json:"ids"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &created); err != nil || len(created.IDs) != 2 {
+		t.Fatalf("created shared task = %+v, err = %v, body %s", created, err, rec.Body.String())
+	}
+	var archiveID int64
+	if err := pool.QueryRow(ctx, "SELECT archive_id FROM tasks WHERE id = $1", created.ID).Scan(&archiveID); err != nil || archiveID == 0 {
+		t.Fatalf("shared task archive_id = %d, err = %v", archiveID, err)
+	}
+	rows, err := pool.Query(ctx,
+		`SELECT id, variant_id, position, title FROM tasks
+		 WHERE contest_id = $1 AND archive_id = $2 ORDER BY variant_id`, contestID, archiveID)
+	if err != nil {
+		t.Fatalf("read shared task rows: %v", err)
+	}
+	var copies int
+	var variants []int64
+	for rows.Next() {
+		var taskID, variantID int64
+		var position int
+		var title string
+		if err := rows.Scan(&taskID, &variantID, &position, &title); err != nil {
+			t.Fatalf("scan shared task: %v", err)
+		}
+		copies++
+		variants = append(variants, variantID)
+		if position != 1 || title != prefix+"-shared" {
+			t.Fatalf("shared copy = task %d variant %d pos %d title %q", taskID, variantID, position, title)
+		}
+	}
+	rows.Close()
+	if copies != 2 || !containsInt64(variants, v1) || !containsInt64(variants, v2) {
+		t.Fatalf("shared copies = %d variants = %v, want one copy in %d and %d", copies, variants, v1, v2)
+	}
+
+	// Staff see the shared task in both variants.
+	rec = invokeHandler(s.handleContest, admin, http.MethodGet, fmt.Sprintf("/api/contests/%d", contestID), "", "id", contestIDStr)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("staff contest: status %d, body %s", rec.Code, rec.Body.String())
+	}
+	var staff struct {
+		Tasks []taskDTO `json:"tasks"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &staff); err != nil || len(staff.Tasks) != 2 {
+		t.Fatalf("staff tasks = %d, err = %v", len(staff.Tasks), err)
+	}
+	for _, task := range staff.Tasks {
+		if task.ArchiveID == nil || *task.ArchiveID != archiveID || len(task.VariantIDs) != 2 ||
+			!containsInt64(task.VariantIDs, v1) || !containsInt64(task.VariantIDs, v2) {
+			t.Fatalf("staff shared task = %+v", task)
+		}
+	}
+
+	// Editing one copy updates the shared content in every variant.
+	rec = invokeHandler(s.handleTaskSave, admin, http.MethodPut, "/api/admin/tasks/x",
+		jsonBody(t, map[string]any{
+			"title": prefix + "-shared-updated", "statement": "Новое условие", "points": 12, "kind": "text",
+			"variantIds": []int64{v1, v2},
+		}), "id", strconv.FormatInt(created.ID, 10))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("edit shared task: status %d, body %s", rec.Code, rec.Body.String())
+	}
+	var updated int
+	if err := pool.QueryRow(ctx,
+		`SELECT count(*) FROM tasks WHERE contest_id = $1 AND archive_id = $2 AND title = $3 AND points = 12`,
+		contestID, archiveID, prefix+"-shared-updated").Scan(&updated); err != nil || updated != 2 {
+		t.Fatalf("updated copies = %d, err = %v; want 2", updated, err)
+	}
+	var archiveTitle string
+	if err := pool.QueryRow(ctx, "SELECT title FROM task_archive WHERE id = $1", archiveID).Scan(&archiveTitle); err != nil || archiveTitle != prefix+"-shared-updated" {
+		t.Fatalf("archive title = %q, err = %v", archiveTitle, err)
+	}
+
+	// The same archive task can be added to several variants at once and is not duplicated.
+	var addedArchiveID int64
+	if err := pool.QueryRow(ctx,
+		"INSERT INTO task_archive (title, statement, points, kind) VALUES ($1, 'Из архива', 7, 'text') RETURNING id",
+		prefix+"-multi-archive").Scan(&addedArchiveID); err != nil {
+		t.Fatalf("insert archive task: %v", err)
+	}
+	addPayload := map[string]any{"archiveIds": []int64{addedArchiveID}, "variantIds": []int64{v1, v2}}
+	rec = invokeHandler(s.handleArchiveAdd, admin, http.MethodPost, "/api/admin/contests/x/tasks/from-archive",
+		jsonBody(t, addPayload), "id", contestIDStr)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("archive add to two variants: status %d, body %s", rec.Code, rec.Body.String())
+	}
+	var addResult struct {
+		Added  []any `json:"added"`
+		Failed []any `json:"failed"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &addResult); err != nil || len(addResult.Added) != 2 || len(addResult.Failed) != 0 {
+		t.Fatalf("archive add result = %s, err = %v", rec.Body.String(), err)
+	}
+	var addedRows int
+	if err := pool.QueryRow(ctx,
+		"SELECT count(*) FROM tasks WHERE contest_id = $1 AND archive_id = $2",
+		contestID, addedArchiveID).Scan(&addedRows); err != nil || addedRows != 2 {
+		t.Fatalf("archive copies = %d, err = %v; want 2", addedRows, err)
+	}
+	// Re-adding the same task to the same variants does not create duplicates.
+	rec = invokeHandler(s.handleArchiveAdd, admin, http.MethodPost, "/api/admin/contests/x/tasks/from-archive",
+		jsonBody(t, addPayload), "id", contestIDStr)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("repeat archive add: status %d, body %s", rec.Code, rec.Body.String())
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &addResult); err != nil || len(addResult.Added) != 0 || len(addResult.Failed) != 0 {
+		t.Fatalf("repeat archive add result = %s, err = %v", rec.Body.String(), err)
+	}
+	if err := pool.QueryRow(ctx,
+		"SELECT count(*) FROM tasks WHERE contest_id = $1 AND archive_id = $2",
+		contestID, addedArchiveID).Scan(&addedRows); err != nil || addedRows != 2 {
+		t.Fatalf("archive copies after repeat = %d, err = %v; want 2", addedRows, err)
+	}
+	// The archive list tells the interface which variants already contain the task.
+	rec = invokeHandler(s.handleArchive, admin, http.MethodGet,
+		fmt.Sprintf("/api/admin/archive?contestId=%d", contestID), "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("archive list: status %d, body %s", rec.Code, rec.Body.String())
+	}
+	var archiveList []archiveDTO
+	if err := json.Unmarshal(rec.Body.Bytes(), &archiveList); err != nil {
+		t.Fatalf("decode archive list: %v", err)
+	}
+	found := false
+	for _, a := range archiveList {
+		if a.ID == addedArchiveID {
+			found = true
+			if !a.InContest || len(a.VariantIDs) != 2 || !containsInt64(a.VariantIDs, v1) || !containsInt64(a.VariantIDs, v2) {
+				t.Fatalf("archive variant ids = %+v", a)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("archive task %d not found in list", addedArchiveID)
+	}
+
+	// Removing a copy from a variant without results is allowed.
+	rec = invokeHandler(s.handleTaskSave, admin, http.MethodPut, "/api/admin/tasks/x",
+		jsonBody(t, map[string]any{
+			"title": prefix + "-shared-updated", "statement": "Новое условие", "points": 12, "kind": "text",
+			"variantIds": []int64{v2},
+		}), "id", strconv.FormatInt(created.ID, 10))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("remove copy from variant: status %d, body %s", rec.Code, rec.Body.String())
+	}
+	var left int
+	var leftVariant int64
+	if err := pool.QueryRow(ctx,
+		"SELECT count(*), min(variant_id) FROM tasks WHERE contest_id = $1 AND archive_id = $2",
+		contestID, archiveID).Scan(&left, &leftVariant); err != nil || left != 1 || leftVariant != v2 {
+		t.Fatalf("remaining copies = %d variant = %d, err = %v; want 1 in %d", left, leftVariant, err, v2)
+	}
+	// A copy with a participant result cannot be removed from its variant.
+	var remainingTaskID int64
+	if err := pool.QueryRow(ctx,
+		"SELECT id FROM tasks WHERE contest_id = $1 AND archive_id = $2", contestID, archiveID).Scan(&remainingTaskID); err != nil {
+		t.Fatalf("remaining task: %v", err)
+	}
+	if _, err := pool.Exec(ctx,
+		"INSERT INTO results (contest_id, user_id, task_id, auto_score) VALUES ($1, $2, $3, 5)",
+		contestID, adminID, remainingTaskID); err != nil {
+		t.Fatalf("insert result: %v", err)
+	}
+	rec = invokeHandler(s.handleTaskSave, admin, http.MethodPut, "/api/admin/tasks/x",
+		jsonBody(t, map[string]any{
+			"title": prefix + "-shared-updated", "statement": "Новое условие", "points": 12, "kind": "text",
+			"variantIds": []int64{v1},
+		}), "id", strconv.FormatInt(remainingTaskID, 10))
+	if rec.Code != http.StatusConflict || responseError(t, rec) != "task_has_results" {
+		t.Fatalf("remove copy with results: status %d, body %s", rec.Code, rec.Body.String())
+	}
+}
+
 func containsInt64(list []int64, v int64) bool {
 	for _, item := range list {
 		if item == v {

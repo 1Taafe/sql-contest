@@ -115,10 +115,21 @@ func (s *Server) clearAllProctorFiles() error {
 	if root == "." || root == string(filepath.Separator) {
 		return errors.New("unsafe proctoring root")
 	}
-	if err := os.RemoveAll(root); err != nil {
+	// The proctoring root can be a Docker volume mount point itself: it cannot
+	// be removed, so clear its entries and keep the mount point in place.
+	entries, err := os.ReadDir(root)
+	if errors.Is(err, os.ErrNotExist) {
+		return os.MkdirAll(root, 0o700)
+	}
+	if err != nil {
 		return err
 	}
-	return os.MkdirAll(root, 0o700)
+	for _, entry := range entries {
+		if err := os.RemoveAll(filepath.Join(root, entry.Name())); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (s *Server) purgeProctorContest(ctx context.Context, contestID int64) error {
@@ -671,7 +682,7 @@ func (s *Server) handleProctorOverview(w http.ResponseWriter, r *http.Request, _
 		        ps.started_at, ps.last_seen_at, ps.ended_at, ps.stop_count,
 		        (SELECT count(*) FROM proctor_snapshots sn WHERE sn.session_id = ps.id),
 		        COALESCE((SELECT sum(sn.bytes) FROM proctor_snapshots sn WHERE sn.session_id = ps.id), 0),
-		        (SELECT count(*) FROM proctor_videos v WHERE v.session_id = ps.id AND v.bytes > 0),
+		        CASE WHEN EXISTS (SELECT 1 FROM proctor_videos v WHERE v.session_id = ps.id AND v.bytes > 0) THEN 1 ELSE 0 END,
 		        COALESCE((SELECT sum(v.bytes) FROM proctor_videos v WHERE v.session_id = ps.id AND v.bytes > 0), 0),
 		        (SELECT sn.id FROM proctor_snapshots sn WHERE sn.session_id = ps.id ORDER BY sn.id DESC LIMIT 1),
 		        (SELECT sn.created_at FROM proctor_snapshots sn WHERE sn.session_id = ps.id ORDER BY sn.id DESC LIMIT 1),
@@ -751,7 +762,7 @@ func (s *Server) handleProctorSession(w http.ResponseWriter, r *http.Request, _ 
 		        ps.started_at, ps.last_seen_at, ps.ended_at, ps.stop_count,
 		        (SELECT count(*) FROM proctor_snapshots sn WHERE sn.session_id = ps.id),
 		        COALESCE((SELECT sum(sn.bytes) FROM proctor_snapshots sn WHERE sn.session_id = ps.id), 0),
-		        (SELECT count(*) FROM proctor_videos v WHERE v.session_id = ps.id AND v.bytes > 0),
+		        CASE WHEN EXISTS (SELECT 1 FROM proctor_videos v WHERE v.session_id = ps.id AND v.bytes > 0) THEN 1 ELSE 0 END,
 		        COALESCE((SELECT sum(v.bytes) FROM proctor_videos v WHERE v.session_id = ps.id AND v.bytes > 0), 0),
 		        (SELECT sn.id FROM proctor_snapshots sn WHERE sn.session_id = ps.id ORDER BY sn.id DESC LIMIT 1),
 		        (SELECT sn.created_at FROM proctor_snapshots sn WHERE sn.session_id = ps.id ORDER BY sn.id DESC LIMIT 1),
@@ -825,6 +836,7 @@ func (s *Server) handleProctorSession(w http.ResponseWriter, r *http.Request, _ 
 		return
 	}
 	videos := []proctorVideoDTO{}
+	allVideos := []proctorVideoDTO{}
 	vRows, err := s.db.Query(ctx,
 		`SELECT id, started_at, ended_at, duration_ms, bytes, width, height, mime, processed
 		 FROM proctor_videos WHERE session_id = $1 AND bytes > 0 ORDER BY id`, sessionID)
@@ -839,13 +851,48 @@ func (s *Server) handleProctorSession(w http.ResponseWriter, r *http.Request, _ 
 			internal(w, r, err)
 			return
 		}
+		if v.EndedAt == nil {
+			// A live recording shows its real elapsed duration until finish.
+			if elapsed := now.Sub(v.StartedAt).Milliseconds(); elapsed > v.DurationMs {
+				v.DurationMs = elapsed
+			}
+		}
 		v.URL = "/api/proctor/videos/" + itoa(v.ID)
-		videos = append(videos, v)
+		allVideos = append(allVideos, v)
 	}
 	vRows.Close()
 	if err := vRows.Err(); err != nil {
 		internal(w, r, err)
 		return
+	}
+	finished := make([]proctorVideoDTO, 0, len(allVideos))
+	active := make([]proctorVideoDTO, 0, len(allVideos))
+	for _, v := range allVideos {
+		if v.EndedAt != nil {
+			finished = append(finished, v)
+		} else {
+			active = append(active, v)
+		}
+	}
+	switch {
+	case len(active) > 0:
+		// While a segment is being recorded, show it so the administrator can
+		// watch it grow live. Once it finishes, the session returns to one
+		// stitched recording of all segments.
+		videos = append(videos, active...)
+	case len(finished) == 1:
+		// One stitched recording represents the whole session.
+		videos = append(videos, finished[0])
+	case len(finished) > 1:
+		if !finished[0].Processed {
+			// The segments are being merged right now.
+			videos = append(videos, finished[0])
+		} else {
+			// Merging failed: show every segment so no recording is hidden.
+			videos = append(videos, allVideos...)
+		}
+	default:
+		videos = append(videos, active...)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"session": row, "events": events, "snapshots": snapshots, "videos": videos, "now": now})
 }
@@ -946,7 +993,8 @@ func (s *Server) handleAdminProctorStorage(w http.ResponseWriter, r *http.Reques
 		`WITH sn AS (
 		   SELECT user_id, count(*) AS n, COALESCE(sum(bytes), 0) AS bytes FROM proctor_snapshots GROUP BY user_id
 		 ), vd AS (
-		   SELECT user_id, count(*) AS n, COALESCE(sum(bytes), 0) AS bytes FROM proctor_videos WHERE bytes > 0 GROUP BY user_id
+		   SELECT user_id, count(DISTINCT session_id) AS n, COALESCE(sum(bytes), 0) AS bytes
+		   FROM proctor_videos WHERE bytes > 0 GROUP BY user_id
 		 )
 		 SELECT u.id, trim(u.last_name || ' ' || u.first_name || ' ' || u.middle_name), u.study_group,
 		        COALESCE(sn.n, 0), COALESCE(vd.n, 0), COALESCE(sn.bytes, 0) + COALESCE(vd.bytes, 0) AS total_bytes

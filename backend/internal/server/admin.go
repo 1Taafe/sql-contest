@@ -696,7 +696,8 @@ func archiveInsert(ctx context.Context, tx pgx.Tx, c *taskContent, sol, chk []by
 func (s *Server) handleTaskSave(w http.ResponseWriter, r *http.Request, _ *User) {
 	var q struct {
 		taskContent
-		Position *int `json:"position"`
+		Position   *int    `json:"position"`
+		VariantIDs []int64 `json:"variantIds"`
 	}
 	if !decode(w, r, &q) {
 		return
@@ -718,8 +719,10 @@ func (s *Server) handleTaskSave(w http.ResponseWriter, r *http.Request, _ *User)
 	id := pathID(r, "id")
 	contestID := id
 	var existingVariant *int64
+	var existingArchiveID *int64
 	if !creating {
-		if err := s.db.QueryRow(ctx, "SELECT contest_id, variant_id FROM tasks WHERE id = $1", id).Scan(&contestID, &existingVariant); err != nil {
+		if err := s.db.QueryRow(ctx, "SELECT contest_id, variant_id, archive_id FROM tasks WHERE id = $1", id).
+			Scan(&contestID, &existingVariant, &existingArchiveID); err != nil {
 			fail(w, http.StatusNotFound, "not_found")
 			return
 		}
@@ -732,24 +735,34 @@ func (s *Server) handleTaskSave(w http.ResponseWriter, r *http.Request, _ *User)
 		fail(w, http.StatusNotFound, "not_found")
 		return
 	}
+	var variantIDs []int64
 	if variantsEnabled {
-		if q.VariantID == nil && !creating {
-			q.VariantID = existingVariant
+		variantIDs = q.VariantIDs
+		if len(variantIDs) == 0 && q.VariantID != nil {
+			variantIDs = []int64{*q.VariantID}
 		}
-		if q.VariantID == nil {
+		variantIDs = uniqueInt64(variantIDs)
+		if len(variantIDs) == 0 {
 			fail(w, http.StatusBadRequest, "variant_required")
 			return
 		}
-		var belongs bool
-		if err := s.db.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM exam_variants WHERE id = $1 AND contest_id = $2)",
-			*q.VariantID, contestID).Scan(&belongs); err != nil {
+		if len(variantIDs) > 100 {
+			fail(w, http.StatusBadRequest, "bad_request")
+			return
+		}
+		var belongs int
+		if err := s.db.QueryRow(ctx,
+			"SELECT count(*) FROM exam_variants WHERE contest_id = $1 AND id = ANY($2::bigint[])",
+			contestID, variantIDs).Scan(&belongs); err != nil {
 			internal(w, r, err)
 			return
 		}
-		if !belongs {
+		if belongs != len(variantIDs) {
 			fail(w, http.StatusBadRequest, "variant_not_found")
 			return
 		}
+		first := variantIDs[0]
+		q.VariantID = &first
 	} else {
 		q.VariantID = nil
 	}
@@ -773,10 +786,43 @@ func (s *Server) handleTaskSave(w http.ResponseWriter, r *http.Request, _ *User)
 	defer tx.Rollback(ctx)
 	if creating {
 		var archiveID int64
-		if archiveID, err = archiveInsert(ctx, tx, &q.taskContent, sol, chk, contestTitle, contestKind, schemaID); err == nil {
-			id, err = insertTask(ctx, tx, contestID, &q.taskContent, sol, chk, exp, q.Position, &archiveID)
+		if archiveID, err = archiveInsert(ctx, tx, &q.taskContent, sol, chk, contestTitle, contestKind, schemaID); err != nil {
+			internal(w, r, err)
+			return
 		}
-	} else {
+		ids := make([]int64, 0, max(1, len(variantIDs)))
+		if variantsEnabled {
+			for _, vid := range variantIDs {
+				content := q.taskContent
+				v := vid
+				content.VariantID = &v
+				taskID, err := insertTask(ctx, tx, contestID, &content, sol, chk, exp, q.Position, &archiveID)
+				if err != nil {
+					internal(w, r, err)
+					return
+				}
+				ids = append(ids, taskID)
+			}
+		} else {
+			content := q.taskContent
+			content.VariantID = nil
+			taskID, err := insertTask(ctx, tx, contestID, &content, sol, chk, exp, q.Position, &archiveID)
+			if err != nil {
+				internal(w, r, err)
+				return
+			}
+			ids = append(ids, taskID)
+		}
+		if err := tx.Commit(ctx); err != nil {
+			internal(w, r, err)
+			return
+		}
+		s.invalidate()
+		writeJSON(w, http.StatusOK, map[string]any{"id": ids[0], "ids": ids})
+		return
+	}
+
+	if !variantsEnabled {
 		if _, err = tx.Exec(ctx,
 			`UPDATE tasks SET position = COALESCE($2, position), title = $3, statement = $4, points = $5, kind = $6, order_matters = $7,
 			        solutions = $8::jsonb, checks = $9::jsonb, expected = $10::jsonb, options = $11::jsonb, multiple = $12,
@@ -792,8 +838,122 @@ func (s *Server) handleTaskSave(w http.ResponseWriter, r *http.Request, _ *User)
 				id, q.Title, q.Statement, q.Points, q.Kind, q.OrderMatters, string(sol), string(chk), string(opt), q.Multiple,
 				contestTitle, contestKind, schemaID)
 		}
+		if err != nil {
+			internal(w, r, err)
+			return
+		}
+		if err := tx.Commit(ctx); err != nil {
+			internal(w, r, err)
+			return
+		}
+		s.invalidate()
+		writeJSON(w, http.StatusOK, map[string]any{"id": id})
+		return
 	}
+
+	// A task can belong to several variants. Copies share one archive record,
+	// which also identifies the whole group when it is edited.
+	archiveID := existingArchiveID
+	if archiveID == nil {
+		var createdArchiveID int64
+		if createdArchiveID, err = archiveInsert(ctx, tx, &q.taskContent, sol, chk, contestTitle, contestKind, schemaID); err != nil {
+			internal(w, r, err)
+			return
+		}
+		archiveID = &createdArchiveID
+		if _, err = tx.Exec(ctx, "UPDATE tasks SET archive_id = $2 WHERE id = $1", id, *archiveID); err != nil {
+			internal(w, r, err)
+			return
+		}
+	}
+	groupRows, err := tx.Query(ctx,
+		"SELECT id, variant_id FROM tasks WHERE contest_id = $1 AND archive_id = $2", contestID, *archiveID)
 	if err != nil {
+		internal(w, r, err)
+		return
+	}
+	type groupTask struct {
+		id        int64
+		variantID *int64
+	}
+	var group []groupTask
+	for groupRows.Next() {
+		var g groupTask
+		if err := groupRows.Scan(&g.id, &g.variantID); err != nil {
+			groupRows.Close()
+			internal(w, r, err)
+			return
+		}
+		group = append(group, g)
+	}
+	groupRows.Close()
+	if err := groupRows.Err(); err != nil {
+		internal(w, r, err)
+		return
+	}
+	selected := make(map[int64]bool, len(variantIDs))
+	for _, vid := range variantIDs {
+		selected[vid] = true
+	}
+	existingVariants := make(map[int64]bool, len(group))
+	for _, g := range group {
+		if g.variantID == nil {
+			continue
+		}
+		if selected[*g.variantID] {
+			existingVariants[*g.variantID] = true
+			continue
+		}
+		var inUse bool
+		if err := tx.QueryRow(ctx,
+			`SELECT EXISTS (SELECT 1 FROM submissions WHERE task_id = $1) OR EXISTS (SELECT 1 FROM results WHERE task_id = $1)`,
+			g.id).Scan(&inUse); err != nil {
+			internal(w, r, err)
+			return
+		}
+		if inUse {
+			fail(w, http.StatusConflict, "task_has_results")
+			return
+		}
+		if _, err := tx.Exec(ctx, "DELETE FROM tasks WHERE id = $1", g.id); err != nil {
+			internal(w, r, err)
+			return
+		}
+	}
+	if _, err := tx.Exec(ctx,
+		`UPDATE tasks SET title = $2, statement = $3, points = $4, kind = $5, order_matters = $6,
+		        solutions = $7::jsonb, checks = $8::jsonb, expected = $9::jsonb, options = $10::jsonb, multiple = $11
+		 WHERE contest_id = $1 AND archive_id = $12`,
+		contestID, q.Title, q.Statement, q.Points, q.Kind, q.OrderMatters, string(sol), string(chk), string(exp),
+		string(opt), q.Multiple, *archiveID); err != nil {
+		internal(w, r, err)
+		return
+	}
+	for _, vid := range variantIDs {
+		if existingVariants[vid] {
+			continue
+		}
+		content := q.taskContent
+		v := vid
+		content.VariantID = &v
+		if _, err := insertTask(ctx, tx, contestID, &content, sol, chk, exp, q.Position, archiveID); err != nil {
+			internal(w, r, err)
+			return
+		}
+	}
+	if q.Position != nil && existingVariant != nil && selected[*existingVariant] {
+		if _, err := tx.Exec(ctx, "UPDATE tasks SET position = $2 WHERE id = $1", id, *q.Position); err != nil {
+			internal(w, r, err)
+			return
+		}
+	}
+	if _, err := tx.Exec(ctx,
+		`UPDATE task_archive SET title = $2, statement = $3, points = $4, kind = $5, order_matters = $6, solutions = $7::jsonb,
+		        checks = $8::jsonb, options = $9::jsonb, multiple = $10, contest_title = $11, contest_kind = $12,
+		        schema_id = $13, updated_at = now()
+		 WHERE id = $1`,
+		*archiveID, q.Title, q.Statement, q.Points, q.Kind, q.OrderMatters, string(sol), string(chk), string(opt), q.Multiple,
+		contestTitle, contestKind, schemaID); err != nil {
 		internal(w, r, err)
 		return
 	}

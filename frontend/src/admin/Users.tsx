@@ -499,18 +499,6 @@ export default function Users() {
                           </Tooltip>
                         </TableCell>
                         <TableCell align="right" sx={{ width: '1%', whiteSpace: 'nowrap' }}>
-                          <Tooltip title={t('users.resetPassword')}>
-                            <span>
-                              <IconButton
-                                size="small"
-                                disabled={resetPassword.isPending || sendResetEmail.isPending}
-                                onClick={() => requestResetPassword(u)}
-                                aria-label={t('users.resetPassword')}
-                              >
-                                <KeyIcon fontSize="small" />
-                              </IconButton>
-                            </span>
-                          </Tooltip>
                           <Tooltip title={t('users.edit')}>
                             <IconButton size="small" onClick={() => setEditing(u)} aria-label={t('users.edit')}>
                               <EditIcon fontSize="small" />
