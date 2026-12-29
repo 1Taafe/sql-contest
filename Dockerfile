@@ -4,7 +4,7 @@ COPY frontend/package.json frontend/package-lock.json ./
 RUN npm ci
 COPY frontend/ ./
 # Type checking runs in CI and locally; the deploy build only bundles assets.
-RUN ./node_modules/.bin/vite build
+RUN ./node_modules/.bin/vite build && node scripts/precompress.mjs
 
 FROM golang:1.25-alpine AS build
 WORKDIR /src

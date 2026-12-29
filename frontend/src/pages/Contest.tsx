@@ -4,8 +4,8 @@ import { Alert, AlertTitle, Button, Chip, Paper, Stack, Tab, Tabs, Typography } 
 import EditIcon from '@mui/icons-material/Edit'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
-import { get, type ContestDetail, type Dbms } from '../api'
-import { contestState, errorText, useFormat, useMe, useNow } from '../util'
+import { get, serverNow, type Contest, type ContestDetail, type Dbms, type LeaderboardData } from '../api'
+import { contestState, errorText, useFormat, useMe, useNow, type ContestState } from '../util'
 import { Loading } from '../App'
 import SchemaDiagram from '../components/SchemaDiagram'
 import { withSchemaDiagram } from '../schema'
@@ -13,11 +13,48 @@ import ProctorGate from '../components/ProctorGate'
 import PageHeader from '../components/PageHeader'
 import { useProctorCapture } from '../proctor'
 
-const Tasks = lazy(() => import('./contest/Tasks'))
-const Leaderboard = lazy(() => import('./contest/Leaderboard'))
-const Submissions = lazy(() => import('./contest/Submissions'))
-const Plagiarism = lazy(() => import('./contest/Plagiarism'))
-const Proctoring = lazy(() => import('./contest/Proctoring'))
+const loadTasks = () => import('./contest/Tasks')
+const loadLeaderboard = () => import('./contest/Leaderboard')
+const loadSubmissions = () => import('./contest/Submissions')
+const loadPlagiarism = () => import('./contest/Plagiarism')
+const loadProctoring = () => import('./contest/Proctoring')
+const Tasks = lazy(loadTasks)
+const Leaderboard = lazy(loadLeaderboard)
+const Submissions = lazy(loadSubmissions)
+const Plagiarism = lazy(loadPlagiarism)
+const Proctoring = lazy(loadProctoring)
+
+/** Updates its countdown once a second without re-rendering the whole contest page. */
+function CountdownChip({ target, color, labelKey }: {
+  target: number
+  color: 'success' | 'info'
+  labelKey: 'contest.endsIn' | 'contest.startsIn'
+}) {
+  const { t } = useTranslation()
+  const fmt = useFormat()
+  const now = useNow()
+  return <Chip color={color} label={t(labelKey, { left: fmt.left(target - now) })} sx={{ fontSize: 15, fontWeight: 600 }} />
+}
+
+/** Re-check the contest state only when its next start/end boundary arrives. */
+function useContestState(contest: Contest | undefined): ContestState {
+  const [ticks, setTicks] = useState(0)
+  const state = contest ? contestState(contest, serverNow()) : 'upcoming'
+  useEffect(() => {
+    if (!contest) return
+    const now = serverNow()
+    const startsAt = new Date(contest.startsAt).getTime()
+    const endsAt = new Date(contest.endsAt).getTime()
+    const boundary = now < startsAt ? startsAt : now <= endsAt ? endsAt : null
+    if (boundary === null) return
+    // Wake at the boundary, or hourly for contests scheduled far in the future
+    // (setTimeout overflows after ~24 days).
+    const delay = Math.min(Math.max(0, boundary - now) + 100, 60 * 60 * 1000)
+    const timer = window.setTimeout(() => setTicks((value) => value + 1), delay)
+    return () => window.clearTimeout(timer)
+  }, [contest, ticks, state])
+  return state
+}
 
 export default function ContestPage() {
   const { t } = useTranslation()
@@ -26,7 +63,6 @@ export default function ContestPage() {
   const navigate = useNavigate()
   const qc = useQueryClient()
   const { user, isStaff, isAdmin } = useMe()
-  const now = useNow()
   const [schemaDbms, setSchemaDbms] = useState<Dbms>('postgres')
   const opensTasks = tab === 'tasks'
   const q = useQuery({
@@ -40,7 +76,7 @@ export default function ContestPage() {
     refetchInterval: 60_000,
   })
   const contest = q.data?.contest
-  const state = contest ? contestState(contest, now) : 'upcoming'
+  const state = useContestState(contest)
   const isParticipant = user?.role === 'participant'
   const blocked = !!q.data?.participationBlocked
   const proctorMode = contest?.proctoringMode ?? 'snapshots'
@@ -87,6 +123,29 @@ export default function ContestPage() {
   ]
   const current = tabs.includes(tab) ? tab : 'overview'
   const canSubmit = isParticipant && !blocked && state === 'running' && (!contest.proctoringEnabled || proctor.active)
+  const prefetchTab = (name: string) => {
+    if (name === 'tasks') {
+      void loadTasks()
+      void qc.prefetchQuery({
+        queryKey: ['contest', id, 'tasks'],
+        queryFn: () => get<ContestDetail>(`/contests/${id}?tasks=1`),
+        staleTime: 30_000,
+      })
+    } else if (name === 'leaderboard') {
+      void loadLeaderboard()
+      void qc.prefetchQuery({
+        queryKey: ['leaderboard', contest.id],
+        queryFn: () => get<LeaderboardData>(`/contests/${contest.id}/leaderboard`),
+        staleTime: 10_000,
+      })
+    } else if (name === 'submissions') {
+      void loadSubmissions()
+    } else if (name === 'plagiarism') {
+      void loadPlagiarism()
+    } else if (name === 'proctoring') {
+      void loadProctoring()
+    }
+  }
   const showBadges =
     contest.kind === 'exam' ||
     !!q.data.variant ||
@@ -119,12 +178,8 @@ export default function ContestPage() {
         }
         actions={
           <>
-            {state === 'running' && (
-              <Chip color="success" label={t('contest.endsIn', { left: fmt.left(new Date(contest.endsAt).getTime() - now) })} sx={{ fontSize: 15, fontWeight: 600 }} />
-            )}
-            {state === 'upcoming' && (
-              <Chip color="info" label={t('contest.startsIn', { left: fmt.left(new Date(contest.startsAt).getTime() - now) })} sx={{ fontSize: 15, fontWeight: 600 }} />
-            )}
+            {state === 'running' && <CountdownChip target={new Date(contest.endsAt).getTime()} color="success" labelKey="contest.endsIn" />}
+            {state === 'upcoming' && <CountdownChip target={new Date(contest.startsAt).getTime()} color="info" labelKey="contest.startsIn" />}
             {state === 'finished' && <Chip label={t('contest.finished', { context: contest.kind })} />}
             {isAdmin && (
               <Button component={RouterLink} to={`/admin/contests/${contest.id}`} startIcon={<EditIcon />} variant="outlined">
@@ -164,7 +219,13 @@ export default function ContestPage() {
 
       <Tabs value={current} onChange={(_, v) => navigate(`/contests/${id}/${v}`)} variant="scrollable" sx={{ borderBottom: 1, borderColor: 'divider' }}>
         {tabs.map((name) => (
-          <Tab key={name} value={name} label={t(`contest.tab.${name}`, { context: contest.kind })} />
+          <Tab
+            key={name}
+            value={name}
+            label={t(`contest.tab.${name}`, { context: contest.kind })}
+            onMouseEnter={() => prefetchTab(name)}
+            onFocus={() => prefetchTab(name)}
+          />
         ))}
       </Tabs>
 

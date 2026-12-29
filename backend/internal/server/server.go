@@ -328,7 +328,7 @@ func (s *Server) Handler() http.Handler {
 
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) { fail(w, http.StatusNotFound, "not_found") })
 	mux.Handle("/", newStaticHandler())
-	return s.securityHeaders(mux)
+	return s.securityHeaders(gzipAPI(mux))
 }
 
 // securityHeaders adds the browser security policy to every response. The

@@ -16,7 +16,14 @@ import { PetProvider } from './pet'
 import App from './App'
 
 const queryClient = new QueryClient({
-  defaultOptions: { queries: { retry: 1, refetchOnWindowFocus: false, staleTime: 5000 } },
+  defaultOptions: {
+    queries: {
+      retry: 1,
+      refetchOnWindowFocus: false,
+      staleTime: 30_000,
+      gcTime: 10 * 60_000,
+    },
+  },
 })
 
 function Root() {

@@ -410,7 +410,8 @@ export function createAppTheme(id: ColorThemeId, locale: Localization, appearanc
               backgroundImage: glass ? GLASS_SHEEN : 'none',
               // A Paper wrapping a table or list clips selected rows and sticky
               // headers to the rounded corners instead of letting them poke out.
-              '&:has(> .MuiTableContainer-root), &:has(> .MuiList-root)': { overflow: 'hidden' },
+              // Menus are excluded: their list must stay scrollable.
+              '&:has(> .MuiTableContainer-root), &:has(> .MuiList-root):not(.MuiMenu-paper)': { overflow: 'hidden' },
               ...(glass ? {
                 backgroundColor: 'var(--mui-palette-background-paper)',
                 boxShadow: GLASS_SHADOW,

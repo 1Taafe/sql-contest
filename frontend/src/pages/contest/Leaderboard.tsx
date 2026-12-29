@@ -1,13 +1,14 @@
 import { useState } from 'react'
 import {
   Alert, Box, Button, Dialog, DialogActions, DialogContent, DialogTitle, IconButton, ListItemIcon, ListItemText, Menu, MenuItem, Paper, Stack,
-  Table, TableBody, TableCell, TableContainer, TableHead, TableRow, TextField, Tooltip, Typography,
+  Table, TableBody, TableCell, TableContainer, TableHead, TableRow, TextField, Tooltip, Typography, useMediaQuery,
 } from '@mui/material'
 import DescriptionIcon from '@mui/icons-material/Description'
 import DownloadIcon from '@mui/icons-material/Download'
 import PictureAsPdfIcon from '@mui/icons-material/PictureAsPdf'
 import RestartAltIcon from '@mui/icons-material/RestartAlt'
 import TableChartIcon from '@mui/icons-material/TableChart'
+import { useTheme, type SxProps, type Theme } from '@mui/material/styles'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import { api, get, type LeaderboardData } from '../../api'
@@ -20,6 +21,52 @@ const formats = [
   ['pdf', <PictureAsPdfIcon fontSize="small" />],
 ] as const
 const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone
+
+interface ColumnLayout {
+  place: number
+  participant: number
+  group: number
+  course: number
+  total: number
+  reset: number
+  pad: number
+  /** On narrow screens only place/name (left) and total/reset (right) stay frozen. */
+  freezeGroupCourse: boolean
+}
+
+const paperSurface = 'linear-gradient(var(--mui-palette-background-paper), var(--mui-palette-background-paper))'
+const stickySurface = {
+  position: 'sticky' as const,
+  zIndex: 1,
+  boxSizing: 'border-box' as const,
+  backgroundColor: 'var(--mui-palette-background-default)',
+  backgroundImage: paperSurface,
+  '.MuiTableRow-root:hover &': {
+    backgroundImage: `linear-gradient(var(--mui-palette-action-hover), var(--mui-palette-action-hover)), ${paperSurface}`,
+  },
+  '.MuiTableRow-root.Mui-selected &': {
+    backgroundImage: `linear-gradient(var(--mui-palette-action-selected), var(--mui-palette-action-selected)), ${paperSurface}`,
+  },
+}
+
+/** A cell frozen on the left or right edge while the task columns scroll. */
+function stickyCell({ left, right, header, divider, pad }: {
+  left?: number
+  right?: number
+  header?: boolean
+  divider?: 'left' | 'right'
+  pad?: number
+}): SxProps<Theme> {
+  return {
+    ...stickySurface,
+    ...(left !== undefined ? { left } : {}),
+    ...(right !== undefined ? { right } : {}),
+    ...(header ? { zIndex: 3 } : {}),
+    ...(divider === 'right' ? { boxShadow: '1px 0 0 var(--mui-palette-divider)' } : {}),
+    ...(divider === 'left' ? { boxShadow: '-1px 0 0 var(--mui-palette-divider)' } : {}),
+    ...(pad !== undefined ? { paddingLeft: `${pad}px`, paddingRight: `${pad}px` } : {}),
+  }
+}
 
 interface Props {
   contestId: number
@@ -39,6 +86,17 @@ export default function Leaderboard({ contestId, live, canExport, onCellClick }:
   const [resetTarget, setResetTarget] = useState<{ userId: number; name: string } | null>(null)
   const [resetMessage, setResetMessage] = useState('')
   const { user, isStaff } = useMe()
+  const theme = useTheme()
+  const narrow = useMediaQuery(theme.breakpoints.down(480))
+  const phone = useMediaQuery(theme.breakpoints.down('sm'))
+  const tablet = useMediaQuery(theme.breakpoints.down('md'))
+  const layout: ColumnLayout = narrow
+    ? { place: 54, participant: 105, group: 70, course: 62, total: 50, reset: 36, pad: 4, freezeGroupCourse: false }
+    : phone
+      ? { place: 62, participant: 150, group: 80, course: 68, total: 58, reset: 42, pad: 6, freezeGroupCourse: false }
+      : tablet
+        ? { place: 68, participant: 220, group: 88, course: 76, total: 88, reset: 52, pad: 8, freezeGroupCourse: false }
+        : { place: 76, participant: 270, group: 90, course: 76, total: 96, reset: 58, pad: 8, freezeGroupCourse: true }
   const reset = useMutation({
     mutationFn: () =>
       api<{ ok: boolean }>('POST', `/contests/${contestId}/results/${resetTarget!.userId}/reset`, {
@@ -71,6 +129,11 @@ export default function Leaderboard({ contestId, live, canExport, onCellClick }:
   }
   if (rows.length === 0) return <Alert severity="info">{t('lb.empty')}</Alert>
   const max = tasks.reduce((sum, task) => sum + (task.points ?? 0), 0)
+  const groupLeft = layout.place + layout.participant
+  const courseLeft = groupLeft + layout.group
+  const totalRight = isStaff ? layout.reset : 0
+  const freezeGroups = layout.freezeGroupCourse && !restricted
+  const leftDivider = restricted || !layout.freezeGroupCourse ? 'right' as const : undefined
 
   return (
     <Box>
@@ -100,7 +163,15 @@ export default function Leaderboard({ contestId, live, canExport, onCellClick }:
           </Menu>
         </Box>
       )}
-      <TableContainer component={Paper} variant="outlined" sx={{ maxHeight: 'calc(100vh - 260px)', borderRadius: 1.25 }}>
+      <TableContainer
+        component={Paper}
+        variant="outlined"
+        sx={{
+          maxHeight: 'calc(100vh - 260px)',
+          borderRadius: 1.25,
+          ...(phone ? { mx: { xs: -2, sm: 0 }, width: { xs: 'calc(100% + 32px)', sm: '100%' } } : {}),
+        }}
+      >
         <Table
           size="small"
           stickyHeader
@@ -111,12 +182,39 @@ export default function Leaderboard({ contestId, live, canExport, onCellClick }:
         >
           <TableHead>
             <TableRow>
-              <TableCell align="right" sx={{ width: '1%' }}>
+              <TableCell
+                align="center"
+                sx={{ ...stickyCell({ left: 0, header: true, pad: layout.pad }), width: layout.place, minWidth: layout.place, maxWidth: layout.place }}
+              >
                 {t('lb.place')}
               </TableCell>
-              <TableCell>{t('lb.participant')}</TableCell>
-              {!restricted && <TableCell>{t('lb.group')}</TableCell>}
-              {!restricted && <TableCell align="center">{t('lb.course')}</TableCell>}
+              <TableCell
+                sx={{
+                  ...stickyCell({ left: layout.place, header: true, divider: leftDivider, pad: layout.pad }),
+                  width: layout.participant, minWidth: layout.participant, maxWidth: layout.participant, whiteSpace: 'nowrap',
+                }}
+              >
+                {t('lb.participant')}
+              </TableCell>
+              {!restricted && (
+                <>
+                  <TableCell
+                    align="center"
+                    sx={{ ...(freezeGroups ? stickyCell({ left: groupLeft, header: true, pad: layout.pad }) : { whiteSpace: 'nowrap' }), width: layout.group, minWidth: layout.group, maxWidth: layout.group }}
+                  >
+                    {t('lb.group')}
+                  </TableCell>
+                  <TableCell
+                    align="center"
+                    sx={{
+                      ...(freezeGroups ? stickyCell({ left: courseLeft, header: true, divider: 'right', pad: layout.pad }) : { whiteSpace: 'nowrap' }),
+                      width: layout.course, minWidth: layout.course, maxWidth: layout.course,
+                    }}
+                  >
+                    {t('lb.course')}
+                  </TableCell>
+                </>
+              )}
               {variantsEnabled && <TableCell>{t('variants.variant')}</TableCell>}
               {!variantsEnabled &&
                 tasks.map((task) => (
@@ -131,7 +229,13 @@ export default function Leaderboard({ contestId, live, canExport, onCellClick }:
                     </TableCell>
                   </Tooltip>
                 ))}
-              <TableCell align="right" sx={{ whiteSpace: 'nowrap' }}>
+              <TableCell
+                align="right"
+                sx={{
+                  ...stickyCell({ right: totalRight, header: true, divider: 'left', pad: layout.pad }),
+                  width: layout.total, minWidth: layout.total, maxWidth: layout.total, whiteSpace: 'nowrap',
+                }}
+              >
                 {t('lb.total')}
                 {!variantsEnabled && !restricted && (
                   <Typography variant="caption" color="text.secondary" component="div">
@@ -139,13 +243,20 @@ export default function Leaderboard({ contestId, live, canExport, onCellClick }:
                   </Typography>
                 )}
               </TableCell>
-              {isStaff && <TableCell />}
+              {isStaff && (
+                <TableCell
+                  sx={{ ...stickyCell({ right: 0, header: true, pad: layout.pad }), width: layout.reset, minWidth: layout.reset, maxWidth: layout.reset }}
+                />
+              )}
             </TableRow>
           </TableHead>
           <TableBody>
             {rows.map((row) => (
               <TableRow key={row.userId} hover selected={row.userId === user?.id}>
-                <TableCell align="right">
+                <TableCell
+                  align="center"
+                  sx={{ ...stickyCell({ left: 0, pad: layout.pad }), width: layout.place, minWidth: layout.place, maxWidth: layout.place }}
+                >
                   {row.place <= 3 ? (
                     <Box
                       component="span"
@@ -172,11 +283,36 @@ export default function Leaderboard({ contestId, live, canExport, onCellClick }:
                     </Box>
                   )}
                 </TableCell>
-                <TableCell sx={{ fontWeight: row.userId === user?.id ? 600 : undefined }}>
+                <TableCell
+                  sx={{
+                    ...stickyCell({ left: layout.place, divider: leftDivider, pad: layout.pad }),
+                    width: layout.participant, minWidth: layout.participant, maxWidth: layout.participant,
+                    whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
+                    fontWeight: row.userId === user?.id ? 600 : undefined,
+                  }}
+                  title={row.name || undefined}
+                >
                   {row.name || (restricted ? t('lb.hiddenParticipant') : '')}
                 </TableCell>
-                {!restricted && <TableCell>{row.group ?? ''}</TableCell>}
-                {!restricted && <TableCell align="center">{row.course ?? ''}</TableCell>}
+                {!restricted && (
+                  <>
+                    <TableCell
+                      align="center"
+                      sx={{ ...(freezeGroups ? stickyCell({ left: groupLeft, pad: layout.pad }) : { whiteSpace: 'nowrap' }), width: layout.group, minWidth: layout.group, maxWidth: layout.group }}
+                    >
+                      {row.group ?? ''}
+                    </TableCell>
+                    <TableCell
+                      align="center"
+                      sx={{
+                        ...(freezeGroups ? stickyCell({ left: courseLeft, divider: 'right', pad: layout.pad }) : { whiteSpace: 'nowrap' }),
+                        width: layout.course, minWidth: layout.course, maxWidth: layout.course,
+                      }}
+                    >
+                      {row.course ?? ''}
+                    </TableCell>
+                  </>
+                )}
                 {variantsEnabled && <TableCell sx={{ whiteSpace: 'nowrap' }}>{row.variant || '—'}</TableCell>}
                 {!variantsEnabled &&
                   tasks.map((task) => {
@@ -200,17 +336,27 @@ export default function Leaderboard({ contestId, live, canExport, onCellClick }:
                       </TableCell>
                     )
                   })}
-                <TableCell align="right" sx={{ fontWeight: 600 }}>
+                <TableCell
+                  align="right"
+                  sx={{
+                    ...stickyCell({ right: totalRight, divider: 'left', pad: layout.pad }),
+                    width: layout.total, minWidth: layout.total, maxWidth: layout.total, fontWeight: 600,
+                  }}
+                >
                   <Tooltip title={row.variantTotal ? t('lb.outOf', { max: row.variantTotal }) : ''}>
                     <span>{row.total}</span>
                   </Tooltip>
                 </TableCell>
                 {isStaff && (
-                  <TableCell align="right" sx={{ whiteSpace: 'nowrap' }}>
+                  <TableCell
+                    align="right"
+                    sx={{ ...stickyCell({ right: 0, pad: layout.pad }), width: layout.reset, minWidth: layout.reset, maxWidth: layout.reset, whiteSpace: 'nowrap' }}
+                  >
                     <Tooltip title={t('sub.reset')}>
                       <IconButton
                         size="small"
                         color="error"
+                        sx={{ p: 0.5 }}
                         aria-label={t('sub.reset')}
                         onClick={() => {
                           setResetMessage('')

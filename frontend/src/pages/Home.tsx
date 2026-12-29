@@ -5,16 +5,26 @@ import ArrowForwardRoundedIcon from '@mui/icons-material/ArrowForwardRounded'
 import EventIcon from '@mui/icons-material/Event'
 import GroupIcon from '@mui/icons-material/Group'
 import AssignmentIcon from '@mui/icons-material/Assignment'
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
-import { get, type Contest, type ContestKind } from '../api'
+import { get, type Contest, type ContestDetail, type ContestKind } from '../api'
 import { contestState, errorText, useFormat, useNow, type ContestState } from '../util'
 import { Loading } from '../App'
 import LogoBackdrop from '../components/LogoBackdrop'
+import { loadContestPage } from '../preload'
 
 function ContestCard({ contest, state, now, index }: { contest: Contest; state: ContestState; now: number; index: number }) {
   const { t } = useTranslation()
   const fmt = useFormat()
+  const qc = useQueryClient()
+  const prefetch = () => {
+    void loadContestPage()
+    void qc.prefetchQuery({
+      queryKey: ['contest', String(contest.id), 'overview'],
+      queryFn: () => get<ContestDetail>(`/contests/${contest.id}`),
+      staleTime: 30_000,
+    })
+  }
   return (
     <Card
       variant="outlined"
@@ -46,7 +56,13 @@ function ContestCard({ contest, state, now, index }: { contest: Contest; state: 
           }}
         />
       )}
-      <CardActionArea component={RouterLink} to={`/contests/${contest.id}`} sx={{ height: '100%', display: 'flex', alignItems: 'stretch' }}>
+      <CardActionArea
+        component={RouterLink}
+        to={`/contests/${contest.id}`}
+        onMouseEnter={prefetch}
+        onFocus={prefetch}
+        sx={{ height: '100%', display: 'flex', alignItems: 'stretch' }}
+      >
         <CardContent sx={{ p: 2.5, pb: 2.25, width: '100%' }}>
           <Stack direction="row" spacing={1} sx={{ alignItems: 'flex-start', mb: 1 }}>
             <Typography

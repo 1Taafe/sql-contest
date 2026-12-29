@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { Badge, Box, Divider, IconButton, ListItemText, Menu, MenuItem, Tooltip, Typography } from '@mui/material'
+import { Badge, Box, Button, Divider, IconButton, ListItemText, Menu, MenuItem, Tooltip, Typography } from '@mui/material'
 import WarningAmberIcon from '@mui/icons-material/WarningAmber'
 import CheckIcon from '@mui/icons-material/Check'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -15,7 +15,7 @@ export default function ProctorAlertsBell() {
   const navigate = useNavigate()
   const qc = useQueryClient()
   const { isStaff } = useMe()
-  const { fail } = useNotify()
+  const { notify, fail } = useNotify()
   const [anchor, setAnchor] = useState<HTMLElement | null>(null)
   const q = useQuery({
     queryKey: ['proctor-alerts'],
@@ -28,6 +28,19 @@ export default function ProctorAlertsBell() {
     onSuccess: (_data, contestId) => {
       void qc.invalidateQueries({ queryKey: ['proctor-alerts'] })
       void qc.invalidateQueries({ queryKey: ['proctor-overview', contestId] })
+    },
+    onError: fail,
+  })
+  const ackAll = useMutation({
+    mutationFn: async (items: ProctorAlert[]) => {
+      const contestIds = [...new Set(items.map((a) => a.contestId))]
+      await Promise.all(contestIds.map((contestId) => api('POST', `/contests/${contestId}/proctor/ack`, {})))
+    },
+    onSuccess: () => {
+      setAnchor(null)
+      notify(t('proctor.acked'))
+      void qc.invalidateQueries({ queryKey: ['proctor-alerts'] })
+      void qc.invalidateQueries({ queryKey: ['proctor-overview'] })
     },
     onError: fail,
   })
@@ -48,13 +61,29 @@ export default function ProctorAlertsBell() {
         anchorEl={anchor}
         open={!!anchor}
         onClose={() => setAnchor(null)}
-        slotProps={{ paper: { sx: { width: 400, maxWidth: '92vw' } } }}
+        slotProps={{
+          paper: {
+            sx: {
+              width: 400, maxWidth: '92vw', maxHeight: 'min(80vh, 600px)', overflowY: 'auto', overflowX: 'hidden',
+            },
+          },
+        }}
       >
-        <Box sx={{ px: 2, py: 1 }}>
+        <Box sx={{ px: 2, py: 1.5 }}>
           <Typography variant="subtitle2">{t('proctor.alertsBell')}</Typography>
           <Typography variant="caption" color="text.secondary">
             {t('proctor.alertsHint')}
           </Typography>
+          <Box sx={{ mt: 1, display: 'flex', justifyContent: 'flex-end' }}>
+            <Button
+              size="small"
+              startIcon={<CheckIcon />}
+              disabled={ackAll.isPending}
+              onClick={() => ackAll.mutate(alerts)}
+            >
+              {t('proctor.markAsRead')}
+            </Button>
+          </Box>
         </Box>
         <Divider />
         {alerts.map((a) => (

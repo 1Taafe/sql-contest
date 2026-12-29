@@ -22,12 +22,13 @@ import { useTranslation } from 'react-i18next'
 import { api } from './api'
 import { passkeysSupported } from './passkey'
 import { useMe, useNotify, useRefreshMe, userName } from './util'
+import { loadContestPage } from './preload'
 import Footer from './components/Footer'
 import SchemaLoader from './components/SchemaLoader'
 import ProctorAlertsBell from './components/ProctorAlertsBell'
 import Home from './pages/Home'
 
-const ContestPage = lazy(() => import('./pages/Contest'))
+const ContestPage = lazy(loadContestPage)
 const SchemaPage = lazy(() => import('./pages/Schema'))
 const AdminSchemas = lazy(() => import('./admin/Schemas'))
 const AdminContests = lazy(() => import('./admin/Contests'))

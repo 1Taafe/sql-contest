@@ -7,6 +7,7 @@ import (
 	"mime"
 	"net/http"
 	"path"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -79,17 +80,24 @@ func (h *staticHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if compressible(name) && len(body) > 1024 && strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {
 		gz, ok := h.gz.Load(name)
 		if !ok {
-			var buf bytes.Buffer
-			zw, _ := gzip.NewWriterLevel(&buf, gzip.BestCompression)
-			_, _ = zw.Write(body)
-			_ = zw.Close()
-			gz = buf.Bytes()
+			// Production builds ship precompressed .gz files next to assets.
+			// The in-memory fallback still supports a plain local build.
+			if pre, err := fs.ReadFile(h.files, name+".gz"); err == nil && len(pre) > 0 {
+				gz = pre
+			} else {
+				var buf bytes.Buffer
+				zw, _ := gzip.NewWriterLevel(&buf, gzip.BestCompression)
+				_, _ = zw.Write(body)
+				_ = zw.Close()
+				gz = buf.Bytes()
+			}
 			h.gz.Store(name, gz)
 		}
 		body = gz.([]byte)
 		hdr.Set("Content-Encoding", "gzip")
 		hdr.Set("Vary", "Accept-Encoding")
 	}
+	hdr.Set("Content-Length", strconv.Itoa(len(body)))
 	if r.Method == http.MethodHead {
 		return
 	}
