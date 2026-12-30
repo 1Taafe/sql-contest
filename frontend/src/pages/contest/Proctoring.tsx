@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import {
-  Alert, AlertTitle, Box, Button, Chip, Paper, Stack, Table, TableBody, TableCell, TableContainer, TableHead, TableRow, Typography,
+  Alert, AlertTitle, Box, Button, Chip, Paper, Stack, Table, TableBody, TableCell, TableContainer, TableHead, TableRow, Tooltip, Typography,
 } from '@mui/material'
 import ArrowBackIcon from '@mui/icons-material/ArrowBack'
 import DeleteSweepIcon from '@mui/icons-material/DeleteSweep'
@@ -9,6 +9,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import {
   api, get, type ProctorMode, type ProctorOverview, type ProctorSession, type ProctorSessionDetail, type ProctorVideo,
+  type ProctorVideoMarker,
 } from '../../api'
 import { errorText, formatBytes, useFormat, useMe, useNow, useNotify } from '../../util'
 import { Loading } from '../../App'
@@ -74,6 +75,222 @@ function LiveVideo({ video }: { video: ProctorVideo }) {
   }
 
   return <Box component="video" ref={ref} controls preload="metadata" onLoadedMetadata={restore} sx={videoSx} />
+}
+
+function mseMimeCandidates(mime: string): string[] {
+  const base = (mime || 'video/webm').trim()
+  const out = [base]
+  const match = /^([^;]+);codecs=([^;]+)$/i.exec(base)
+  if (match) out.push(`${match[1].trim()}; codecs="${match[2].trim().replace(/^"|"$/g, '')}"`)
+  if (!base.includes(';')) out.push('video/webm; codecs="vp8"', 'video/webm; codecs="vp9"')
+  return out
+}
+
+/**
+ * Watches an active recording through MSE: the server pushes new WebM chunks
+ * instead of the player reloading the growing file every second.
+ */
+function LiveMseVideo({ video }: { video: ProctorVideo }) {
+  const ref = useRef<HTMLVideoElement | null>(null)
+  const [fallback, setFallback] = useState(false)
+
+  useEffect(() => {
+    if (fallback) return
+    const el = ref.current
+    if (!el || typeof MediaSource === 'undefined') {
+      setFallback(true)
+      return
+    }
+    const mime = mseMimeCandidates(video.mime).find((candidate) => MediaSource.isTypeSupported(candidate))
+    if (!mime) {
+      setFallback(true)
+      return
+    }
+    const ms = new MediaSource()
+    const objectUrl = URL.createObjectURL(ms)
+    el.src = objectUrl
+    const ac = new AbortController()
+    const queue: Uint8Array[] = []
+    let sb: SourceBuffer | null = null
+    let sourceOpen = false
+    let appending = false
+    let started = false
+    let aborted = false
+
+    const appendNext = () => {
+      if (aborted || appending || !sb || !sourceOpen || sb.updating || queue.length === 0) return
+      const data = queue.shift()
+      if (!data) return
+      appending = true
+      try {
+        sb.appendBuffer(data as unknown as BufferSource)
+      } catch {
+        setFallback(true)
+      }
+    }
+    const onUpdateEnd = () => {
+      appending = false
+      if (aborted) return
+      if (el.buffered.length > 0) {
+        const end = el.buffered.end(el.buffered.length - 1)
+        if (!started) {
+          started = true
+          try {
+            el.currentTime = Math.max(0, end - 0.2)
+          } catch {
+            // some browsers seek before enough data is buffered
+          }
+          void el.play().catch(() => {})
+        } else if (end - el.currentTime > 8 && !el.paused) {
+          // Keep a long-running live view near the live edge.
+          el.currentTime = end - 0.5
+        }
+      }
+      appendNext()
+    }
+    const setup = () => {
+      try {
+        sb = ms.addSourceBuffer(mime)
+        sb.addEventListener('updateend', onUpdateEnd)
+        sb.addEventListener('error', () => setFallback(true))
+      } catch {
+        setFallback(true)
+        return
+      }
+      void el.play().catch(() => {})
+      appendNext()
+    }
+    ms.addEventListener('sourceopen', () => {
+      sourceOpen = true
+      setup()
+    }, { once: true })
+
+    void fetch(`/api/proctor/videos/${video.id}/live`, { signal: ac.signal, cache: 'no-store' })
+      .then(async (res) => {
+        if (!res.ok || !res.body) throw new Error('live stream unavailable')
+        const reader = res.body.getReader()
+        for (;;) {
+          const { done, value } = await reader.read()
+          if (done) break
+          if (!value || value.length === 0) continue
+          queue.push(value.slice())
+          appendNext()
+        }
+      })
+      .catch(() => {
+        if (!aborted) setFallback(true)
+      })
+
+    return () => {
+      aborted = true
+      ac.abort()
+      el.pause()
+      el.removeAttribute('src')
+      el.load()
+      URL.revokeObjectURL(objectUrl)
+    }
+  }, [video.id, video.mime, fallback])
+
+  if (fallback) return <LiveVideo video={video} />
+  return <Box component="video" ref={ref} controls autoPlay muted playsInline sx={videoSx} />
+}
+
+function markerLabel(marker: ProctorVideoMarker, locale: string, t: (key: string, opts?: Record<string, string>) => string) {
+  const clock = new Intl.DateTimeFormat(locale, { hour: '2-digit', minute: '2-digit' })
+  return t('proctor.stopInterval', {
+    from: clock.format(new Date(marker.stoppedAt)),
+    to: clock.format(new Date(marker.resumedAt)),
+  })
+}
+
+function RecordedVideo({ video }: { video: ProctorVideo }) {
+  const { t, i18n } = useTranslation()
+  const ref = useRef<HTMLVideoElement | null>(null)
+  const [current, setCurrent] = useState(0)
+  const [duration, setDuration] = useState(Math.max(0, video.durationMs) / 1000)
+  const markers = video.markers ?? []
+  const total = Math.max(duration, video.durationMs / 1000, ...markers.map((m) => m.offsetMs / 1000))
+  const pct = (seconds: number) => (total > 0 ? Math.max(0, Math.min(100, (seconds / total) * 100)) : 0)
+  const seek = (seconds: number) => {
+    const el = ref.current
+    if (!el) return
+    el.currentTime = Math.max(0, Math.min(seconds, Number.isFinite(el.duration) ? el.duration : seconds))
+    void el.play().catch(() => {})
+  }
+  const seekFromPointer = (clientX: number, rect: DOMRect) => {
+    if (rect.width <= 0 || total <= 0) return
+    seek(((clientX - rect.left) / rect.width) * total)
+  }
+  return (
+    <Box>
+      <Box
+        component="video"
+        ref={ref}
+        src={video.url}
+        controls
+        preload="metadata"
+        onTimeUpdate={(event) => setCurrent(event.currentTarget.currentTime)}
+        onLoadedMetadata={(event) => {
+          const value = event.currentTarget.duration
+          if (Number.isFinite(value) && value > 0) setDuration(value)
+        }}
+        sx={videoSx}
+      />
+      <Box
+        role="slider"
+        aria-label={t('proctor.timeline')}
+        aria-valuemin={0}
+        aria-valuemax={Math.round(total)}
+        aria-valuenow={Math.round(current)}
+        tabIndex={0}
+        onClick={(event) => seekFromPointer(event.clientX, event.currentTarget.getBoundingClientRect())}
+        onKeyDown={(event) => {
+          if (event.key === 'ArrowRight') seek(current + 5)
+          else if (event.key === 'ArrowLeft') seek(current - 5)
+        }}
+        sx={{
+          position: 'relative', mt: 1, height: 20, borderRadius: 1, bgcolor: 'action.hover', cursor: 'pointer',
+          outlineOffset: 2,
+        }}
+      >
+        <Box sx={{ position: 'absolute', left: 0, top: 0, bottom: 0, width: `${pct(current)}%`, bgcolor: 'primary.main', opacity: 0.55, borderRadius: 1 }} />
+        <Box sx={{ position: 'absolute', left: `calc(${pct(current)}% - 1px)`, top: -3, bottom: -3, width: 2, bgcolor: 'primary.main', pointerEvents: 'none' }} />
+        {markers.map((marker, index) => (
+          <Tooltip key={`${marker.offsetMs}-${index}`} title={markerLabel(marker, i18n.language, t)}>
+            <Box
+              component="button"
+              type="button"
+              aria-label={markerLabel(marker, i18n.language, t)}
+              onClick={(event) => {
+                event.stopPropagation()
+                seek(marker.offsetMs / 1000)
+              }}
+              sx={{
+                position: 'absolute', left: `${pct(marker.offsetMs / 1000)}%`, top: -4, bottom: -4, width: 4, p: 0,
+                border: 0, borderRadius: 1, bgcolor: 'warning.main', transform: 'translateX(-50%)', cursor: 'pointer',
+                boxShadow: '0 0 0 2px var(--mui-palette-background-paper)',
+              }}
+            />
+          </Tooltip>
+        ))}
+      </Box>
+      {markers.length > 0 && (
+        <Stack direction="row" spacing={1} useFlexGap sx={{ mt: 1, flexWrap: 'wrap' }}>
+          {markers.map((marker, index) => (
+            <Button
+              key={`${marker.offsetMs}-${index}`}
+              size="small"
+              variant="outlined"
+              color="warning"
+              onClick={() => seek(marker.offsetMs / 1000)}
+            >
+              {markerLabel(marker, i18n.language, t)}
+            </Button>
+          ))}
+        </Stack>
+      )}
+    </Box>
+  )
 }
 
 function SessionDetail({ contestId, sessionId, live, mode, onBack }: {
@@ -143,7 +360,7 @@ function SessionDetail({ contestId, sessionId, live, mode, onBack }: {
         </Stack>
       </Paper>
 
-      {mode === 'video' ? (
+      {mode !== 'snapshots' ? (
         <>
           <Box>
             <Typography variant="h6" sx={{ mb: 1 }}>
@@ -179,16 +396,9 @@ function SessionDetail({ contestId, sessionId, live, mode, onBack }: {
                   return (
                     <Paper key={video.id} variant="outlined" sx={{ p: 1 }}>
                       {active ? (
-                        <LiveVideo key={`live-${video.id}`} video={video} />
+                        <LiveMseVideo key={`live-mse-${video.id}`} video={video} />
                       ) : (
-                        <Box
-                          component="video"
-                          key={`${video.id}-${video.processed ? 'done' : video.endedAt}`}
-                          src={video.url}
-                          controls
-                          preload="metadata"
-                          sx={videoSx}
-                        />
+                        <RecordedVideo key={`${video.id}-${video.processed ? 'done' : video.endedAt}`} video={video} />
                       )}
                       <Stack direction="row" spacing={1} sx={{ mt: 1, alignItems: 'center', flexWrap: 'wrap', rowGap: 0.5 }}>
                         <Typography variant="body2" color="text.secondary">
@@ -376,8 +586,8 @@ export default function Proctoring({ contestId, live }: { contestId: number; liv
         </Typography>
         {live && <Chip size="small" color="success" label={t('proctor.live')} />}
         <Typography variant="body2" color="text.secondary">
-          {contest.proctoringMode === 'video'
-            ? t('proctor.videoModeNote')
+          {contest.proctoringMode !== 'snapshots'
+            ? t(contest.proctoringMode === 'live' ? 'proctor.liveModeNote' : 'proctor.videoModeNote')
             : t('proctor.intervalNote', { seconds: contest.proctoringIntervalSec })}
         </Typography>
       </Stack>
@@ -417,7 +627,7 @@ export default function Proctoring({ contestId, live }: { contestId: number; liv
               <TableCell>{t('proctor.group')}</TableCell>
               <TableCell>{t('proctor.status')}</TableCell>
               <TableCell>{t('proctor.lastSeen')}</TableCell>
-              <TableCell align="right">{t(contest.proctoringMode === 'video' ? 'proctor.videos' : 'proctor.snapshots')}</TableCell>
+              <TableCell align="right">{t(contest.proctoringMode !== 'snapshots' ? 'proctor.videos' : 'proctor.snapshots')}</TableCell>
               <TableCell align="right">{t('proctor.size')}</TableCell>
               <TableCell align="right">{t('proctor.stops')}</TableCell>
               <TableCell align="right">{t('proctor.alerts')}</TableCell>
@@ -433,7 +643,7 @@ export default function Proctoring({ contestId, live }: { contestId: number; liv
                   <StatusChip status={s.status} />
                 </TableCell>
                 <TableCell>{fmt.dateTimeSec(s.lastSeenAt)}</TableCell>
-                <TableCell align="right">{contest.proctoringMode === 'video' ? s.videoCount : s.snapshotCount}</TableCell>
+                <TableCell align="right">{contest.proctoringMode !== 'snapshots' ? s.videoCount : s.snapshotCount}</TableCell>
                 <TableCell align="right" sx={{ whiteSpace: 'nowrap' }}>{formatBytes(s.snapshotBytes + s.videoBytes)}</TableCell>
                 <TableCell align="right">
                   {s.stopCount > 0 ? <Chip size="small" color="warning" label={s.stopCount} /> : 0}

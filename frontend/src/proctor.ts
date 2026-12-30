@@ -1,5 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { api, ApiError, type ProctorMode, type ProctorVideoPreset } from './api'
+import {
+  enqueueProctorChunk, enqueueProctorFinish, flushProctorQueue, proctorPendingChunksCount,
+  proctorQueueHasChunks, subscribeProctorQueue,
+} from './proctorQueue'
 
 export type ProctorPhase = 'gate' | 'requesting' | 'active'
 
@@ -14,9 +18,11 @@ interface Recording {
   width: number
   height: number
   mime: string
-  queue: Promise<void>
+  persist: Promise<void>
+  chunkSeq: number
   closing: boolean
   finished: boolean
+  keepalive: boolean
 }
 
 interface StartResponse {
@@ -121,34 +127,19 @@ export function useProctorCapture(
     frameWatchTimerRef.current = undefined
   }
 
-  const uploadChunk = async (contestIdNum: number, videoId: number, blob: Blob) => {
-    for (let attempt = 0; attempt < 3; attempt++) {
-      try {
-        const res = await fetch(`/api/contests/${contestIdNum}/proctor/videos/${videoId}/chunk`, {
-          method: 'POST',
-          credentials: 'same-origin',
-          headers: { 'Content-Type': 'application/octet-stream' },
-          body: blob,
-        })
-        if (res.ok) return
-        if (res.status >= 400 && res.status < 500) {
-          const data = await res.json().catch(() => null)
-          throw new ApiError(res.status, data?.error ?? 'internal')
-        }
-      } catch (e) {
-        if (e instanceof ApiError && e.status >= 400 && e.status < 500) throw e
-      }
-      if (attempt < 2) await new Promise((resolve) => setTimeout(resolve, 600 * (attempt + 1)))
-    }
-    throw new ApiError(0, 'network')
-  }
-
   const finishVideo = async (rec: Recording, keepalive = false) => {
     if (rec.finished) return
     rec.finished = true
     const durationMs = Math.max(0, Date.now() - rec.startedAt)
     const payload = { durationMs, width: rec.width, height: rec.height, mime: rec.mime }
-    if (keepalive) {
+    try {
+      await rec.persist
+    } catch {
+      // IndexedDB unavailability must not stop the final upload attempt.
+    }
+    // The finish request is queued only after all chunks are safe: the server
+    // refuses chunks of an already finished recording.
+    if (keepalive && !proctorQueueHasChunks(rec.contestId, rec.videoId)) {
       try {
         void fetch(`/api/contests/${rec.contestId}/proctor/videos/${rec.videoId}/finish`, {
           method: 'POST',
@@ -160,17 +151,12 @@ export function useProctorCapture(
       } catch {
         // the page may already be unloading
       }
-      return
     }
     try {
-      await rec.queue
+      await enqueueProctorFinish(rec.contestId, rec.videoId, payload)
+      if (!keepalive) await flushProctorQueue()
     } catch {
-      // queue errors are reported by the chunk upload itself
-    }
-    try {
-      await api('POST', `/contests/${rec.contestId}/proctor/videos/${rec.videoId}/finish`, payload)
-    } catch {
-      // the recording stays on the server with the chunks that arrived
+      // The persistent queue will retry the finish when storage/network recovers.
     }
   }
 
@@ -179,7 +165,7 @@ export function useProctorCapture(
     if (!rec) return
     recordingRef.current = null
     window.clearInterval(rec.drawTimer)
-    if (keepalive) void finishVideo(rec, true)
+    rec.keepalive = keepalive
     if (rec.recorder.state !== 'inactive') {
       rec.closing = true
       try {
@@ -211,7 +197,7 @@ export function useProctorCapture(
           // ignore
         }
       }
-      if (!keepalive) void finishVideo(rec, keepalive)
+      void finishVideo(rec, keepalive)
     }
   }
 
@@ -294,7 +280,7 @@ export function useProctorCapture(
     if (!enforceFullScreen()) return
     const id = contestIdRef.current
     try {
-      await api('POST', `/contests/${id}/proctor/heartbeat`, {})
+      await api('POST', `/contests/${id}/proctor/heartbeat`, { pendingChunks: proctorPendingChunksCount() })
       setErrorCode((prev) => (prev === 'network' ? null : prev))
     } catch (e) {
       if (e instanceof ApiError) {
@@ -404,7 +390,7 @@ export function useProctorCapture(
       setErrorCode('proctor_unsupported')
       return
     }
-    if (modeRef.current === 'video' && (typeof MediaRecorder === 'undefined' || typeof HTMLCanvasElement.prototype.captureStream !== 'function')) {
+    if (modeRef.current !== 'snapshots' && (typeof MediaRecorder === 'undefined' || typeof HTMLCanvasElement.prototype.captureStream !== 'function')) {
       setErrorCode('proctor_unsupported')
       return
     }
@@ -529,16 +515,22 @@ export function useProctorCapture(
           if (Date.now() - lastFrameAt >= FRAME_STALL_MS) stopSharing('screen_stopped')
         }, 1000)
 
-        const activeMode: ProctorMode = started.mode === 'video' ? 'video' : 'snapshots'
-        if (activeMode === 'video') {
+        const activeMode: ProctorMode = started.mode === 'video' ? 'video' : started.mode === 'live' ? 'live' : 'snapshots'
+        if (activeMode === 'video' || activeMode === 'live') {
           const config = started.video ?? { key: 'standard', width: 854, height: 480, fps: 4, bitrate: 150_000 }
-          const row = await api<{ id: number }>('POST', `/contests/${id}/proctor/videos`, {})
-          if (streamRef.current !== activeStream) return
           const canvas = document.createElement('canvas')
           canvas.width = config.width
           canvas.height = config.height
           const ctx = canvas.getContext('2d')
           if (!ctx) throw new ApiError(0, 'proctor_capture_failed')
+          const mimeCandidates = activeMode === 'live'
+            ? ['video/webm;codecs=vp8', 'video/webm;codecs=vp9', 'video/webm']
+            : ['video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm']
+          const mime = mimeCandidates.find((candidate) => MediaRecorder.isTypeSupported(candidate)) ?? 'video/webm'
+          const row = await api<{ id: number }>('POST', `/contests/${id}/proctor/videos`, {
+            mime, width: config.width, height: config.height,
+          })
+          if (streamRef.current !== activeStream) return
           const draw = () => {
             const v = videoRef.current
             if (!v || v.readyState < 2 || v.videoWidth === 0 || v.videoHeight === 0) return
@@ -554,8 +546,6 @@ export function useProctorCapture(
           draw()
           const drawTimer = window.setInterval(draw, Math.max(100, Math.round(1000 / config.fps)))
           const canvasStream = canvas.captureStream(config.fps)
-          const mime = ['video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm']
-            .find((candidate) => MediaRecorder.isTypeSupported(candidate)) ?? 'video/webm'
           const recorder = new MediaRecorder(canvasStream, {
             mimeType: mime,
             videoBitsPerSecond: config.bitrate,
@@ -571,19 +561,18 @@ export function useProctorCapture(
             width: config.width,
             height: config.height,
             mime,
-            queue: Promise.resolve(),
+            persist: Promise.resolve(),
+            chunkSeq: 0,
             closing: false,
             finished: false,
+            keepalive: false,
           }
           recorder.ondataavailable = (event) => {
             if (!event.data || event.data.size === 0) return
             const blob = event.data
-            rec.queue = rec.queue.then(async () => {
-              try {
-                await uploadChunk(id, row.id, blob)
-              } catch (e) {
-                if (e instanceof ApiError && e.code === 'network') setErrorCode('network')
-              }
+            const seq = rec.chunkSeq++
+            rec.persist = rec.persist.then(() => enqueueProctorChunk(id, row.id, seq, blob)).catch(() => {
+              setErrorCode('network')
             })
           }
           recorder.onerror = () => setErrorCode('proctor_capture_failed')
@@ -595,16 +584,16 @@ export function useProctorCapture(
                 // ignore
               }
             }
-            void finishVideo(rec, false)
+            void finishVideo(rec, rec.keepalive)
           }
           recordingRef.current = rec
-          recorder.start(5_000)
+          recorder.start(activeMode === 'live' ? 1_000 : 5_000)
         }
 
         activated = true
         setPhase('active')
         void sendHeartbeat()
-        if (activeMode === 'video') {
+        if (activeMode === 'video' || activeMode === 'live') {
           firstSnapTimerRef.current = window.setTimeout(() => {
             void takeLiveFrame()
           }, 1500)
@@ -639,6 +628,13 @@ export function useProctorCapture(
       }
     })()
   }, [endStream, enforceFullScreen, restartSession, sendHeartbeat, takeLiveFrame, takeSnapshot])
+
+  // A persistent upload failure must be visible next to the capture status.
+  useEffect(() => subscribeProctorQueue((state) => {
+    if (!sessionRef.current) return
+    if (state.failing) setErrorCode('network')
+    else setErrorCode((prev) => (prev === 'network' ? null : prev))
+  }), [])
 
   // Close the stream when the contest stops needing it, the contest changes,
   // or the page is left.

@@ -475,6 +475,10 @@ func TestProctorVideoSegmentsMergeIntegration(t *testing.T) {
 	if len(finalVideos) != 1 || finalVideos[0].ID != firstID || finalVideos[0].EndedAt == nil || finalVideos[0].DurationMs != 2000 {
 		t.Fatalf("final videos = %+v", finalVideos)
 	}
+	if len(finalVideos[0].Markers) != 1 || finalVideos[0].Markers[0].OffsetMs != 1000 ||
+		!finalVideos[0].Markers[0].ResumedAt.After(finalVideos[0].Markers[0].StoppedAt) {
+		t.Fatalf("merged video markers = %+v", finalVideos[0].Markers)
+	}
 	var overviewVideos int
 	if err := pool.QueryRow(ctx,
 		`SELECT (SELECT count(*) FROM proctor_videos WHERE session_id = $1)`,

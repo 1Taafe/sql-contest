@@ -14,6 +14,7 @@ import {
 import { NotifyProvider } from './util'
 import { PetProvider } from './pet'
 import App from './App'
+import { initProctorQueue } from './proctorQueue'
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -61,6 +62,9 @@ function Root() {
     </ColorThemeContext.Provider>
   )
 }
+
+// Resume proctoring chunks left in IndexedDB by a previous visit or network outage.
+initProctorQueue()
 
 // The browser must not restore a scroll offset calculated while the lazy
 // page shell is still short: that left the page scrolled down with the

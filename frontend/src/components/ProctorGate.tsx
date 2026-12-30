@@ -14,7 +14,7 @@ export default function ProctorGate({ proctor, consentKey, mode = 'snapshots' }:
 }) {
   const { t } = useTranslation()
   const [consent, setConsent] = useState(false)
-  const videoUnsupported = mode === 'video' && (
+  const videoUnsupported = mode !== 'snapshots' && (
     typeof MediaRecorder === 'undefined' || typeof HTMLCanvasElement.prototype.captureStream !== 'function'
   )
   const supported = typeof navigator !== 'undefined' && !!navigator.mediaDevices?.getDisplayMedia && !videoUnsupported
@@ -45,7 +45,7 @@ export default function ProctorGate({ proctor, consentKey, mode = 'snapshots' }:
       <Alert severity="warning">
         <AlertTitle>{t('proctor.consentTitle')}</AlertTitle>
         <Typography variant="body2" sx={{ mb: 1 }}>
-          {t(mode === 'video' ? 'proctor.consentIntroVideo' : 'proctor.consentIntro')}
+          {t(mode === 'live' ? 'proctor.consentIntroLive' : mode === 'video' ? 'proctor.consentIntroVideo' : 'proctor.consentIntro')}
         </Typography>
         <Box component="ul" sx={{ pl: 2.5, my: 1 }}>
           <Typography component="li" variant="body2" sx={{ mb: 0.5 }}>

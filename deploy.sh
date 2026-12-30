@@ -43,8 +43,21 @@ if [ ! -f .env ]; then
   echo "    Внимание: проверьте пароли и настройки в .env перед использованием в продакшене." >&2
 fi
 
-echo "==> Сборка и запуск приложения"
-"${COMPOSE[@]}" up -d --build --remove-orphans
+mkdir -p "$REPO_DIR/.deploy"
+started_at=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+build_start=$(date +%s)
+echo "==> Сборка приложения"
+"${COMPOSE[@]}" build
+build_end=$(date +%s)
+up_start=$(date +%s)
+echo "==> Запуск приложения"
+"${COMPOSE[@]}" up -d --remove-orphans
+up_end=$(date +%s)
+completed_at=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+commit=$(git rev-parse --short HEAD)
+cat > "$REPO_DIR/.deploy/metrics.json" <<EOF
+{"deployedAt":"$completed_at","startedAt":"$started_at","buildSeconds":$((build_end - build_start)),"deploySeconds":$((up_end - up_start)),"commit":"$commit"}
+EOF
 
 echo "==> Состояние контейнеров"
 "${COMPOSE[@]}" ps

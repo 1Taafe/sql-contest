@@ -294,7 +294,7 @@ export default function ContestPage() {
               <Alert severity={proctor.errorCode ? 'warning' : 'info'} variant="outlined">
                 {proctor.errorCode
                   ? t(`errors.${proctor.errorCode}`, { defaultValue: t('errors.unknown', { code: proctor.errorCode }) })
-                  : t(proctorMode === 'video' ? 'proctor.activeNoticeVideo' : 'proctor.activeNotice')}
+                  : t(proctorMode === 'live' ? 'proctor.activeNoticeLive' : proctorMode === 'video' ? 'proctor.activeNoticeVideo' : 'proctor.activeNotice')}
               </Alert>
             )}
             <Tasks contest={contest} tasks={tasks} schema={schema} canSubmit={canSubmit} state={state} />

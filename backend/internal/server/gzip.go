@@ -81,7 +81,8 @@ func (w *gzipResponseWriter) close() {
 func gzipAPI(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet || !strings.HasPrefix(r.URL.Path, "/api/") ||
-			!strings.Contains(strings.ToLower(r.Header.Get("Accept-Encoding")), "gzip") {
+			!strings.Contains(strings.ToLower(r.Header.Get("Accept-Encoding")), "gzip") ||
+			strings.HasSuffix(r.URL.Path, "/live") {
 			next.ServeHTTP(w, r)
 			return
 		}

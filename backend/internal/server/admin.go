@@ -1346,6 +1346,7 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request, _ *User) {
 	out := s.limitsState()
 	out["proctorRetention"] = s.proctorRetentionState()
 	out["proctorVideoQuality"] = s.proctorVideoQualityState()
+	out["proctor"] = s.proctorMetrics(r.Context())
 	out["dbms"] = s.sb.Status()
 	out["app"] = map[string]any{
 		"goroutines": runtime.NumGoroutine(), "memoryMb": float64(mem.Sys) / (1 << 20), "heapMb": float64(mem.HeapAlloc) / (1 << 20),

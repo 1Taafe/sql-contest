@@ -182,6 +182,7 @@ func (s *Server) sweepStaleProctorSessions(ctx context.Context) error {
 		`WITH stale AS (
 		   UPDATE proctor_sessions ps
 		   SET ended_at = now(),
+		       pending_chunks = 0,
 		       stop_count = ps.stop_count + CASE WHEN c.starts_at <= now() AND c.ends_at >= now() THEN 1 ELSE 0 END
 		   FROM contests c
 		   WHERE c.id = ps.contest_id AND ps.ended_at IS NULL
@@ -206,7 +207,7 @@ func (s *Server) hasFreshProctorSession(ctx context.Context, contestID, userID i
 		     AND ps.last_seen_at > now() - ($3 * interval '1 second')
 		     AND ps.media_at IS NOT NULL
 		     AND ps.media_at > now() - CASE
-		           WHEN c.proctoring_mode = 'video' THEN ($4 * interval '1 second')
+		           WHEN c.proctoring_mode IN ('video', 'live') THEN ($4 * interval '1 second')
 		           ELSE GREATEST($3, 2 * c.proctoring_interval_sec + 10) * interval '1 second'
 		         END)`,
 		contestID, userID, int(proctorStaleAfter.Seconds()), int(proctorVideoMediaStaleAfter.Seconds())).Scan(&ok)
@@ -222,14 +223,15 @@ type proctorContest struct {
 	Enabled     bool
 	Mode        string
 	IntervalSec int
+	Quality     string
 }
 
 func (s *Server) loadProctorContest(ctx context.Context, id int64) (*proctorContest, error) {
 	c := &proctorContest{}
 	err := s.db.QueryRow(ctx,
-		`SELECT id, title, is_published, starts_at, ends_at, proctoring_enabled, proctoring_mode, proctoring_interval_sec
+		`SELECT id, title, is_published, starts_at, ends_at, proctoring_enabled, proctoring_mode, proctoring_interval_sec, proctoring_quality
 		 FROM contests WHERE id = $1`, id).
-		Scan(&c.ID, &c.Title, &c.Published, &c.StartsAt, &c.EndsAt, &c.Enabled, &c.Mode, &c.IntervalSec)
+		Scan(&c.ID, &c.Title, &c.Published, &c.StartsAt, &c.EndsAt, &c.Enabled, &c.Mode, &c.IntervalSec, &c.Quality)
 	return c, err
 }
 
@@ -363,8 +365,8 @@ func (s *Server) handleProctorStart(w http.ResponseWriter, r *http.Request, u *U
 		"sessionId": id, "active": true, "mode": c.Mode, "intervalSec": c.IntervalSec, "stopCount": stopCount,
 		"staleAfterSec": int(proctorStaleAfter.Seconds()), "now": time.Now(),
 	}
-	if c.Mode == "video" {
-		out["video"] = s.currentProctorVideoPreset()
+	if c.Mode == "video" || c.Mode == "live" {
+		out["video"] = s.proctorVideoPresetFor(c.Quality)
 	}
 	writeJSON(w, http.StatusOK, out)
 }
@@ -448,9 +450,17 @@ func (s *Server) handleProctorHeartbeat(w http.ResponseWriter, r *http.Request, 
 		fail(w, http.StatusForbidden, "participants_only")
 		return
 	}
-	var q struct{}
+	var q struct {
+		PendingChunks int `json:"pendingChunks"`
+	}
 	if !decodeLimit(w, r, &q, 1024) {
 		return
+	}
+	if q.PendingChunks < 0 {
+		q.PendingChunks = 0
+	}
+	if q.PendingChunks > 100000 {
+		q.PendingChunks = 100000
 	}
 	c, ok := s.proctorContestForUser(w, r, u)
 	if !ok || !requireProctorRunning(w, c) {
@@ -461,8 +471,8 @@ func (s *Server) handleProctorHeartbeat(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	tag, err := s.db.Exec(r.Context(),
-		`UPDATE proctor_sessions SET last_seen_at = now()
-		 WHERE contest_id = $1 AND user_id = $2 AND ended_at IS NULL`, c.ID, u.ID)
+		`UPDATE proctor_sessions SET last_seen_at = now(), pending_chunks = $3
+		 WHERE contest_id = $1 AND user_id = $2 AND ended_at IS NULL`, c.ID, u.ID, q.PendingChunks)
 	if err != nil {
 		internal(w, r, err)
 		return
@@ -726,6 +736,7 @@ func (s *Server) handleProctorOverview(w http.ResponseWriter, r *http.Request, _
 		"contest": map[string]any{
 			"id": id, "title": c.Title, "proctoringEnabled": c.Enabled,
 			"proctoringMode": c.Mode, "proctoringIntervalSec": c.IntervalSec,
+			"proctoringQuality": c.Quality,
 		},
 		"sessions": list, "unackAlerts": unackAlerts, "storage": map[string]any{
 			"snapshots": totalSnapshots, "snapshotBytes": totalSnapshotBytes,
@@ -838,7 +849,7 @@ func (s *Server) handleProctorSession(w http.ResponseWriter, r *http.Request, _ 
 	videos := []proctorVideoDTO{}
 	allVideos := []proctorVideoDTO{}
 	vRows, err := s.db.Query(ctx,
-		`SELECT id, started_at, ended_at, duration_ms, bytes, width, height, mime, processed
+		`SELECT id, started_at, ended_at, duration_ms, bytes, width, height, mime, processed, markers
 		 FROM proctor_videos WHERE session_id = $1 AND bytes > 0 ORDER BY id`, sessionID)
 	if err != nil {
 		internal(w, r, err)
@@ -846,10 +857,15 @@ func (s *Server) handleProctorSession(w http.ResponseWriter, r *http.Request, _ 
 	}
 	for vRows.Next() {
 		var v proctorVideoDTO
-		if err := vRows.Scan(&v.ID, &v.StartedAt, &v.EndedAt, &v.DurationMs, &v.Bytes, &v.Width, &v.Height, &v.Mime, &v.Processed); err != nil {
+		var markersRaw []byte
+		if err := vRows.Scan(&v.ID, &v.StartedAt, &v.EndedAt, &v.DurationMs, &v.Bytes, &v.Width, &v.Height, &v.Mime, &v.Processed, &markersRaw); err != nil {
 			vRows.Close()
 			internal(w, r, err)
 			return
+		}
+		v.Markers = []proctorVideoMarker{}
+		if len(markersRaw) > 0 {
+			_ = json.Unmarshal(markersRaw, &v.Markers)
 		}
 		if v.EndedAt == nil {
 			// A live recording shows its real elapsed duration until finish.
@@ -1034,6 +1050,7 @@ func (s *Server) handleAdminProctorStorage(w http.ResponseWriter, r *http.Reques
 
 func (s *Server) handleAdminProctorClearAll(w http.ResponseWriter, r *http.Request, _ *User) {
 	ctx := r.Context()
+	s.liveHub().clear()
 	var snapshots, videos int
 	var snapshotBytes, videoBytes int64
 	if err := s.db.QueryRow(ctx, "SELECT count(*), COALESCE(sum(bytes), 0) FROM proctor_snapshots").Scan(&snapshots, &snapshotBytes); err != nil {
@@ -1067,6 +1084,7 @@ func (s *Server) handleAdminProctorClearAll(w http.ResponseWriter, r *http.Reque
 
 func (s *Server) handleAdminProctorClearContest(w http.ResponseWriter, r *http.Request, _ *User) {
 	ctx := r.Context()
+	s.liveHub().clear()
 	id := pathID(r, "id")
 	if _, err := s.loadProctorContest(ctx, id); errors.Is(err, pgx.ErrNoRows) {
 		fail(w, http.StatusNotFound, "not_found")

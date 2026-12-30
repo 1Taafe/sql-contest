@@ -58,6 +58,7 @@ type Config struct {
 	// days after a contest ends, then deleted together with their metadata.
 	ProctoringDir           string
 	ProctoringRetentionDays int
+	DeployMetricsFile       string
 }
 
 func Load() *Config {
@@ -95,6 +96,7 @@ func Load() *Config {
 		GoogleClientSecret:      str("GOOGLE_CLIENT_SECRET", ""),
 		ProctoringDir:           str("PROCTOR_DATA_DIR", "data/proctoring"),
 		ProctoringRetentionDays: num("PROCTOR_RETENTION_DAYS", 3),
+		DeployMetricsFile:       str("DEPLOY_METRICS_FILE", "/app/deploy/metrics.json"),
 	}
 }
 

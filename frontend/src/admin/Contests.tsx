@@ -10,7 +10,7 @@ import DeleteIcon from '@mui/icons-material/Delete'
 import ListAltIcon from '@mui/icons-material/ListAlt'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
-import { api, get, type Contest, type ContestKind, type DbSchema, type ProctorMode } from '../api'
+import { api, get, type Contest, type ContestKind, type DbSchema, type ProctorMode, type SystemStatus } from '../api'
 import { contestState, errorText, toLocalInput, useFormat, useNotify, useNow } from '../util'
 import { Loading } from '../App'
 import PageHeader from '../components/PageHeader'
@@ -37,18 +37,29 @@ export function ContestDialog({ contest, kind: initialKind = 'olympiad', onClose
   const [proctoringEnabled, setProctoringEnabled] = useState(contest?.proctoringEnabled ?? false)
   const [proctorMode, setProctorMode] = useState<ProctorMode>(contest?.proctoringMode ?? 'snapshots')
   const [proctorInterval, setProctorInterval] = useState(String(contest?.proctoringIntervalSec ?? 25))
+  const [proctorQuality, setProctorQuality] = useState(contest?.proctoringQuality ?? '')
   const [dynamicScoring, setDynamicScoring] = useState(contest?.dynamicScoring ?? false)
   const [dynamicRates, setDynamicRates] = useState<string[]>(() =>
     contest?.dynamicRates?.length === 4 ? contest.dynamicRates.map(String) : ['100', '80', '60', '50'],
   )
   const schemas = useQuery({ queryKey: ['schemas'], queryFn: () => get<DbSchema[]>('/admin/schemas') })
+  const status = useQuery({ queryKey: ['status'], queryFn: () => get<SystemStatus>('/admin/status'), staleTime: 30_000 })
 
   const validDates = startsAt && endsAt && new Date(endsAt) > new Date(startsAt)
   const attemptsNum = Number(attempts)
   const validAttempts = kind !== 'exam' || attempts.trim() === '' || (Number.isInteger(attemptsNum) && attemptsNum >= 1 && attemptsNum <= 1000)
   const intervalNum = Number(proctorInterval)
-  const validProctorInterval = !proctoringEnabled || proctorMode === 'video' ||
+  const validProctorInterval = !proctoringEnabled || proctorMode !== 'snapshots' ||
     (proctorInterval.trim() !== '' && Number.isInteger(intervalNum) && intervalNum >= 5 && intervalNum <= 300)
+  const presetLabel = (key: string) => {
+    const preset = status.data?.proctorVideoQuality.presets.find((p) => p.key === key)
+    if (!preset) return key
+    return t(`status.proctorVideoPreset.${preset.key}`, {
+      width: preset.width, height: preset.height, fps: preset.fps,
+      kbps: Math.round(preset.bitrate / 1000),
+      defaultValue: `${preset.width}×${preset.height}, ${preset.fps} fps, ${Math.round(preset.bitrate / 1000)} кбит/с`,
+    })
+  }
   const parsedRates = dynamicRates.map(Number)
   const validRates =
     parsedRates.length === 4 &&
@@ -64,6 +75,7 @@ export function ContestDialog({ contest, kind: initialKind = 'olympiad', onClose
         proctoringEnabled,
         proctoringMode: proctoringEnabled ? proctorMode : 'snapshots',
         proctoringIntervalSec: Number.isInteger(intervalNum) && intervalNum >= 5 && intervalNum <= 300 ? intervalNum : 25,
+        proctoringQuality: proctoringEnabled ? proctorQuality : '',
         dynamicScoring,
         dynamicRates: dynamicScoring ? ratesForSave : contest?.dynamicRates?.length === 4 ? contest.dynamicRates : [100, 80, 60, 50],
         title,
@@ -172,6 +184,25 @@ export function ContestDialog({ contest, kind: initialKind = 'olympiad', onClose
             >
               <MenuItem value="snapshots">{t('admin.proctoringModeSnapshots')}</MenuItem>
               <MenuItem value="video">{t('admin.proctoringModeVideo')}</MenuItem>
+              <MenuItem value="live">{t('admin.proctoringModeLive')}</MenuItem>
+            </TextField>
+          )}
+          {proctoringEnabled && proctorMode !== 'snapshots' && (
+            <TextField
+              select
+              label={t('admin.proctoringQuality')}
+              value={proctorQuality}
+              onChange={(e) => setProctorQuality(e.target.value)}
+              helperText={t('admin.proctoringQualityHint')}
+            >
+              <MenuItem value="">
+                {status.data?.proctorVideoQuality.quality
+                  ? t('admin.proctoringQualityDefaultValue', { quality: presetLabel(status.data.proctorVideoQuality.quality) })
+                  : t('admin.proctoringQualityDefault')}
+              </MenuItem>
+              {(status.data?.proctorVideoQuality.presets ?? []).map((preset) => (
+                <MenuItem key={preset.key} value={preset.key}>{presetLabel(preset.key)}</MenuItem>
+              ))}
             </TextField>
           )}
           {proctoringEnabled && proctorMode === 'snapshots' && (
@@ -299,7 +330,7 @@ export default function Contests({ kind }: { kind: ContestKind }) {
                           size="small"
                           color="warning"
                           variant="outlined"
-                          label={t(c.proctoringMode === 'video' ? 'admin.proctoringBadgeVideo' : 'admin.proctoringBadge')}
+                          label={t(c.proctoringMode === 'live' ? 'admin.proctoringBadgeLive' : c.proctoringMode === 'video' ? 'admin.proctoringBadgeVideo' : 'admin.proctoringBadge')}
                         />
                       )}
                       {c.dynamicScoring && <Chip size="small" color="info" variant="outlined" label={t('admin.dynamicScoringBadge')} />}

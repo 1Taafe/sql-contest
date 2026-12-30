@@ -41,7 +41,7 @@ export const get = <T>(path: string) => api<T>('GET', path)
 
 export type Role = 'participant' | 'observer' | 'admin'
 export type Dbms = 'postgres' | 'oracle'
-export type ProctorMode = 'snapshots' | 'video'
+export type ProctorMode = 'snapshots' | 'video' | 'live'
 
 export interface User {
   id: number
@@ -116,10 +116,12 @@ export interface Contest {
   maxAttempts?: number | null
   /** Screen capture proctoring is required during the contest. */
   proctoringEnabled: boolean
-  /** Snapshots or low-fps screen video. */
+  /** Snapshots, low-fps screen video or live streaming with recording. */
   proctoringMode?: ProctorMode
   /** How often a compressed screen snapshot is taken, seconds. */
   proctoringIntervalSec?: number
+  /** Video quality override for this contest; empty means the global default. */
+  proctoringQuality?: string
   /** The exam uses variants: each has its own set of tasks. */
   variantsEnabled?: boolean
   /** Correct auto-checked solutions are worth less after earlier solvers. */
@@ -253,7 +255,7 @@ export interface ProctorSession {
 }
 
 export interface ProctorOverview {
-  contest: { id: number; title: string; proctoringEnabled: boolean; proctoringMode: ProctorMode; proctoringIntervalSec: number }
+  contest: { id: number; title: string; proctoringEnabled: boolean; proctoringMode: ProctorMode; proctoringIntervalSec: number; proctoringQuality?: string }
   sessions: ProctorSession[]
   unackAlerts: number
   storage: { snapshots: number; snapshotBytes?: number; videos: number; videoBytes?: number; bytes: number }
@@ -278,6 +280,12 @@ export interface ProctorSnapshot {
   url: string
 }
 
+export interface ProctorVideoMarker {
+  offsetMs: number
+  stoppedAt: string
+  resumedAt: string
+}
+
 export interface ProctorVideo {
   id: number
   startedAt: string
@@ -289,6 +297,7 @@ export interface ProctorVideo {
   mime: string
   processed: boolean
   url: string
+  markers: ProctorVideoMarker[]
 }
 
 export interface ProctorSessionDetail {
@@ -659,10 +668,32 @@ export interface ProctorVideoQuality {
   presets: ProctorVideoPreset[]
 }
 
+export interface ProctorSystemMetrics {
+  activeSessions: number
+  pendingChunks: number
+  pendingSessions: number
+  mergePending: number
+  mergeRunning: number
+  ffmpeg: {
+    errors: number
+    lastError?: { at: string; operation: string; videoId?: number; message: string } | null
+  }
+  storage: { freeBytes?: number; totalBytes?: number; usedBytes?: number; error?: string }
+  deploy: {
+    startedAt: string
+    uptimeSec: number
+    deployedAt?: string | null
+    buildSeconds?: number | null
+    deploySeconds?: number | null
+    commit?: string
+  }
+}
+
 export interface SystemStatus extends LimitsState {
   dbms: DbmsStatus[]
   proctorRetention: ProctorRetention
   proctorVideoQuality: ProctorVideoQuality
+  proctor: ProctorSystemMetrics
   app: {
     goroutines: number
     memoryMb: number

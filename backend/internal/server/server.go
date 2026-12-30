@@ -53,6 +53,15 @@ type Server struct {
 	proctorVideoQualitySaved atomic.Bool            // an administrator saved the video quality
 	proctorVideoLocks        sync.Map               // proctor session id -> *sync.Mutex for video merging
 
+	proctorLiveOnce     sync.Once
+	proctorLive         *proctorLiveHub
+	proctorJobsPending  atomic.Int64
+	proctorJobsRunning  atomic.Int64
+	proctorFFmpegErrors atomic.Int64
+	proctorFFmpegMu     sync.Mutex
+	proctorFFmpegLast   proctorFFmpegFailure
+	startedAt           time.Time
+
 	webAuthnOnce      sync.Once
 	webAuthn          *webauthn.WebAuthn
 	webAuthnErr       error
@@ -68,6 +77,7 @@ func New(cfg *config.Config, db *pgxpool.Pool, sb *sandbox.Manager, mailer mail.
 		bcryptSem:     make(chan struct{}, max(2, runtime.NumCPU())),
 		submitting:    busySet{m: map[int64]bool{}},
 		defaultLimits: defaultLimits(cfg, sb.Names()),
+		startedAt:     time.Now(),
 	}
 	l := s.defaultLimits.clone()
 	s.lim.Store(&l)
@@ -271,6 +281,7 @@ func (s *Server) Handler() http.Handler {
 	api("POST /contests/{id}/proctor/ack", accStaff, s.handleProctorAck)
 	api("GET /proctor/snapshots/{id}", accStaff, s.handleProctorSnapshotImage)
 	api("GET /proctor/videos/{id}", accStaff, s.handleProctorVideo)
+	api("GET /proctor/videos/{id}/live", accStaff, s.handleProctorVideoLive)
 	api("GET /proctor/alerts", accStaff, s.handleProctorAlerts)
 	api("GET /admin/proctoring/storage", accAdmin, s.handleAdminProctorStorage)
 	api("DELETE /admin/proctoring/snapshots", accAdmin, s.handleAdminProctorClearAll)

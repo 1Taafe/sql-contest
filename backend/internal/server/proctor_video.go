@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -49,6 +50,11 @@ func findProctorVideoPreset(key string) (proctorVideoPreset, bool) {
 	return proctorVideoPreset{}, false
 }
 
+func validProctorVideoPreset(key string) bool {
+	_, ok := findProctorVideoPreset(key)
+	return ok
+}
+
 func (s *Server) currentProctorVideoPreset() proctorVideoPreset {
 	key, _ := s.proctorVideoQuality.Load().(string)
 	if p, ok := findProctorVideoPreset(key); ok {
@@ -56,6 +62,15 @@ func (s *Server) currentProctorVideoPreset() proctorVideoPreset {
 	}
 	p, _ := findProctorVideoPreset(defaultProctorVideoQuality)
 	return p
+}
+
+// proctorVideoPresetFor returns the contest override when it is set, otherwise
+// the global default chosen on the system status page.
+func (s *Server) proctorVideoPresetFor(quality string) proctorVideoPreset {
+	if p, ok := findProctorVideoPreset(quality); ok {
+		return p
+	}
+	return s.currentProctorVideoPreset()
 }
 
 func (s *Server) proctorVideoQualityState() map[string]any {
@@ -127,17 +142,24 @@ func (s *Server) handleProctorVideoQualityReset(w http.ResponseWriter, r *http.R
 	writeJSON(w, http.StatusOK, s.proctorVideoQualityState())
 }
 
+type proctorVideoMarker struct {
+	OffsetMs  int64     `json:"offsetMs"`
+	StoppedAt time.Time `json:"stoppedAt"`
+	ResumedAt time.Time `json:"resumedAt"`
+}
+
 type proctorVideoDTO struct {
-	ID         int64      `json:"id"`
-	StartedAt  time.Time  `json:"startedAt"`
-	EndedAt    *time.Time `json:"endedAt"`
-	DurationMs int64      `json:"durationMs"`
-	Bytes      int64      `json:"bytes"`
-	Width      int        `json:"width"`
-	Height     int        `json:"height"`
-	Mime       string     `json:"mime"`
-	Processed  bool       `json:"processed"`
-	URL        string     `json:"url"`
+	ID         int64                `json:"id"`
+	StartedAt  time.Time            `json:"startedAt"`
+	EndedAt    *time.Time           `json:"endedAt"`
+	DurationMs int64                `json:"durationMs"`
+	Bytes      int64                `json:"bytes"`
+	Width      int                  `json:"width"`
+	Height     int                  `json:"height"`
+	Mime       string               `json:"mime"`
+	Processed  bool                 `json:"processed"`
+	URL        string               `json:"url"`
+	Markers    []proctorVideoMarker `json:"markers"`
 }
 
 func (s *Server) handleProctorVideoCreate(w http.ResponseWriter, r *http.Request, u *User) {
@@ -149,9 +171,29 @@ func (s *Server) handleProctorVideoCreate(w http.ResponseWriter, r *http.Request
 	if !ok || !requireProctorRunning(w, c) {
 		return
 	}
-	if c.Mode != "video" {
+	if c.Mode != "video" && c.Mode != "live" {
 		fail(w, http.StatusConflict, "proctoring_video_disabled")
 		return
+	}
+	var q struct {
+		Mime   string `json:"mime"`
+		Width  int    `json:"width"`
+		Height int    `json:"height"`
+	}
+	if r.Body != nil && r.ContentLength != 0 {
+		if !decodeLimit(w, r, &q, 1024) {
+			return
+		}
+	}
+	q.Mime = strings.TrimSpace(q.Mime)
+	if q.Mime == "" || len(q.Mime) > 80 {
+		q.Mime = "video/webm"
+	}
+	if q.Width < 16 || q.Width > proctorMaxDimension {
+		q.Width = 0
+	}
+	if q.Height < 16 || q.Height > proctorMaxDimension {
+		q.Height = 0
 	}
 	if !s.limiter.allow("proctor-video-create:"+itoa(u.ID), time.Second) {
 		fail(w, http.StatusTooManyRequests, "rate_limited")
@@ -194,8 +236,9 @@ func (s *Server) handleProctorVideoCreate(w http.ResponseWriter, r *http.Request
 	}
 	var id int64
 	if err := tx.QueryRow(ctx,
-		`INSERT INTO proctor_videos (session_id, contest_id, user_id) VALUES ($1, $2, $3) RETURNING id`,
-		sessionID, c.ID, u.ID).Scan(&id); err != nil {
+		`INSERT INTO proctor_videos (session_id, contest_id, user_id, width, height, mime)
+		 VALUES ($1, $2, $3, $4, $5, $6) RETURNING id`,
+		sessionID, c.ID, u.ID, q.Width, q.Height, q.Mime).Scan(&id); err != nil {
 		internal(w, r, err)
 		return
 	}
@@ -204,7 +247,7 @@ func (s *Server) handleProctorVideoCreate(w http.ResponseWriter, r *http.Request
 		return
 	}
 	if closed.RowsAffected() > 0 {
-		go s.finalizeProctorSessionVideos(sessionID)
+		s.queueProctorFinalize(sessionID)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"id": id})
 }
@@ -219,13 +262,36 @@ func (s *Server) handleProctorVideoChunk(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	videoID := pathID(r, "videoId")
+	seq := int64(-1)
+	if raw := strings.TrimSpace(r.Header.Get("X-Chunk-Seq")); raw != "" {
+		parsed, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil || parsed < 0 || parsed > 1<<30 {
+			fail(w, http.StatusBadRequest, "bad_request")
+			return
+		}
+		seq = parsed
+	}
+	body := http.MaxBytesReader(w, r.Body, proctorVideoMaxChunkBytes+1)
+	data, err := io.ReadAll(body)
+	if err != nil || len(data) == 0 || len(data) > proctorVideoMaxChunkBytes {
+		fail(w, http.StatusBadRequest, "bad_request")
+		return
+	}
 	ctx := r.Context()
+	tx, err := s.db.Begin(ctx)
+	if err != nil {
+		internal(w, r, err)
+		return
+	}
+	defer tx.Rollback(ctx)
 	var sessionID int64
 	var rel string
-	err := s.db.QueryRow(ctx,
-		`SELECT session_id, path FROM proctor_videos
-		 WHERE id = $1 AND contest_id = $2 AND user_id = $3 AND ended_at IS NULL`,
-		videoID, c.ID, u.ID).Scan(&sessionID, &rel)
+	var storedBytes int64
+	var chunkCount int
+	err = tx.QueryRow(ctx,
+		`SELECT session_id, path, bytes, chunk_count FROM proctor_videos
+		 WHERE id = $1 AND contest_id = $2 AND user_id = $3 AND ended_at IS NULL FOR UPDATE`,
+		videoID, c.ID, u.ID).Scan(&sessionID, &rel, &storedBytes, &chunkCount)
 	if errors.Is(err, pgx.ErrNoRows) {
 		fail(w, http.StatusNotFound, "not_found")
 		return
@@ -234,13 +300,27 @@ func (s *Server) handleProctorVideoChunk(w http.ResponseWriter, r *http.Request,
 		internal(w, r, err)
 		return
 	}
-	body := http.MaxBytesReader(w, r.Body, proctorVideoMaxChunkBytes+1)
-	data, err := io.ReadAll(body)
-	if err != nil || len(data) == 0 || len(data) > proctorVideoMaxChunkBytes {
-		fail(w, http.StatusBadRequest, "bad_request")
-		return
+	if seq >= 0 {
+		switch {
+		case seq < int64(chunkCount):
+			// The previous attempt reached the server but its response was lost:
+			// acknowledge the chunk without writing it twice.
+			if _, err := tx.Exec(ctx, "UPDATE proctor_sessions SET last_seen_at = now(), media_at = now() WHERE id = $1", sessionID); err == nil {
+				err = tx.Commit(ctx)
+			}
+			if err != nil {
+				internal(w, r, err)
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "bytes": storedBytes, "duplicate": true})
+			return
+		case seq > int64(chunkCount):
+			fail(w, http.StatusConflict, "chunk_out_of_order")
+			return
+		}
 	}
-	if rel == "" {
+	first := rel == ""
+	if first {
 		// The first chunk of a MediaRecorder WebM stream starts with the EBML
 		// header. Reject arbitrary bytes masquerading as a video recording.
 		if len(data) < 4 || data[0] != 0x1a || data[1] != 0x45 || data[2] != 0xdf || data[3] != 0xa3 {
@@ -277,13 +357,25 @@ func (s *Server) handleProctorVideoChunk(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	var total int64
-	if err := s.db.QueryRow(ctx,
-		`UPDATE proctor_videos SET bytes = bytes + $2, path = $3 WHERE id = $1 RETURNING bytes`,
+	if err := tx.QueryRow(ctx,
+		`UPDATE proctor_videos SET bytes = bytes + $2, path = $3, chunk_count = chunk_count + 1
+		 WHERE id = $1 RETURNING bytes`,
 		videoID, int64(len(data)), rel).Scan(&total); err != nil {
 		internal(w, r, err)
 		return
 	}
-	_, _ = s.db.Exec(ctx, "UPDATE proctor_sessions SET last_seen_at = now(), media_at = now() WHERE id = $1", sessionID)
+	if _, err := tx.Exec(ctx,
+		"UPDATE proctor_sessions SET last_seen_at = now(), media_at = now() WHERE id = $1", sessionID); err != nil {
+		internal(w, r, err)
+		return
+	}
+	if err := tx.Commit(ctx); err != nil {
+		internal(w, r, err)
+		return
+	}
+	if c.Mode == "video" || c.Mode == "live" {
+		s.liveHub().publish(videoID, data, first)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "bytes": total})
 }
 
@@ -369,11 +461,18 @@ func (s *Server) handleProctorVideoFinish(w http.ResponseWriter, r *http.Request
 			return
 		}
 	}
+	if _, err := tx.Exec(ctx, "UPDATE proctor_sessions SET pending_chunks = 0 WHERE id = $1", sessionID); err != nil {
+		internal(w, r, err)
+		return
+	}
 	if err := tx.Commit(ctx); err != nil {
 		internal(w, r, err)
 		return
 	}
-	go s.finalizeProctorSessionVideos(sessionID)
+	if c.Mode == "video" || c.Mode == "live" {
+		s.liveHub().closeVideo(videoID)
+	}
+	s.queueProctorFinalize(sessionID)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
@@ -478,6 +577,12 @@ func (s *Server) finalizeProctorSessionVideos(sessionID int64) {
 	if len(finished) == 0 {
 		return
 	}
+	sort.SliceStable(finished, func(i, j int) bool {
+		if !finished[i].StartedAt.Equal(finished[j].StartedAt) {
+			return finished[i].StartedAt.Before(finished[j].StartedAt)
+		}
+		return finished[i].ID < finished[j].ID
+	})
 	if len(finished) == 1 {
 		if !finished[0].Processed {
 			s.finalizeSingleProctorVideo(ctx, finished[0])
@@ -520,6 +625,7 @@ func (s *Server) finalizeSingleProctorVideo(ctx context.Context, rec proctorVide
 	}
 	ffmpeg, err := exec.LookPath("ffmpeg")
 	if err != nil {
+		s.recordProctorFFmpegFailure("single remux", rec.ID, err, "")
 		slog.Warn("proctor video remux skipped: ffmpeg not found", "video", rec.ID)
 		markDone()
 		return
@@ -529,6 +635,7 @@ func (s *Server) finalizeSingleProctorVideo(ctx context.Context, rec proctorVide
 		"-i", full, "-map_metadata", "-1", "-an", "-c", "copy", "-f", "webm", tmp)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
+		s.recordProctorFFmpegFailure("single remux", rec.ID, err, string(out))
 		slog.Warn("proctor video remux failed", "video", rec.ID, "err", err, "output", strings.TrimSpace(string(out)))
 		_ = os.Remove(tmp)
 		markDone()
@@ -562,6 +669,7 @@ func escapeConcatPath(p string) string {
 func (s *Server) mergeProctorVideos(ctx context.Context, finished []proctorVideoRecord) bool {
 	ffmpeg, err := exec.LookPath("ffmpeg")
 	if err != nil {
+		s.recordProctorFFmpegFailure("merge", finished[0].ID, err, "")
 		slog.Warn("proctor video merge skipped: ffmpeg not found", "session", finished[0].SessionID)
 		return false
 	}
@@ -581,6 +689,7 @@ func (s *Server) mergeProctorVideos(ctx context.Context, finished []proctorVideo
 			return false
 		}
 		if _, err := os.Stat(full); err != nil {
+			s.recordProctorFFmpegFailure("merge input", rec.ID, err, "")
 			slog.Warn("proctor video merge skipped: missing file", "video", rec.ID, "err", err)
 			return false
 		}
@@ -621,6 +730,7 @@ func (s *Server) mergeProctorVideos(ctx context.Context, finished []proctorVideo
 				continue
 			}
 		}
+		s.recordProctorFFmpegFailure("segment remux", in.rec.ID, err, string(out))
 		slog.Warn("proctor video segment remux failed", "video", in.rec.ID, "err", err, "output", strings.TrimSpace(string(out)))
 		_ = os.Remove(norm)
 		normalized = append(normalized, in.full)
@@ -647,6 +757,7 @@ func (s *Server) mergeProctorVideos(ctx context.Context, finished []proctorVideo
 	out, err := cmd.CombinedOutput()
 	merged := err == nil && checkOutput()
 	if !merged {
+		s.recordProctorFFmpegFailure("concat copy", canonical.ID, err, string(out))
 		slog.Warn("proctor video concat copy failed, re-encoding", "session", canonical.SessionID,
 			"err", err, "output", strings.TrimSpace(string(out)))
 		_ = os.Remove(outFull)
@@ -658,6 +769,7 @@ func (s *Server) mergeProctorVideos(ctx context.Context, finished []proctorVideo
 		out, err = cmd.CombinedOutput()
 		merged = err == nil && checkOutput()
 		if !merged {
+			s.recordProctorFFmpegFailure("concat re-encode", canonical.ID, err, string(out))
 			slog.Warn("proctor video concat failed", "session", canonical.SessionID,
 				"err", err, "output", strings.TrimSpace(string(out)))
 			_ = os.Remove(outFull)
@@ -673,8 +785,19 @@ func (s *Server) mergeProctorVideos(ctx context.Context, finished []proctorVideo
 	started := canonical.StartedAt
 	var ended *time.Time
 	width, height, mime := canonical.Width, canonical.Height, canonical.Mime
-	for _, in := range inputs {
+	markers := make([]proctorVideoMarker, 0)
+	for i, in := range inputs {
 		rec := in.rec
+		if i > 0 {
+			prev := inputs[i-1].rec
+			if prev.EndedAt != nil && rec.StartedAt.Sub(*prev.EndedAt) > 500*time.Millisecond {
+				markers = append(markers, proctorVideoMarker{
+					OffsetMs:  totalDuration,
+					StoppedAt: *prev.EndedAt,
+					ResumedAt: rec.StartedAt,
+				})
+			}
+		}
 		if rec.StartedAt.Before(started) {
 			started = rec.StartedAt
 		}
@@ -693,6 +816,10 @@ func (s *Server) mergeProctorVideos(ctx context.Context, finished []proctorVideo
 	if mime == "" {
 		mime = "video/webm"
 	}
+	markersJSON, err := json.Marshal(markers)
+	if err != nil {
+		markersJSON = []byte("[]")
+	}
 	otherIDs := make([]int64, 0, len(inputs)-1)
 	for _, in := range inputs[1:] {
 		otherIDs = append(otherIDs, in.rec.ID)
@@ -706,9 +833,9 @@ func (s *Server) mergeProctorVideos(ctx context.Context, finished []proctorVideo
 	tag, err := tx.Exec(ctx,
 		`UPDATE proctor_videos SET
 		   started_at = $2, ended_at = $3, duration_ms = $4, bytes = $5,
-		   width = $6, height = $7, mime = $8, path = $9, processed = TRUE
+		   width = $6, height = $7, mime = $8, path = $9, markers = $10::jsonb, processed = TRUE
 		 WHERE id = $1`,
-		canonical.ID, started, ended, totalDuration, info.Size(), width, height, mime, outRel)
+		canonical.ID, started, ended, totalDuration, info.Size(), width, height, mime, outRel, string(markersJSON))
 	if err != nil {
 		slog.Warn("proctor video merge update failed", "session", canonical.SessionID, "err", err)
 		return false
@@ -755,7 +882,7 @@ func (s *Server) handleProctorFrame(w http.ResponseWriter, r *http.Request, u *U
 	if !ok || !requireProctorRunning(w, c) {
 		return
 	}
-	if c.Mode != "video" {
+	if c.Mode != "video" && c.Mode != "live" {
 		fail(w, http.StatusConflict, "proctoring_video_disabled")
 		return
 	}

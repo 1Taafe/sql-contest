@@ -7,8 +7,8 @@ import EditIcon from '@mui/icons-material/Edit'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import type { TFunction } from 'i18next'
-import { api, ApiError, get, type Dbms, type DbmsStatus, type Limits, type LimitsState, type SystemStatus } from '../api'
-import { errorText, useNotify } from '../util'
+import { api, ApiError, get, type Dbms, type DbmsStatus, type Limits, type LimitsState, type ProctorSystemMetrics, type SystemStatus } from '../api'
+import { errorText, formatBytes, useFormat, useNotify } from '../util'
 import { Loading } from '../App'
 import ProctorRetentionControl from './ProctorRetention'
 import ProctorVideoQualityControl from './ProctorVideoQuality'
@@ -28,6 +28,59 @@ function Metric({ label, value }: { label: string; value: ReactNode }) {
 }
 
 const metricGrid = { display: 'grid', gap: 2, gridTemplateColumns: 'repeat(auto-fill, minmax(150px, 1fr))' }
+
+function formatDuration(seconds?: number | null) {
+  if (seconds == null || !Number.isFinite(seconds)) return '—'
+  const total = Math.max(0, Math.round(seconds))
+  if (total < 60) return `${total} с`
+  const minutes = Math.floor(total / 60)
+  const rest = total % 60
+  if (minutes < 60) return `${minutes} мин ${rest} с`
+  return `${Math.floor(minutes / 60)} ч ${minutes % 60} мин`
+}
+
+function ProctorCard({ p }: { p: ProctorSystemMetrics }) {
+  const { t } = useTranslation()
+  const fmt = useFormat()
+  const storage = p.storage
+  return (
+    <Paper variant="outlined" sx={{ p: 2 }}>
+      <Box sx={metricGrid}>
+        <Metric label={t('status.proctorActiveSessions')} value={p.activeSessions} />
+        <Metric label={t('status.proctorPendingChunks')} value={p.pendingChunks} />
+        <Metric label={t('status.proctorPendingSessions')} value={p.pendingSessions} />
+        <Metric label={t('status.proctorMergeQueue')} value={`${p.mergeRunning} / ${p.mergePending}`} />
+        <Metric label={t('status.proctorFFmpegErrors')} value={p.ffmpeg.errors} />
+        <Metric
+          label={t('status.proctorFreeSpace')}
+          value={storage.error ? '—' : formatBytes(storage.freeBytes ?? 0)}
+        />
+        <Metric
+          label={t('status.proctorUsedSpace')}
+          value={storage.error ? '—' : t('status.proctorOfTotal', { used: formatBytes(storage.usedBytes ?? 0), total: formatBytes(storage.totalBytes ?? 0) })}
+        />
+        <Metric label={t('status.proctorBuildTime')} value={formatDuration(p.deploy.buildSeconds)} />
+        <Metric label={t('status.proctorDeployTime')} value={formatDuration(p.deploy.deploySeconds)} />
+        <Metric label={t('status.proctorUptime')} value={formatDuration(p.deploy.uptimeSec)} />
+      </Box>
+      {storage.error && <Alert severity="warning" sx={{ mt: 2 }}>{t('status.proctorStorageError', { error: storage.error })}</Alert>}
+      {p.ffmpeg.lastError && (
+        <Alert severity="warning" sx={{ mt: 2, wordBreak: 'break-word' }}>
+          {t('status.proctorFFmpegLast', {
+            at: fmt.dateTimeSec(p.ffmpeg.lastError.at),
+            op: p.ffmpeg.lastError.operation,
+            message: p.ffmpeg.lastError.message,
+          })}
+        </Alert>
+      )}
+      {p.deploy.deployedAt && (
+        <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 2 }}>
+          {t('status.proctorDeployedAt', { at: fmt.dateTime(p.deploy.deployedAt) })}
+        </Typography>
+      )}
+    </Paper>
+  )
+}
 
 function DbmsCard({ s, onEditConns }: { s: DbmsStatus; onEditConns: () => void }) {
   const { t } = useTranslation()
@@ -241,7 +294,7 @@ export default function Status() {
   const q = useQuery({ queryKey: ['status'], queryFn: () => get<SystemStatus>('/admin/status'), refetchInterval: 5000, staleTime: 0 })
   if (q.isLoading) return <Loading />
   if (q.error || !q.data) return <Alert severity="error">{errorText(t, q.error)}</Alert>
-  const { dbms, app, limits, limitsSaved } = q.data
+  const { dbms, app, proctor, limits, limitsSaved } = q.data
   return (
     <Stack spacing={2}>
       <Typography variant="h4">{t('nav.status')}</Typography>
@@ -280,6 +333,8 @@ export default function Status() {
           <Metric label={t('status.sessions')} value={app.sessions} />
         </Box>
       </Paper>
+      <Typography variant="h5">{t('status.proctor')}</Typography>
+      <ProctorCard p={proctor} />
       <ProctorRetentionControl state={q.data.proctorRetention} />
       <ProctorVideoQualityControl state={q.data.proctorVideoQuality} />
       <ProctorStoragePanel />

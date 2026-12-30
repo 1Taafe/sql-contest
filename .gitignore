@@ -20,3 +20,4 @@ olympiad/
 
 # Локальные инструменты ZCode
 .zcode/
+.deploy/

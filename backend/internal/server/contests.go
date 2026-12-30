@@ -86,6 +86,7 @@ type contestDTO struct {
 	ProctoringEnabled     bool      `json:"proctoringEnabled"`
 	ProctoringMode        string    `json:"proctoringMode"`
 	ProctoringIntervalSec int       `json:"proctoringIntervalSec"`
+	ProctoringQuality     string    `json:"proctoringQuality"`
 	VariantsEnabled       bool      `json:"variantsEnabled"`
 	DynamicScoring        bool      `json:"dynamicScoring"`
 	DynamicRates          []int     `json:"dynamicRates"`
@@ -95,7 +96,7 @@ type contestDTO struct {
 }
 
 const contestColumns = `c.id, c.kind, c.title, c.description, c.schema_id, c.starts_at, c.ends_at, c.is_published, c.max_attempts,
-	c.proctoring_enabled, c.proctoring_mode, c.proctoring_interval_sec, c.variants_enabled, c.dynamic_scoring, c.dynamic_rates,
+	c.proctoring_enabled, c.proctoring_mode, c.proctoring_interval_sec, c.proctoring_quality, c.variants_enabled, c.dynamic_scoring, c.dynamic_rates,
 	(SELECT count(*) FROM exam_variants v WHERE v.contest_id = c.id),
 	(SELECT count(*) FROM tasks t WHERE t.contest_id = c.id),
 	(SELECT count(DISTINCT r.user_id) FROM results r JOIN users u ON u.id = r.user_id WHERE r.contest_id = c.id AND u.role = 'participant')`
@@ -104,7 +105,7 @@ func scanContest(row pgx.Row) (*contestDTO, error) {
 	c := &contestDTO{}
 	var rates []byte
 	if err := row.Scan(&c.ID, &c.Kind, &c.Title, &c.Description, &c.SchemaID, &c.StartsAt, &c.EndsAt, &c.IsPublished, &c.MaxAttempts,
-		&c.ProctoringEnabled, &c.ProctoringMode, &c.ProctoringIntervalSec, &c.VariantsEnabled, &c.DynamicScoring, &rates,
+		&c.ProctoringEnabled, &c.ProctoringMode, &c.ProctoringIntervalSec, &c.ProctoringQuality, &c.VariantsEnabled, &c.DynamicScoring, &rates,
 		&c.Variants, &c.TaskCount, &c.Participants); err != nil {
 		return nil, err
 	}
@@ -517,7 +518,7 @@ func (s *Server) handleSchemaImage(w http.ResponseWriter, r *http.Request, u *Us
 		                     AND ps.last_seen_at > now() - ($4 * interval '1 second')
 		                     AND ps.media_at IS NOT NULL
 		                     AND ps.media_at > now() - CASE
-		                           WHEN c.proctoring_mode = 'video' THEN ($5 * interval '1 second')
+		                           WHEN c.proctoring_mode IN ('video', 'live') THEN ($5 * interval '1 second')
 		                           ELSE GREATEST($4, 2 * c.proctoring_interval_sec + 10) * interval '1 second'
 		                         END))))`
 	var err error
@@ -763,6 +764,7 @@ func (s *Server) handleContestSave(w http.ResponseWriter, r *http.Request, u *Us
 		ProctoringEnabled     bool      `json:"proctoringEnabled"`
 		ProctoringMode        string    `json:"proctoringMode"`
 		ProctoringIntervalSec int       `json:"proctoringIntervalSec"`
+		ProctoringQuality     string    `json:"proctoringQuality"`
 		VariantsEnabled       bool      `json:"variantsEnabled"`
 		DynamicScoring        bool      `json:"dynamicScoring"`
 		DynamicRates          []int     `json:"dynamicRates"`
@@ -771,10 +773,11 @@ func (s *Server) handleContestSave(w http.ResponseWriter, r *http.Request, u *Us
 		return
 	}
 	q.Title = strings.TrimSpace(q.Title)
+	q.ProctoringQuality = strings.TrimSpace(q.ProctoringQuality)
 	if q.Kind != KindExam {
 		q.Kind, q.MaxAttempts, q.VariantsEnabled = KindOlympiad, nil, false
 	}
-	if q.ProctoringMode != "video" {
+	if q.ProctoringMode != "video" && q.ProctoringMode != "live" {
 		q.ProctoringMode = "snapshots"
 	}
 	if q.ProctoringIntervalSec == 0 {
@@ -795,6 +798,9 @@ func (s *Server) handleContestSave(w http.ResponseWriter, r *http.Request, u *Us
 		return
 	case q.ProctoringIntervalSec < proctorMinIntervalSec || q.ProctoringIntervalSec > proctorMaxIntervalSec:
 		fail(w, http.StatusBadRequest, "invalid_proctoring_interval")
+		return
+	case q.ProctoringQuality != "" && !validProctorVideoPreset(q.ProctoringQuality):
+		fail(w, http.StatusBadRequest, "invalid_proctor_video_quality")
 		return
 	case !dynamicRatesValid(q.DynamicRates):
 		fail(w, http.StatusBadRequest, "invalid_dynamic_rates")
@@ -817,10 +823,12 @@ func (s *Server) handleContestSave(w http.ResponseWriter, r *http.Request, u *Us
 	if r.Method == http.MethodPost {
 		err = tx.QueryRow(ctx,
 			`INSERT INTO contests (kind, title, description, schema_id, starts_at, ends_at, is_published, max_attempts,
-			                      proctoring_enabled, proctoring_mode, proctoring_interval_sec, variants_enabled, dynamic_scoring, dynamic_rates, created_by)
-			 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14::jsonb, $15) RETURNING id`,
+			                      proctoring_enabled, proctoring_mode, proctoring_interval_sec, proctoring_quality,
+			                      variants_enabled, dynamic_scoring, dynamic_rates, created_by)
+			 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15::jsonb, $16) RETURNING id`,
 			q.Kind, q.Title, q.Description, q.SchemaID, q.StartsAt, q.EndsAt, q.IsPublished, q.MaxAttempts,
-			q.ProctoringEnabled, q.ProctoringMode, q.ProctoringIntervalSec, q.VariantsEnabled, q.DynamicScoring, string(ratesJSON), u.ID).Scan(&id)
+			q.ProctoringEnabled, q.ProctoringMode, q.ProctoringIntervalSec, q.ProctoringQuality,
+			q.VariantsEnabled, q.DynamicScoring, string(ratesJSON), u.ID).Scan(&id)
 		if err == nil && q.VariantsEnabled {
 			_, err = tx.Exec(ctx,
 				`INSERT INTO exam_variants (contest_id, title, position) VALUES ($1, 'Вариант 1', 1)`, id)
@@ -853,10 +861,12 @@ func (s *Server) handleContestSave(w http.ResponseWriter, r *http.Request, u *Us
 				_, err = tx.Exec(ctx,
 					`UPDATE contests SET kind = $2, title = $3, description = $4, schema_id = $5, starts_at = $6, ends_at = $7,
 					        is_published = $8, max_attempts = $9, proctoring_enabled = $10, proctoring_mode = $11,
-					        proctoring_interval_sec = $12, variants_enabled = $13, dynamic_scoring = $14, dynamic_rates = $15::jsonb
+					        proctoring_interval_sec = $12, proctoring_quality = $13, variants_enabled = $14,
+					        dynamic_scoring = $15, dynamic_rates = $16::jsonb
 					 WHERE id = $1`,
 					id, q.Kind, q.Title, q.Description, q.SchemaID, q.StartsAt, q.EndsAt, q.IsPublished, q.MaxAttempts,
-					q.ProctoringEnabled, q.ProctoringMode, q.ProctoringIntervalSec, q.VariantsEnabled, q.DynamicScoring, string(ratesJSON))
+					q.ProctoringEnabled, q.ProctoringMode, q.ProctoringIntervalSec, q.ProctoringQuality,
+					q.VariantsEnabled, q.DynamicScoring, string(ratesJSON))
 			}
 			if err == nil && q.VariantsEnabled && !oldVariants && variants == 0 {
 				// Turning variant mode on with existing tasks keeps them in the first variant.
