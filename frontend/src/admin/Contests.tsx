@@ -7,6 +7,7 @@ import {
 import AddIcon from '@mui/icons-material/Add'
 import EditIcon from '@mui/icons-material/Edit'
 import DeleteIcon from '@mui/icons-material/Delete'
+import ContentCopyIcon from '@mui/icons-material/ContentCopy'
 import ListAltIcon from '@mui/icons-material/ListAlt'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
@@ -274,13 +275,21 @@ export default function Contests({ kind }: { kind: ContestKind }) {
   const fmt = useFormat()
   const qc = useQueryClient()
   const now = useNow()
-  const { fail } = useNotify()
+  const { notify, fail } = useNotify()
   const [editing, setEditing] = useState<Contest | null | undefined>(undefined) // undefined: closed, null: new
   const q = useQuery({ queryKey: ['contests'], queryFn: () => get<{ contests: Contest[] }>('/contests') })
   const list = q.data?.contests.filter((c) => c.kind === kind)
   const remove = useMutation({
     mutationFn: (id: number) => api('DELETE', `/admin/contests/${id}`),
     onSuccess: () => qc.invalidateQueries({ queryKey: ['contests'] }),
+    onError: fail,
+  })
+  const copy = useMutation({
+    mutationFn: (id: number) => api<{ id: number; title: string }>('POST', `/admin/contests/${id}/copy`, {}),
+    onSuccess: (res) => {
+      notify(t('admin.contestCopied', { name: res.title }))
+      void qc.invalidateQueries({ queryKey: ['contests'] })
+    },
     onError: fail,
   })
 
@@ -348,6 +357,11 @@ export default function Contests({ kind }: { kind: ContestKind }) {
                     <Tooltip title={t('common.edit')}>
                       <IconButton onClick={() => setEditing(c)}>
                         <EditIcon />
+                      </IconButton>
+                    </Tooltip>
+                    <Tooltip title={t('admin.copyContest')}>
+                      <IconButton disabled={copy.isPending} onClick={() => copy.mutate(c.id)} aria-label={t('admin.copyContest')}>
+                        <ContentCopyIcon />
                       </IconButton>
                     </Tooltip>
                     <Tooltip title={t('common.delete')}>

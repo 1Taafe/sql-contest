@@ -308,6 +308,7 @@ func (s *Server) Handler() http.Handler {
 	api("POST /admin/schemas/{id}/query", accAdmin, s.handleSchemaQuery)
 	api("POST /admin/schemas/{id}/script", accAdmin, s.handleSchemaScript)
 	api("POST /admin/contests", accAdmin, s.handleContestSave)
+	api("POST /admin/contests/{id}/copy", accAdmin, s.handleContestCopy)
 	api("PUT /admin/contests/{id}", accAdmin, s.handleContestSave)
 	api("DELETE /admin/contests/{id}", accAdmin, s.handleContestDelete)
 	api("POST /admin/contests/{id}/tasks", accAdmin, s.handleTaskSave)

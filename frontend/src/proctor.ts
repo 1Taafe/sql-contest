@@ -42,12 +42,28 @@ export interface ProctorController {
   finish: () => void
 }
 
+/** Some browsers (notably Firefox) do not report which display surface was chosen. */
+function browserReportsDisplaySurface(): boolean {
+  try {
+    const supported = navigator.mediaDevices?.getSupportedConstraints?.() as
+      | (MediaTrackSupportedConstraints & { displaySurface?: boolean })
+      | undefined
+    return !!supported?.displaySurface
+  } catch {
+    return false
+  }
+}
+
 /** Only the whole screen is accepted; a window or a browser tab is not. */
 function displaysWholeScreen(track: MediaStreamTrack | undefined): boolean {
   if (!track) return false
   try {
     const settings = track.getSettings() as MediaTrackSettings & { displaySurface?: string }
-    return settings.displaySurface === 'monitor'
+    if (settings.displaySurface) return settings.displaySurface === 'monitor'
+    // Firefox has no displaySurface constraint/setting at all: rejecting an
+    // empty value would reject every screen share. The picker still asks the
+    // participant to choose the entire screen (see ProctorGate).
+    return !browserReportsDisplaySurface()
   } catch {
     return false
   }
@@ -414,17 +430,24 @@ export function useProctorCapture(
       try {
         try {
           // Must be called directly from the click: the browser needs a user gesture.
+          const supported = (navigator.mediaDevices.getSupportedConstraints?.() ?? {}) as MediaTrackSupportedConstraints & {
+            displaySurface?: boolean
+            selfBrowserSurface?: boolean
+            surfaceSwitching?: boolean
+            monitorTypeSurfaces?: boolean
+          }
+          const videoConstraints: MediaTrackConstraints & { displaySurface?: 'monitor' } = {
+            frameRate: { ideal: 5, max: 10 },
+          }
+          if (supported.displaySurface) videoConstraints.displaySurface = 'monitor'
           const constraints: DisplayMediaStreamOptions & {
             selfBrowserSurface?: 'include' | 'exclude'
             surfaceSwitching?: 'include' | 'exclude'
             monitorTypeSurfaces?: 'include' | 'exclude'
-          } = {
-            video: { displaySurface: 'monitor', frameRate: { ideal: 5, max: 10 } },
-            audio: false,
-            selfBrowserSurface: 'exclude',
-            surfaceSwitching: 'exclude',
-            monitorTypeSurfaces: 'include',
-          }
+          } = { video: videoConstraints, audio: false }
+          if (supported.selfBrowserSurface) constraints.selfBrowserSurface = 'exclude'
+          if (supported.surfaceSwitching) constraints.surfaceSwitching = 'exclude'
+          if (supported.monitorTypeSurfaces) constraints.monitorTypeSurfaces = 'include'
           stream = await navigator.mediaDevices.getDisplayMedia(constraints)
         } catch (e) {
           const name = e instanceof DOMException ? e.name : ''

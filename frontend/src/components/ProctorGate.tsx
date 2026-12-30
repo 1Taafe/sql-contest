@@ -18,6 +18,7 @@ export default function ProctorGate({ proctor, consentKey, mode = 'snapshots' }:
     typeof MediaRecorder === 'undefined' || typeof HTMLCanvasElement.prototype.captureStream !== 'function'
   )
   const supported = typeof navigator !== 'undefined' && !!navigator.mediaDevices?.getDisplayMedia && !videoUnsupported
+  const firefox = typeof navigator !== 'undefined' && /Firefox\//.test(navigator.userAgent)
   const requesting = proctor.phase === 'requesting'
 
   useEffect(() => {
@@ -42,6 +43,7 @@ export default function ProctorGate({ proctor, consentKey, mode = 'snapshots' }:
       {proctor.errorCode && proctor.errorCode !== 'proctor_unsupported' && (
         <Alert severity="error">{t(`errors.${proctor.errorCode}`, { defaultValue: t('errors.unknown', { code: proctor.errorCode }) })}</Alert>
       )}
+      {firefox && <Alert severity="info">{t('proctor.firefoxFullScreen')}</Alert>}
       <Alert severity="warning">
         <AlertTitle>{t('proctor.consentTitle')}</AlertTitle>
         <Typography variant="body2" sx={{ mb: 1 }}>
