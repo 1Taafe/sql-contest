@@ -1,11 +1,12 @@
 import { lazy, Suspense, useEffect, useState } from 'react'
 import { Link as RouterLink, useNavigate, useParams } from 'react-router-dom'
-import { Alert, AlertTitle, Button, Chip, Paper, Stack, Tab, Tabs, Typography } from '@mui/material'
+import { Alert, AlertTitle, Button, Chip, Dialog, DialogActions, DialogContent, DialogTitle, Paper, Stack, Tab, Tabs, Typography } from '@mui/material'
 import EditIcon from '@mui/icons-material/Edit'
-import { useQuery, useQueryClient } from '@tanstack/react-query'
+import StopCircleIcon from '@mui/icons-material/StopCircle'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
-import { get, serverNow, type Contest, type ContestDetail, type Dbms, type LeaderboardData } from '../api'
-import { contestState, errorText, useFormat, useMe, useNow, type ContestState } from '../util'
+import { api, get, serverNow, type Contest, type ContestDetail, type Dbms, type LeaderboardData } from '../api'
+import { contestState, errorText, useFormat, useMe, useNotify, useNow, type ContestState } from '../util'
 import { Loading } from '../App'
 import SchemaDiagram from '../components/SchemaDiagram'
 import { withSchemaDiagram } from '../schema'
@@ -63,7 +64,9 @@ export default function ContestPage() {
   const navigate = useNavigate()
   const qc = useQueryClient()
   const { user, isStaff, isAdmin } = useMe()
+  const { notify, fail } = useNotify()
   const [schemaDbms, setSchemaDbms] = useState<Dbms>('postgres')
+  const [finishOpen, setFinishOpen] = useState(false)
   const opensTasks = tab === 'tasks'
   const q = useQuery({
     queryKey: ['contest', id, opensTasks ? 'tasks' : 'overview'],
@@ -79,13 +82,27 @@ export default function ContestPage() {
   const state = useContestState(contest)
   const isParticipant = user?.role === 'participant'
   const blocked = !!q.data?.participationBlocked
+  const finished = !!q.data?.participationFinished
   const proctorMode = contest?.proctoringMode ?? 'snapshots'
   const proctor = useProctorCapture(
     Number(id) || 0,
-    isParticipant && !!contest && !blocked && contest.proctoringEnabled && state === 'running',
+    isParticipant && !!contest && !blocked && !finished && contest.proctoringEnabled && state === 'running',
     contest?.proctoringIntervalSec ?? 25,
     proctorMode,
   )
+  const finish = useMutation({
+    mutationFn: () => api<{ ok: boolean; finished: boolean }>('POST', `/contests/${id}/finish`, {}),
+    onSuccess: () => {
+      setFinishOpen(false)
+      // The server ended the proctor session quietly; stop capture locally without /proctor/stop.
+      proctor.finish()
+      notify(t('contest.finishDone'))
+      void qc.removeQueries({ queryKey: ['contest', id, 'tasks'] })
+      void qc.invalidateQueries({ queryKey: ['contest', id] })
+      if (tab === 'tasks') navigate(`/contests/${id}`, { replace: true })
+    },
+    onError: fail,
+  })
 
   // Load the tasks the moment the contest starts.
   useEffect(() => {
@@ -116,13 +133,13 @@ export default function ContestPage() {
   // Finished contests hide the tasks from participants and guests.
   const tabs = [
     'overview',
-    ...(isStaff || (state !== 'finished' && !blocked) ? ['tasks'] : []),
+    ...(isStaff || (state !== 'finished' && !blocked && !finished) ? ['tasks'] : []),
     'leaderboard',
     ...(isStaff ? ['submissions', 'plagiarism'] : []),
     ...(isStaff && contest.proctoringEnabled ? ['proctoring'] : []),
   ]
   const current = tabs.includes(tab) ? tab : 'overview'
-  const canSubmit = isParticipant && !blocked && state === 'running' && (!contest.proctoringEnabled || proctor.active)
+  const canSubmit = isParticipant && !blocked && !finished && state === 'running' && (!contest.proctoringEnabled || proctor.active)
   const prefetchTab = (name: string) => {
     if (name === 'tasks') {
       void loadTasks()
@@ -178,6 +195,11 @@ export default function ContestPage() {
         }
         actions={
           <>
+            {isParticipant && state === 'running' && !blocked && !finished && (
+              <Button color="error" variant="outlined" startIcon={<StopCircleIcon />} onClick={() => setFinishOpen(true)}>
+                {t('contest.finish')}
+              </Button>
+            )}
             {state === 'running' && <CountdownChip target={new Date(contest.endsAt).getTime()} color="success" labelKey="contest.endsIn" />}
             {state === 'upcoming' && <CountdownChip target={new Date(contest.startsAt).getTime()} color="info" labelKey="contest.startsIn" />}
             {state === 'finished' && <Chip label={t('contest.finished', { context: contest.kind })} />}
@@ -202,7 +224,9 @@ export default function ContestPage() {
         </Alert>
       )}
 
-      {isParticipant && !blocked && contest.proctoringEnabled && state === 'running' && current !== 'tasks' && (proctor.stoppedWarning || proctor.errorCode) && (
+      {finished && <Alert severity="info">{t('contest.participationFinished')}</Alert>}
+
+      {isParticipant && !blocked && !finished && contest.proctoringEnabled && state === 'running' && current !== 'tasks' && (proctor.stoppedWarning || proctor.errorCode) && (
         <Alert
           severity={proctor.stoppedWarning ? 'error' : 'warning'}
           action={
@@ -242,7 +266,7 @@ export default function ContestPage() {
               {t('contest.dynamicScoringHint', { rates: contest.dynamicRates.map((r) => `${r}%`).join(' / ') })}
             </Alert>
           ) : null}
-          {contest.proctoringEnabled && state !== 'finished' && !(isParticipant && blocked) && (
+          {contest.proctoringEnabled && state !== 'finished' && !(isParticipant && (blocked || finished)) && (
             <Alert severity={isParticipant && state === 'running' ? 'warning' : 'info'}>
               {t('proctor.overviewNotice')}
             </Alert>
@@ -320,6 +344,21 @@ export default function ContestPage() {
       {current === 'plagiarism' && isStaff && <Plagiarism contestId={contest.id} />}
       {current === 'proctoring' && isStaff && <Proctoring contestId={contest.id} live={state === 'running'} />}
       </Suspense>
+
+      <Dialog open={finishOpen} onClose={finish.isPending ? undefined : () => setFinishOpen(false)} maxWidth="sm" fullWidth>
+        <DialogTitle>{t('contest.finishTitle')}</DialogTitle>
+        <DialogContent dividers>
+          <Alert severity="warning">{t('contest.finishWarning')}</Alert>
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setFinishOpen(false)} disabled={finish.isPending}>
+            {t('common.cancel')}
+          </Button>
+          <Button color="error" variant="contained" disabled={finish.isPending} onClick={() => finish.mutate()}>
+            {t('contest.finishConfirm')}
+          </Button>
+        </DialogActions>
+      </Dialog>
     </Stack>
   )
 }

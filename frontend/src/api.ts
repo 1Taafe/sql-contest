@@ -227,6 +227,8 @@ export interface ContestDetail {
   proctoringRequired?: boolean
   /** Staff reset this participant's results; further participation is closed. */
   participationBlocked?: boolean
+  /** The participant finished the contest early; tasks are closed until the end. */
+  participationFinished?: boolean
   /** Latest message left by staff when resetting this participant's results. */
   resetMessage?: { message: string; createdAt: string }
 }

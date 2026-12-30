@@ -38,6 +38,8 @@ export interface ProctorController {
   stoppedWarning: boolean
   errorCode: string | null
   start: () => void
+  /** Stops the local capture after the participant finished the contest, without a proctor alert. */
+  finish: () => void
 }
 
 /** Only the whole screen is accepted; a window or a browser tab is not. */
@@ -201,7 +203,7 @@ export function useProctorCapture(
     }
   }
 
-  const endStream = useCallback((reason: string, keepalive = false) => {
+  const endStream = useCallback((reason: string, keepalive = false, notifyServer = true) => {
     const stream = streamRef.current
     const video = videoRef.current
     const id = sessionContestRef.current
@@ -225,7 +227,7 @@ export function useProctorCapture(
         track.stop()
       }
     }
-    if (hadSession && id > 0) {
+    if (notifyServer && hadSession && id > 0) {
       try {
         void fetch(`/api/contests/${id}/proctor/stop`, {
           method: 'POST',
@@ -239,6 +241,15 @@ export function useProctorCapture(
       }
     }
   }, [])
+
+  const finish = useCallback(() => {
+    // The server already closed the proctor session quietly in /finish, so do
+    // not send /proctor/stop (that would look like a participant stop event).
+    endStream('participant_finished', false, false)
+    setStoppedWarning(false)
+    setErrorCode(null)
+    setPhase('gate')
+  }, [endStream])
 
   /** Only a live, unmuted, whole-screen capture is allowed. */
   const enforceFullScreen = useCallback((): boolean => {
@@ -671,5 +682,6 @@ export function useProctorCapture(
     stoppedWarning,
     errorCode,
     start,
+    finish,
   }
 }

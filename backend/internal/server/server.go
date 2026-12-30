@@ -267,6 +267,7 @@ func (s *Server) Handler() http.Handler {
 	api("POST /tasks/{id}/run", accAuthed, s.handleRun)
 	api("POST /tasks/{id}/submit", accAuthed, s.handleSubmit)
 
+	api("POST /contests/{id}/finish", accAuthed, s.handleContestFinish)
 	api("POST /contests/{id}/proctor/start", accAuthed, s.handleProctorStart)
 	api("POST /contests/{id}/proctor/stop", accAuthed, s.handleProctorStop)
 	api("POST /contests/{id}/proctor/heartbeat", accAuthed, s.handleProctorHeartbeat)

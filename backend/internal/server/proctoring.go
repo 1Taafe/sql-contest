@@ -284,6 +284,15 @@ func (s *Server) handleProctorStart(w http.ResponseWriter, r *http.Request, u *U
 	if !ok || !requireProctorRunning(w, c) {
 		return
 	}
+	finished, err := s.participationFinished(r.Context(), c.ID, u.ID)
+	if err != nil {
+		internal(w, r, err)
+		return
+	}
+	if finished {
+		fail(w, http.StatusForbidden, "participation_finished")
+		return
+	}
 	ctx := r.Context()
 	tx, err := s.db.Begin(ctx)
 	if err != nil {

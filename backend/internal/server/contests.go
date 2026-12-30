@@ -248,8 +248,17 @@ func (s *Server) handleContest(w http.ResponseWriter, r *http.Request, u *User) 
 	if blocked && u.IsStaff() {
 		blocked = false // only participants are blocked by a reset
 	}
+	finished := false
+	if u != nil && u.Role == RoleParticipant {
+		finished, err = s.participationFinished(ctx, c.ID, u.ID)
+		if err != nil {
+			internal(w, r, err)
+			return
+		}
+	}
+	resp["participationFinished"] = finished
 	proctorRequired := false
-	if u != nil && u.Role == RoleParticipant && c.ProctoringEnabled && running && !blocked {
+	if u != nil && u.Role == RoleParticipant && c.ProctoringEnabled && running && !blocked && !finished {
 		fresh, err := s.hasFreshProctorSession(ctx, c.ID, u.ID)
 		if err != nil {
 			internal(w, r, err)
@@ -261,7 +270,7 @@ func (s *Server) handleContest(w http.ResponseWriter, r *http.Request, u *User) 
 
 	var assignedVariant *examVariantDTO
 	var taskVariantID *int64
-	if u != nil && !u.IsStaff() && c.VariantsEnabled && running && !blocked {
+	if u != nil && !u.IsStaff() && c.VariantsEnabled && running && !blocked && !finished {
 		// A variant is fixed at the first opening of the tasks page; the
 		// overview page does not assign one yet. A participant must start
 		// proctoring before the tasks page opens.
@@ -290,8 +299,8 @@ func (s *Server) handleContest(w http.ResponseWriter, r *http.Request, u *User) 
 
 	var deployed []string
 	var hashes map[string]string
-	canSeeSchema := u.IsStaff() || (u != nil && running && !proctorRequired && !blocked)
-	canSeeTasks := u.IsStaff() || (u != nil && running && !proctorRequired && !blocked && (!c.VariantsEnabled || assignedVariant != nil))
+	canSeeSchema := u.IsStaff() || (u != nil && running && !proctorRequired && !blocked && !finished)
+	canSeeTasks := u.IsStaff() || (u != nil && running && !proctorRequired && !blocked && !finished && (!c.VariantsEnabled || assignedVariant != nil))
 	if canSeeSchema || canSeeTasks {
 		if c.SchemaID != nil {
 			if hashes, err = s.schemaHashes(ctx, *c.SchemaID); err != nil {

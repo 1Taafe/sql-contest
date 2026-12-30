@@ -189,6 +189,15 @@ func (s *Server) taskForUser(w http.ResponseWriter, r *http.Request, u *User, su
 		fail(w, http.StatusForbidden, "participation_blocked")
 		return nil
 	}
+	finished, err := s.participationFinished(r.Context(), t.ContestID, u.ID)
+	if err != nil {
+		internal(w, r, err)
+		return nil
+	}
+	if finished {
+		fail(w, http.StatusForbidden, "participation_finished")
+		return nil
+	}
 	switch {
 	case now.Before(t.StartsAt):
 		fail(w, http.StatusForbidden, "contest_not_started")
